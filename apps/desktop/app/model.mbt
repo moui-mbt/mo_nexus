@@ -836,6 +836,15 @@ pub struct Model {
   /// Diagnostic from startup preference loading or the last save attempt;
   /// empty when nothing needs reporting.
   theme_note : String
+  /// Shell preset. Compact is the default; Classic stays switchable from
+  /// Settings and MONEXUS_UI until it is retired.
+  ui_preset : UiPreset
+  /// Local conversation filter in the Compact list. This never changes host
+  /// state; it only narrows the loaded Chat projection by name.
+  compact_search : String
+  /// Context rail in Compact is collapsed by default so the chat pane keeps
+  /// WeChat's single-work-surface rhythm.
+  compact_detail_open : Bool
   /// UI language; seeded at startup from the saved choice, else MONEXUS_LANG,
   /// and flipped by the Settings page.
   lang : Lang
@@ -923,6 +932,14 @@ pub fn Model::new_with_preferences(
           }
         None => ManageProjects
       }
+  }
+  let ui_preset = match @env.get_env_var("MONEXUS_UI") {
+    Some(value) =>
+      match ui_preset_from_value(value) {
+        Some(preset) => preset
+        None => Compact
+      }
+    None => Compact
   }
   let mut host = HostProjection::new(state_dir)
   // Scene overrides let `moui screenshot` capture deterministic online and
@@ -1317,6 +1334,9 @@ pub fn Model::new_with_preferences(
     search: SearchState::new(),
     theme_mode: startup.mode,
     theme_note: startup.note,
+    ui_preset,
+    compact_search: "",
+    compact_detail_open: false,
     lang: language.language,
     lang_note: language.note,
     hover_row: "",
@@ -1375,6 +1395,38 @@ fn scene_agent(
 }
 
 ///|
+/// One quieter Chat row for `MONEXUS_SCENE_CHAT=demo`; it keeps the same
+/// contract shape as a host projection so list density can be reviewed without
+/// inventing a second UI store.
+fn scene_chat_summary(
+  id : String,
+  title : String,
+  bot_id : String,
+  agent_name : String,
+  updated_at : String,
+) -> @contracts.ChatDetail {
+  let chat = @contracts.ChatRecord::new(
+    id~,
+    org_id=@contracts.ORG_LOCAL,
+    title~,
+    created_at="2026-01-01T00:00:00Z",
+    project_id="",
+  )
+  let agent = scene_agent("agn_" + id, bot_id, agent_name)
+  @contracts.ChatDetail::new(
+    chat={ ..chat, updated_at, },
+    participants=[
+      @contracts.ChatParticipant::new(
+        chat_id=id,
+        bot_id~,
+        added_at="2026-01-01T00:00:00Z",
+      ),
+    ],
+    agent=Some(agent),
+  )
+}
+
+///|
 /// A live Chat for `MONEXUS_SCENE_CHAT=demo`: an active Agent session, two
 /// switchable Agents and a short transcript, so the composer's Agent control
 /// and reply surface can be checked on a screenshot without a host.
@@ -1391,6 +1443,11 @@ fn scene_chat_model(model : Model) -> Model {
   }
   let first = scene_agent("agn_scene_first", bot.id, "Research · planner")
   let second = scene_agent("agn_scene_second", bot.id, "Research · reviewer")
+  let builder = if model.bots.length() > 1 {
+    model.bots[1]
+  } else {
+    bot
+  }
   let workspace = scene_terminal_workspace()
   let chat = @contracts.ChatRecord::new(
     id="cht_scene_chat",
@@ -1439,10 +1496,55 @@ fn scene_chat_model(model : Model) -> Model {
     digest="",
     created_at="2026-01-02T00:01:00Z",
   )
+  let details : Array[@contracts.ChatDetail] = [
+    detail,
+    scene_chat_summary(
+      "cht_scene_handoff",
+      "Review the Agent handoff contract",
+      bot.id,
+      "Research · reviewer",
+      "2026-01-01T23:42:00Z",
+    ),
+    scene_chat_summary(
+      "cht_scene_debian",
+      "Rotate the Debian smoke runner",
+      builder.id,
+      "Builder · ops",
+      "2026-01-01T21:08:00Z",
+    ),
+    scene_chat_summary(
+      "cht_scene_macos",
+      "Package the macOS build",
+      builder.id,
+      "Builder · release",
+      "2026-01-01T18:15:00Z",
+    ),
+    scene_chat_summary(
+      "cht_scene_teamlite",
+      "Team Lite review notes",
+      bot.id,
+      "Research · planner",
+      "2025-12-31T22:10:00Z",
+    ),
+    scene_chat_summary(
+      "cht_scene_moui",
+      "MoUI screenshot skill",
+      builder.id,
+      "Builder · tools",
+      "2025-12-30T09:24:00Z",
+    ),
+    scene_chat_summary(
+      "cht_scene_multica",
+      "Multica competitive notes",
+      bot.id,
+      "Research · scout",
+      "2025-12-29T16:33:00Z",
+    ),
+  ]
   let model = update(model, ProjectWorkspaces([workspace]))
   let model = update(model, BotsLoaded([bot]))
   let model = update(model, BotAgentsLoaded(bot.id, [first, second]))
-  let model = update(model, ChatsLoaded([detail]))
+  let model = update(model, ChatsLoaded(details))
   let model = update(model, ChatOpened(detail))
   let model = update(model, AgentWorkspaceSelect(workspace.id))
   update(model, ChatMessagesLoaded(chat.id, [user, assistant], "", false))
@@ -1650,6 +1752,11 @@ pub(all) enum Msg {
   /// Appearance flip from the Settings segmented control; repaints and asks
   /// the preference worker to persist the explicit choice.
   SetTheme(ThemeMode)
+  /// Shell preset flip. Compact is the product default; Classic is the
+  /// reversible legacy shell.
+  SetUiPreset(UiPreset)
+  CompactSearchChanged(String)
+  ToggleCompactDetail
   /// Result of persisting an explicit choice, shown on the Settings page when
   /// the write failed.
   ThemeChoiceStored(ThemeSaveStatus)
@@ -6513,6 +6620,10 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
       )
     }
     SetTheme(mode) => ({ ..model, theme_mode: mode, }, none)
+    SetUiPreset(preset) => ({ ..model, ui_preset: preset, }, none)
+    CompactSearchChanged(value) => ({ ..model, compact_search: value, }, none)
+    ToggleCompactDetail =>
+      ({ ..model, compact_detail_open: !model.compact_detail_open, }, none)
     ThemeChoiceStored(status) =>
       (
         {

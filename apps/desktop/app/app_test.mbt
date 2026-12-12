@@ -1,10 +1,6 @@
 ///|
 test "the shell renders the Chat-first workroom" {
-  let harness = @test_support.WidgetHarness::from_program(
-    program=program(),
-    width=1280.0,
-    height=800.0,
-  )
+  let harness = test_harness_for_model(Model::new())
   assert_true(harness.has_text("MoNexus"))
   assert_true(harness.has_text("New Chat"))
   assert_true(harness.has_text("Start a Chat"))
@@ -14,11 +10,7 @@ test "the shell renders the Chat-first workroom" {
 
 ///|
 test "secondary tools and the Bot page are reachable without a top-level Bot item" {
-  let harness = @test_support.WidgetHarness::from_program(
-    program=program(),
-    width=1280.0,
-    height=800.0,
-  )
+  let harness = test_harness_for_model(Model::new())
   harness.tap_text("Inbox")
   assert_true(harness.has_text("No decisions yet."))
   harness.tap_text("Tasks")
@@ -51,11 +43,7 @@ test "secondary tools and the Bot page are reachable without a top-level Bot ite
 test "the Bot page is an identity work ledger with honest empty data" {
   @env.set_env_var("MONEXUS_SCENE_PAGE", "bot")
   defer @env.unset_env_var("MONEXUS_SCENE_PAGE")
-  let harness = @test_support.WidgetHarness::from_program(
-    program=program(),
-    width=1280.0,
-    height=800.0,
-  )
+  let harness = test_harness_for_model(Model::new())
   assert_true(harness.has_text("Work items"))
   assert_true(harness.has_text("Automations"))
   assert_true(harness.has_text("No automation projection yet."))
@@ -368,7 +356,12 @@ fn test_chat_detail(
 fn test_harness_for_model(model : Model) -> @test_support.WidgetHarness {
   @test_support.WidgetHarness::from_program(
     program=@moui.Program::new_with_environment(
-      init=() => (model, @moui.Effect::none()),
+      // Legacy shell assertions target the Classic preset. Compact has its
+      // own route/layout tests and must remain the production default.
+      init=() => (
+        update(model, SetUiPreset(UiPreset::Classic)),
+        @moui.Effect::none(),
+      ),
       update=(current, msg) => (update(current, msg), @moui.Effect::none()),
       view=(model, environment) => view(model, environment),
     ),
@@ -490,11 +483,7 @@ test "host key policy cycles through all four values" {
 
 ///|
 test "projects page opens and drives the workspace command surface" {
-  let harness = @test_support.WidgetHarness::from_program(
-    program=program(),
-    width=1280.0,
-    height=800.0,
-  )
+  let harness = test_harness_for_model(Model::new())
   harness.tap_text("Manage")
   assert_true(harness.has_text("Open project"))
   assert_true(harness.has_text("Open workspaces"))
@@ -1145,15 +1134,16 @@ test "inbox decisions flow from needs you to waiting and handled" {
 
 ///|
 test "the Settings appearance note describes persistence" {
-  let harness = @test_support.WidgetHarness::from_program(
-    program=program(),
-    width=1280.0,
-    height=800.0,
-  )
+  let harness = test_harness_for_model(Model::new())
   harness.tap_text("Settings")
   assert_true(
     harness.has_text(
-      "Applies immediately and is saved for future launches; MONEXUS_THEME picks the startup mode only until you choose one.",
+      "Light and Dark apply immediately and are saved for future launches; MONEXUS_THEME picks the startup mode only until you choose one.",
+    ),
+  )
+  assert_true(
+    harness.has_text(
+      "Compact is the startup default. Classic stays available as a fallback for this session; set MONEXUS_UI=classic to start in it.",
     ),
   )
 }

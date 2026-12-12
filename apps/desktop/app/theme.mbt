@@ -50,6 +50,42 @@ pub fn theme_mode_from_value(value : String) -> ThemeMode? {
 }
 
 ///|
+/// Shell preset. Compact is the product default: one MoChat-style work surface
+/// with a utility rail, a conversation column and a WeChat-density chat pane.
+/// Classic remains the two-island workbench and is kept as a compatibility
+/// fallback while Compact settles.
+#derive(Eq)
+pub(all) enum UiPreset {
+  Classic
+  Compact
+}
+
+///|
+pub fn UiPreset::label(self : UiPreset) -> String {
+  match self {
+    Classic => "Classic"
+    Compact => "Compact"
+  }
+}
+
+///|
+pub fn UiPreset::pref_value(self : UiPreset) -> String {
+  match self {
+    Classic => "classic"
+    Compact => "compact"
+  }
+}
+
+///|
+pub fn ui_preset_from_value(value : String) -> UiPreset? {
+  match value.to_lower() {
+    "classic" => Some(Classic)
+    "compact" | "mochat" => Some(Compact)
+    _ => None
+  }
+}
+
+///|
 fn rgb8(r : Int32, g : Int32, b : Int32) -> @core.Color {
   @core.Color::rgba(
     r=r.to_double() / 255.0,
@@ -84,13 +120,24 @@ priv struct Palette {
   danger : @core.Color
   info : @core.Color
   code_bg : @core.Color
+  /// Chat-surface roles are separate from the control roles so Compact can
+  /// paint WeChat-style message bubbles without leaking them into Classic.
+  chat_bg : @core.Color
+  header_bg : @core.Color
+  list_bg : @core.Color
+  search_bg : @core.Color
+  bubble_in : @core.Color
+  bubble_out : @core.Color
+  bubble_out_text : @core.Color
+  full_selection : @core.Color
+  on_full_selection : @core.Color
   /// The one elevation shadow used by floating layers. Kept in the palette so
   /// light and dark resolve to the same structure without a glow.
   is_dark : Bool
 }
 
 ///|
-fn palette_for(mode : ThemeMode) -> Palette {
+fn classic_palette_for(mode : ThemeMode) -> Palette {
   match mode {
     Dark => {
       let surface = rgb8(33, 31, 26)
@@ -118,6 +165,15 @@ fn palette_for(mode : ThemeMode) -> Palette {
         danger: rgb8(193, 120, 107),
         info: rgb8(128, 153, 170),
         code_bg: rgb8(20, 19, 15),
+        chat_bg: rgb8(24, 23, 19),
+        header_bg: rgb8(36, 34, 28),
+        list_bg: rgb8(29, 27, 22),
+        search_bg: rgb8(36, 34, 28),
+        bubble_in: rgb8(36, 34, 28),
+        bubble_out: rgb8(45, 42, 35),
+        bubble_out_text: ink,
+        full_selection: rgb8(45, 42, 35),
+        on_full_selection: ink,
         is_dark: true,
       }
     }
@@ -147,6 +203,15 @@ fn palette_for(mode : ThemeMode) -> Palette {
         danger: rgb8(154, 71, 60),
         info: rgb8(90, 113, 131),
         code_bg: rgb8(247, 244, 238),
+        chat_bg: paper,
+        header_bg: rgb8(247, 244, 238),
+        list_bg: rgb8(241, 238, 230),
+        search_bg: rgb8(247, 244, 238),
+        bubble_in: rgb8(247, 244, 238),
+        bubble_out: rgb8(234, 229, 219),
+        bubble_out_text: ink,
+        full_selection: rgb8(234, 229, 219),
+        on_full_selection: ink,
         is_dark: false,
       }
     }
@@ -154,14 +219,107 @@ fn palette_for(mode : ThemeMode) -> Palette {
 }
 
 ///|
-let palette_state : Ref[Palette] = Ref(palette_for(Light))
+fn compact_palette_for(mode : ThemeMode) -> Palette {
+  match mode {
+    Dark => {
+      let text = rgb8(232, 232, 232)
+      {
+        frame: rgb8(26, 26, 28),
+        paper: rgb8(25, 25, 27),
+        rail: rgb8(27, 27, 29),
+        canvas: rgb8(25, 25, 27),
+        surface: rgb8(43, 43, 45),
+        surface_alt: rgb8(49, 49, 51),
+        hover: rgb8(46, 46, 48),
+        selected: rgb8(38, 62, 48),
+        text,
+        muted: rgb8(164, 164, 168),
+        dim: rgb8(120, 120, 124),
+        border: rgb8(53, 53, 56),
+        border_soft: rgb8(42, 42, 45),
+        ink: rgb8(25, 199, 119),
+        on_ink: rgb8(255, 255, 255),
+        accent: rgb8(25, 199, 119),
+        accent_soft: rgb8(31, 62, 48),
+        success: rgb8(25, 199, 119),
+        warning: rgb8(255, 176, 84),
+        danger: rgb8(255, 104, 104),
+        info: rgb8(106, 140, 191),
+        code_bg: rgb8(31, 31, 33),
+        chat_bg: rgb8(25, 25, 27),
+        header_bg: rgb8(29, 29, 31),
+        list_bg: rgb8(36, 36, 38),
+        search_bg: rgb8(49, 49, 51),
+        bubble_in: rgb8(49, 49, 51),
+        bubble_out: rgb8(62, 181, 117),
+        bubble_out_text: rgb8(8, 26, 16),
+        full_selection: rgb8(25, 199, 119),
+        on_full_selection: rgb8(255, 255, 255),
+        is_dark: true,
+      }
+    }
+    Light => {
+      let text = rgb8(24, 24, 24)
+      {
+        frame: rgb8(242, 242, 242),
+        paper: rgb8(255, 255, 255),
+        rail: rgb8(235, 236, 238),
+        canvas: rgb8(247, 247, 247),
+        surface: rgb8(255, 255, 255),
+        surface_alt: rgb8(250, 250, 250),
+        hover: rgb8(232, 232, 232),
+        selected: rgb8(231, 247, 238),
+        text,
+        muted: rgb8(104, 104, 106),
+        dim: rgb8(154, 154, 156),
+        border: rgb8(227, 227, 229),
+        border_soft: rgb8(239, 239, 241),
+        ink: rgb8(7, 193, 96),
+        on_ink: rgb8(255, 255, 255),
+        accent: rgb8(7, 193, 96),
+        accent_soft: rgb8(231, 247, 238),
+        success: rgb8(7, 193, 96),
+        warning: rgb8(250, 157, 59),
+        danger: rgb8(250, 81, 81),
+        info: rgb8(87, 107, 149),
+        code_bg: rgb8(247, 247, 247),
+        chat_bg: rgb8(245, 245, 245),
+        header_bg: rgb8(247, 247, 247),
+        list_bg: rgb8(242, 242, 242),
+        search_bg: rgb8(233, 233, 235),
+        bubble_in: rgb8(255, 255, 255),
+        bubble_out: rgb8(149, 236, 105),
+        bubble_out_text: rgb8(18, 24, 14),
+        full_selection: rgb8(7, 193, 96),
+        on_full_selection: rgb8(255, 255, 255),
+        is_dark: false,
+      }
+    }
+  }
+}
+
+///|
+fn palette_for(mode : ThemeMode, preset : UiPreset) -> Palette {
+  match preset {
+    Classic => classic_palette_for(mode)
+    Compact => compact_palette_for(mode)
+  }
+}
+
+///|
+let palette_state : Ref[Palette] = Ref(palette_for(Light, Classic))
 
 ///|
 /// Swap the active palette. `view` calls this before building the tree, so the
 /// whole shell (including MoUI's built-in controls, which read the theme below)
 /// repaints in the new mode on the same frame.
 pub fn apply_theme_mode(mode : ThemeMode) -> Unit {
-  palette_state.val = palette_for(mode)
+  palette_state.val = palette_for(mode, Classic)
+}
+
+///|
+pub fn apply_ui_theme(mode : ThemeMode, preset : UiPreset) -> Unit {
+  palette_state.val = palette_for(mode, preset)
 }
 
 ///|
@@ -275,6 +433,51 @@ fn ui_code_bg() -> @core.Color {
   palette_state.val.code_bg
 }
 
+///|
+fn ui_chat_bg() -> @core.Color {
+  palette_state.val.chat_bg
+}
+
+///|
+fn ui_header_bg() -> @core.Color {
+  palette_state.val.header_bg
+}
+
+///|
+fn ui_list_bg() -> @core.Color {
+  palette_state.val.list_bg
+}
+
+///|
+fn ui_search_bg() -> @core.Color {
+  palette_state.val.search_bg
+}
+
+///|
+fn ui_bubble_in() -> @core.Color {
+  palette_state.val.bubble_in
+}
+
+///|
+fn ui_bubble_out() -> @core.Color {
+  palette_state.val.bubble_out
+}
+
+///|
+fn ui_bubble_out_text() -> @core.Color {
+  palette_state.val.bubble_out_text
+}
+
+///|
+fn ui_full_selection() -> @core.Color {
+  palette_state.val.full_selection
+}
+
+///|
+fn ui_on_full_selection() -> @core.Color {
+  palette_state.val.on_full_selection
+}
+
 
 ///|
 fn ui_family() -> @core.FontFamilyStack {
@@ -296,6 +499,15 @@ fn ui_family() -> @core.FontFamilyStack {
 /// UI face: Inter with system fallbacks, the same stack Orca uses.
 fn ui_font(size : Double, weight : Int32) -> @core.FontSpec {
   @core.FontSpec::new(families=ui_family(), size~, weight~)
+}
+
+///|
+fn ui_font_lh(
+  size : Double,
+  weight : Int32,
+  line_height : Double,
+) -> @core.FontSpec {
+  @core.FontSpec::new(families=ui_family(), size~, weight~, line_height~)
 }
 
 ///|
@@ -424,6 +636,19 @@ fn field_theme() -> @core.Theme {
     ..base.palette,
     surface: p.surface_alt,
     surface_variant: p.surface_alt,
+  })
+}
+
+///|
+/// Plain composer wells in Compact sit on the light grey footer, so they use
+/// the raised surface instead of the classic inset `surface_alt`.
+fn compact_composer_theme() -> @core.Theme {
+  let base = app_theme()
+  let p = palette_state.val
+  base.with_palette({
+    ..base.palette,
+    surface: p.surface,
+    surface_variant: p.surface,
   })
 }
 

@@ -1,11 +1,19 @@
 # Desktop workroom visual system
 
-The MoNexus desktop workroom uses 1280×800 as its reference window. Two quiet
-islands sit on a visible frame: a 224pt identity/sidebar island and a main island
-capped at 1032pt. The main island contains the Chat surface and, attached to its
-right edge by a hairline, the Chat details rail. Chat is the product surface;
-Bot is identity; Project, Workspace, Machine, Executor and AgentSession are
-context around the current Chat.
+The MoNexus desktop has one model, one RPC/event projection and two shell
+presets. **Compact is the product default**: a 76pt utility rail, a 336pt
+conversation column and one edge-to-edge Chat pane with WeChat-density rows,
+green full-row selection and message bubbles. **Classic is the retained
+fallback**: the two-island workbench described below. Both presets read the same
+Chat, Bot, Task, Inbox, Team, terminal and floating-workspace state; there is no
+second store or demo model.
+
+Classic uses 1280×800 as its reference window. Two quiet islands sit on a
+visible frame: a 224pt identity/sidebar island and a main island capped at
+1032pt. The main island contains the Chat surface and, attached to its right
+edge by a hairline, the Chat details rail. Chat is the product surface; Bot is
+identity; Project, Workspace, Machine, Executor and AgentSession are context
+around the current Chat.
 
 Light is the product default. Dark mode remains a complete palette and the
 Settings page can flip it at runtime. Theme and language choices persist
@@ -13,8 +21,8 @@ outside the workspace and outside the host event log.
 
 All values live in `apps/desktop/app/theme.mbt` (colour and type),
 `apps/desktop/app/ui.mbt` (metrics and shared widgets), and the view files
-(`view.mbt`, `workroom_view.mbt`, `bot_detail_view.mbt`). Views compose from
-these helpers and never name a hex value.
+(`view.mbt`, `compact_view.mbt`, `workroom_view.mbt`, `bot_detail_view.mbt`).
+Views compose from these helpers and never name a hex value.
 
 ## References
 
@@ -64,8 +72,25 @@ an arbitrary shade.
 | `blue` (info/accent) | `#8099AA` | `#5A7183` | Running/queued/links |
 | `code_bg` | `#14130F` | `#F7F4EE` | Transcript, command and answer wells |
 
-Primary buttons use `ink`, never moss. Moss is reserved for status/success.
-Danger actions use oxide. Secondary actions are transparent with a hairline.
+Compact resolves the same semantic roles to a neutral WeChat-like palette:
+
+| Token | Dark | Light | Use |
+| --- | --- | --- | --- |
+| `rail` | `#1B1B1D` | `#EBECEE` | 76pt utility rail |
+| `list_bg` | `#242426` | `#F2F2F2` | Conversation column |
+| `header_bg` | `#1D1D1F` | `#F7F7F7` | List/chat headers and composer |
+| `chat_bg` | `#19191B` | `#F5F5F5` | Transcript surface |
+| `search_bg` | `#313133` | `#E9E9EB` | Inset search field |
+| `bubble_in` | `#313133` | `#FFFFFF` | Incoming message |
+| `bubble_out` | `#3EB575` | `#95EC69` | Outgoing message |
+| `bubble_out_text` | `#081A10` | `#12180E` | Text on outgoing green |
+| `full_selection` | `#19C777` | `#07C160` | Selected conversation row |
+| `on_full_selection` | `#FFFFFF` | `#FFFFFF` | Text/icons on selected row |
+
+In Classic, primary buttons use `ink`, never moss. Moss is reserved for
+status/success. In Compact, primary/send actions use the resolved green accent,
+matching the selected-row language. Danger actions use oxide in both presets.
+Secondary Compact actions are transparent with a hairline only when needed.
 
 Startup appearance precedence, highest first:
 
@@ -95,6 +120,8 @@ translated. `Page::label()` stays the stable English route identifier;
 
 ## Visual rules
 
+Classic:
+
 - Flat surfaces, 1px hairlines, hierarchy through type weight, alignment and
   whitespace. No gradients, glow, glass, neon, floating dots or oversized
   shadows.
@@ -110,6 +137,25 @@ translated. `Page::label()` stays the stable English route identifier;
   identity exception).
 - Icons are the existing vendored Lucide subset only, 14–16px and
   consistently toned.
+
+Compact:
+
+- Flat, edge-to-edge grey surfaces with 1px separators. No wallpaper,
+  gradients, glow, glass or decorative shadow.
+- A selected conversation is one full green row; the avatar keeps its original
+  tone, title/preview/time switch to white opacity steps, and the row remains
+  square-edged.
+- Messages use 36pt rounded-square avatars, left/right bubbles with a small
+  tail, grouped timestamps and a restrained reasoning disclosure. Incoming
+  bubbles are white on the light transcript surface; outgoing bubbles use
+  WeChat green.
+- Search is an inset filled field, not an outlined enterprise input. The new
+  Chat action is a plain plus icon with a hover wash.
+- The composer keeps real Workspace/Bot/Agent controls, a plain three-line
+  editor, tool icons and a 58×30 send action; the surrounding chrome stays
+  quiet enough not to compete with the thread.
+- The right details rail is collapsed by default and opens from the Chat
+  header; non-Chat routes reuse the same rail shell and page bodies.
 
 ## Typography
 
@@ -131,14 +177,14 @@ macOS and Linux. Host-returned diagnostics are shown verbatim.
 
 ## Shell metrics
 
-The shell tracks the runtime viewport. The sidebar is always 224pt; the main
+Classic tracks the runtime viewport. The sidebar is always 224pt; the main
 island is `min(1032, window_width − 240)`, where 240 is the sidebar plus the 8pt
 left margin and 8pt island gap. The 1280×800 reference therefore keeps the
 1032pt main island, while the owner's 1248×823 window gives it 1008pt and no
 control or rail is clipped. Heights derive from the viewport after the same 8pt
 outer margin. Nothing horizontally scrolls.
 
-The table below is the 1280×800 reference geometry.
+The table below is the Classic 1280×800 reference geometry.
 
 | Metric | Value |
 | --- | --- |
@@ -156,6 +202,23 @@ The table below is the 1280×800 reference geometry.
 | Work header | 739×96 |
 | Thread viewport | 739×444 |
 | Composer | 739×172, 683 input width, 3 lines, 20 line-height |
+
+Compact is edge-to-edge and uses the whole viewport:
+
+| Metric | Value |
+| --- | --- |
+| Utility rail | 76 |
+| Conversation column | 336 |
+| List header / row | 64 / 68 |
+| Chat header | 64 |
+| Composer | 158 (176 with feedback) |
+| Details rail | 292, collapsed by default |
+| 1280 reference | 76 rail + 336 list + 1 rule + 867 chat |
+| Chat max bubble | `clamp(conversation − 170, 220, 520)` |
+
+At widths below 1180 the Compact details rail stays unavailable and the Chat
+pane keeps the full remaining width. The floating workspace overlays either
+preset and retains the same note/Agent/terminal behavior.
 
 ### Left island order
 
@@ -320,7 +383,7 @@ top-level navigation entry.
 | Manage → Projects | Open project, workspace list, Files/Editor/Git/Terminal/Worktree actions, project detail with back. |
 | Manage → Machines | Add/probe/remove machine, saved-machine cards, connection details. |
 | Search | Session/transcript search and hit cards. |
-| Settings | Connection, Appearance (Light/Dark), Language (English/中文), local-host note. |
+| Settings | Connection, Appearance (Light/Dark), Interface (Compact/Classic), Language (English/中文), local-host note. |
 
 `Manage` is one secondary route with a quiet segmented control. Projects and
 Machines are not peer top-level pages.
@@ -380,17 +443,24 @@ Status is text plus a hairline in its tone, never a filled badge.
 
 ## Appearance switching
 
-`view` calls `apply_theme_mode(model.theme_mode)` before building the tree, so
-the palette swap and repaint happen on the same frame. Settings dispatches
-`SetTheme(mode)`; the update is pure, and the explicit choice is queued to the
-preference worker, which atomically rewrites `theme.json` (0600) and reports a
-failed write back to Settings. A fresh launch seeds the model from the saved
-choice before the first frame.
+`view` first resolves `model.ui_preset`. `compact_view` and `classic_view` both
+call `apply_ui_theme(model.theme_mode, preset)` before building the tree, so the
+palette and shell repaint together on the same frame. Settings dispatches
+`SetTheme(mode)` and `SetUiPreset(preset)`; both updates are pure. Theme is
+queued to the preference worker, which atomically rewrites `theme.json` (0600)
+and reports a failed write back to Settings. A fresh launch seeds the model from
+the saved theme before the first frame.
+
+Shell preset startup precedence is `MONEXUS_UI=classic|compact|mochat`, then
+Compact. The preset choice is not written to disk; the Settings copy says so and
+uses `MONEXUS_UI=classic` as the supported way to start in Classic. The legacy
+`apply_theme_mode(mode)` helper pins the Classic palette for older tests and
+callers that do not have a preset yet.
 
 MoUI's theme is rebuilt from the active palette and seeded with
 `ColorPalette::from_seed` (ink primary, `frame` background, `surface`,
-`surface_alt`, `line` outline, semantic status colours, blue focus) with a
-radius scale of 3/4/10/pill and control height 30.
+`surface_alt`, `line` outline, semantic status colours and the preset's focus
+accent) with a radius scale of 3/4/10/pill and control height 30.
 
 ## MoUI notes
 

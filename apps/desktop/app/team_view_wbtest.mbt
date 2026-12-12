@@ -2,7 +2,10 @@
 fn tv_test_harness(model : Model) -> @test_support.WidgetHarness {
   @test_support.WidgetHarness::from_program(
     program=@moui.Program::new_with_environment(
-      init=() => (model, @moui.Effect::none()),
+      init=() => (
+        update(model, SetUiPreset(UiPreset::Classic)),
+        @moui.Effect::none(),
+      ),
       update=(current, msg) => {
         (update(current, msg), @moui.Effect::none())
       },
@@ -32,11 +35,7 @@ test "Team cockpit lives under Manage and exposes Plan / Work & Review" {
   defer @env.unset_env_var("MONEXUS_LANG")
   defer @env.unset_env_var("MONEXUS_SCENE_PAGE")
   defer @env.unset_env_var("MONEXUS_SCENE_TEAM")
-  let harness = @test_support.WidgetHarness::from_program(
-    program=program(),
-    width=1280.0,
-    height=800.0,
-  )
+  let harness = tv_test_harness(Model::new())
   assert_true(harness.has_text("Manage / Teams / Fix CI"))
   assert_true(harness.has_text("Plan"))
   assert_true(harness.has_text("Work & Review"))
@@ -56,11 +55,7 @@ test "Team Plan tab shows the immutable Plan, approval state and Ask Lead" {
   defer @env.unset_env_var("MONEXUS_LANG")
   defer @env.unset_env_var("MONEXUS_SCENE_PAGE")
   defer @env.unset_env_var("MONEXUS_SCENE_TEAM")
-  let harness = @test_support.WidgetHarness::from_program(
-    program=program(),
-    width=1280.0,
-    height=800.0,
-  )
+  let harness = tv_test_harness(Model::new())
   assert_true(tv_has_contains(harness, "Plan DAG"))
   assert_true(harness.has_text("Fix the failing test"))
   assert_true(harness.has_text("Approved"))
@@ -76,11 +71,7 @@ test "Review sheet keeps Review as a projection with close and decision actions"
   defer @env.unset_env_var("MONEXUS_LANG")
   defer @env.unset_env_var("MONEXUS_SCENE_PAGE")
   defer @env.unset_env_var("MONEXUS_SCENE_TEAM")
-  let harness = @test_support.WidgetHarness::from_program(
-    program=program(),
-    width=1280.0,
-    height=800.0,
-  )
+  let harness = tv_test_harness(Model::new())
   assert_true(harness.has_text("Review · Fix CI"))
   assert_true(harness.has_text("3/3 Task succeeded"))
   assert_true(harness.has_text("3/3 Evidence verified"))
@@ -167,20 +158,12 @@ test "Bot page and Workroom show factual Team membership" {
   defer @env.unset_env_var("MONEXUS_LANG")
   defer @env.unset_env_var("MONEXUS_SCENE_PAGE")
   defer @env.unset_env_var("MONEXUS_SCENE_TEAM")
-  let bot_harness = @test_support.WidgetHarness::from_program(
-    program=program(),
-    width=1280.0,
-    height=800.0,
-  )
+  let bot_harness = tv_test_harness(Model::new())
   assert_true(bot_harness.has_text("Teams"))
   assert_true(bot_harness.has_text("Fix CI"))
   assert_true(tv_has_contains(bot_harness, "Lead"))
   @env.set_env_var("MONEXUS_SCENE_PAGE", "workroom")
-  let workroom_harness = @test_support.WidgetHarness::from_program(
-    program=program(),
-    width=1280.0,
-    height=800.0,
-  )
+  let workroom_harness = tv_test_harness(Model::new())
   assert_true(workroom_harness.has_text("Fix CI"))
   assert_true(workroom_harness.has_text("Teams"))
 }

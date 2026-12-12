@@ -4385,8 +4385,40 @@ fn settings_page(model : Model) -> @moui.View[Msg] {
     ui_meta(
       tr(
         model.lang,
-        "Applies immediately and is saved for future launches; MONEXUS_THEME picks the startup mode only until you choose one.",
-        "立即生效并保存供后续启动使用；在你做出选择前，MONEXUS_THEME 决定启动模式。",
+        "Light and Dark apply immediately and are saved for future launches; MONEXUS_THEME picks the startup mode only until you choose one.",
+        "浅色与深色立即生效并保存供后续启动使用；在你做出选择前，MONEXUS_THEME 决定启动模式。",
+      ),
+    ),
+    ui_section(tr(model.lang, "Interface", "界面")),
+    row(
+      [
+        ui_choice_segment(
+          tr(model.lang, "Compact", "紧凑"),
+          model.ui_preset == Compact,
+          SetUiPreset(Compact),
+        ),
+        ui_choice_segment(
+          tr(model.lang, "Classic", "经典"),
+          model.ui_preset == Classic,
+          SetUiPreset(Classic),
+        ),
+        spacer(weight=1.0),
+      ],
+      spacing=8.0,
+      align=@style.CrossAlign::Center,
+    ),
+    ui_meta(
+      tr(
+        model.lang,
+        "Compact is the default MoChat-style workspace. Classic keeps the two-island workbench available for comparison and fallback.",
+        "紧凑是默认的 MoChat 风格工作台。经典保留双岛工作台，便于对比和回退。",
+      ),
+    ),
+    ui_meta(
+      tr(
+        model.lang,
+        "Compact is the startup default. Classic stays available as a fallback for this session; set MONEXUS_UI=classic to start in it.",
+        "紧凑是启动默认值。经典在当前会话中保留为回退界面；设置 MONEXUS_UI=classic 可从经典界面启动。",
       ),
     ),
   ]
@@ -4520,7 +4552,7 @@ fn main_island(model : Model) -> @moui.View[Msg] {
 }
 
 ///|
-pub fn view(
+fn classic_view(
   model : Model,
   environment : @core.ViewEnvironment,
 ) -> @moui.View[Msg] {
@@ -4528,7 +4560,7 @@ pub fn view(
   ui_apply_shell(viewport.width, viewport.height)
   // Repaint the whole window from the model's appearance before building any
   // child, so the hand-painted shell and MoUI controls agree on one palette.
-  apply_theme_mode(model.theme_mode)
+  apply_ui_theme(model.theme_mode, Classic)
   let shell = row(
     [sidebar(model), main_island(model)],
     spacing=ui_gap,
@@ -4542,4 +4574,15 @@ pub fn view(
     padding=ui_margin,
   ).theme(app_theme())
   float_window_layer(model, framed)
+}
+
+///|
+pub fn view(
+  model : Model,
+  environment : @core.ViewEnvironment,
+) -> @moui.View[Msg] {
+  match model.ui_preset {
+    Classic => classic_view(model, environment)
+    Compact => compact_view(model, environment)
+  }
 }

@@ -83,11 +83,7 @@ test "SetLanguage flips labels and save results update the diagnostic" {
 
 ///|
 test "the Settings language control switches the whole shell" {
-  let harness = @test_support.WidgetHarness::from_program(
-    program=program(),
-    width=1280.0,
-    height=800.0,
-  )
+  let harness = test_harness_for_model(Model::new())
   harness.tap_text("Settings")
   assert_true(harness.has_text("Language"))
   harness.tap_text("中文")
