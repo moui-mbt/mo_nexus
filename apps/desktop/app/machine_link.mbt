@@ -70,6 +70,9 @@ fn machine_notice(command : MachineCommand, detail : String) -> String {
     TaskCreate(title, _, _, _) => "task created: " + title
     ChatHandoff(_, title, _) => "chat task created: " + title
     TaskReviewRpc(_, outcome, _, _, _) => "task reviewed: " + outcome
+    DeskArtifactList(task_id) => "outputs for " + task_id
+    DeskArtifactRead(_, artifact_id) => "output " + artifact_id
+    DeskArtifactSave(task_id, _, _, _) => "output saved for " + task_id
     RunCreate(task_id, _, _, _) => "run dispatched for " + task_id
     TaskCancel(task_id) => "task cancelled: " + task_id
     RunList(task_id) => "runs for " + task_id
@@ -1873,6 +1876,89 @@ async fn execute_machine_command(
           }
         }
         Err(message) => dispatch(TaskError("task.review: " + message))
+      }
+    }
+    DeskArtifactList(task_id) => {
+      let id = request_id("cmd")
+      match
+        client.call_json(
+          id,
+          @contracts.METHOD_ARTIFACT_LIST,
+          rpc_params(id, Map([
+            ("task_id", @contracts.json_string(task_id)),
+          ])),
+        ) {
+        Ok(json) =>
+          match @contracts.parse_artifact_list(json) {
+            Ok(records) => dispatch(DeskArtifactsLoaded(task_id, records))
+            Err(message) => dispatch(DeskFailed(task_id, "artifact.list: " + message))
+          }
+        Err(message) => dispatch(DeskFailed(task_id, "artifact.list: " + message))
+      }
+    }
+    DeskArtifactRead(task_id, artifact_id) => {
+      let id = request_id("cmd")
+      match
+        client.call_json(
+          id,
+          @contracts.METHOD_ARTIFACT_READ,
+          rpc_params(id, Map([
+            ("artifact_id", @contracts.json_string(artifact_id)),
+          ])),
+        ) {
+        Ok(json) => {
+          let object = match @contracts.as_object(json) {
+            Some(value) => value
+            None => {
+              dispatch(DeskFailed(task_id, "artifact.read: malformed result"))
+              return
+            }
+          }
+          let truncated = @contracts.bool_field_or(object, "truncated", false)
+          dispatch(
+            DeskTextLoaded(
+              task_id,
+              artifact_id,
+              @contracts.string_field_or(object, "text", ""),
+              truncated,
+            ),
+          )
+        }
+        Err(message) => dispatch(DeskFailed(task_id, "artifact.read: " + message))
+      }
+    }
+    DeskArtifactSave(task_id, body, base_version, media_type) => {
+      let id = request_id("cmd")
+      match
+        client.call_json(
+          id,
+          @contracts.METHOD_ARTIFACT_SAVE,
+          rpc_params(id, Map([
+            ("task_id", @contracts.json_string(task_id)),
+            ("body", @contracts.json_string(body)),
+            ("base_version", @contracts.json_int(base_version)),
+            ("media_type", @contracts.json_string(media_type)),
+          ])),
+        ) {
+        Ok(json) => {
+          let object = match @contracts.as_object(json) {
+            Some(value) => value
+            None => {
+              dispatch(DeskFailed(task_id, "artifact.save: malformed result"))
+              return
+            }
+          }
+          match object.get("artifact") {
+            Some(value) =>
+              match @contracts.artifact_from_json(value) {
+                Some(record) => dispatch(DeskSaved(task_id, record))
+                None =>
+                  dispatch(DeskFailed(task_id, "artifact.save: corrupt record"))
+              }
+            None => dispatch(DeskFailed(task_id, "artifact.save: no artifact"))
+          }
+        }
+        Err(message) => dispatch(DeskFailed(task_id, "artifact.save: " + message))
       }
     }
     RunCreate(task_id, command, machine_id, workspace_id) => {

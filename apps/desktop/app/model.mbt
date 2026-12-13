@@ -689,6 +689,45 @@ pub fn TaskState::new() -> TaskState {
 }
 
 ///|
+/// Creation desk (ADR-0023): one chat Task's document output. The desk is a
+/// route inside the Workroom, not a new page; `task_id == ""` is the normal
+/// Chat. Saved versions live on the host; `body` is only the draft being
+/// shown or edited.
+pub(all) struct DeskState {
+  task_id : String
+  /// Output versions for this Task, oldest first (host-ordered).
+  versions : Array[@contracts.ArtifactRecord]
+  /// Preview/editor text. Seeded from the latest Bot reply when no output
+  /// exists yet; it is only persisted by 存为产出.
+  body : String
+  /// Latest saved version the draft is based on; 0 means no output yet.
+  base_version : Int
+  editing : Bool
+  loading : Bool
+  /// The draft was seeded from the latest reply / Task summary.
+  from_reply : Bool
+  notice : String
+  scroll : Double
+  scroll_request_id : Int32
+}
+
+///|
+pub fn DeskState::new() -> DeskState {
+  {
+    task_id: "",
+    versions: [],
+    body: "",
+    base_version: 0,
+    editing: false,
+    loading: false,
+    from_reply: false,
+    notice: "",
+    scroll: 0.0,
+    scroll_request_id: 0,
+  }
+}
+
+///|
 /// M5 Search page: one query over session and decision text.
 pub(all) struct SearchState {
   query : String
@@ -817,6 +856,8 @@ pub struct Model {
   float : FloatWorkspace
   inbox : InboxState
   task : TaskState
+  /// Creation desk route (ADR-0023); empty `task_id` keeps the Chat page.
+  desk : DeskState
   /// Team Lite cockpit projection. It reads only host RPC results and keeps
   /// Review as a projection sheet, never a second Team/Review store.
   team : TeamState
@@ -1324,6 +1365,7 @@ pub fn Model::new_with_preferences(
     float,
     inbox: InboxState::new(),
     task: TaskState::new(),
+    desk: DeskState::new(),
     team: match @env.get_env_var("MONEXUS_SCENE_TEAM") {
       Some(value) if value.trim() != "" && value.to_lower() != "off" =>
         scene_team_state(value.to_lower())
@@ -1937,6 +1979,17 @@ pub(all) enum Msg {
   /// Human-acceptance bar (ADR-0022): the reason is scoped to one Task.
   TaskReviewNote(String, String)
   TaskReviewSubmit(String, String)
+  // Creation desk (ADR-0023): the Chat's Task output beside the transcript.
+  DeskOpen(String)
+  DeskClose
+  DeskEdit(Bool)
+  DeskDraft(String)
+  DeskSave
+  DeskScrolled(@core.Point)
+  DeskArtifactsLoaded(String, Array[@contracts.ArtifactRecord])
+  DeskTextLoaded(String, String, String, Bool)
+  DeskSaved(String, @contracts.ArtifactRecord)
+  DeskFailed(String, String)
   RunsLoaded(Array[@contracts.RunRecord])
   RunDispatch
   RunSelect(String)
@@ -2130,6 +2183,11 @@ pub(all) enum MachineCommand {
   /// Owner review: task id, outcome, note, Chat id, deliver the note to the
   /// Bot when the Chat session is live.
   TaskReviewRpc(String, String, String, String, Bool)
+  /// ADR-0023: load a Task's outputs, read one saved version, and append a
+  /// new immutable version (task id, body, base version, media type).
+  DeskArtifactList(String)
+  DeskArtifactRead(String, String)
+  DeskArtifactSave(String, String, Int, String)
   RunCreate(String, String, String, String)
   TaskCancel(String)
   RunList(String)
@@ -4118,6 +4176,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           } else {
             model.selected_bot
           },
+          desk: if page == Workroom { model.desk } else { DeskState::new() },
           route_target: match page {
             Workroom =>
               if model.selected_chat != "" && !model.composing_new_chat {
@@ -4417,6 +4476,20 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
               composer_agent_picker_open: false,
               route_target: RouteChat(chat.id),
               route_note: "",
+              // The desk belongs to one Task; picking another Chat leaves it.
+              desk: if desk_is_open(model) {
+                match desk_task_of(model) {
+                  Some(task) =>
+                    if task.chat_id == chat.id {
+                      model.desk
+                    } else {
+                      DeskState::new()
+                    }
+                  None => DeskState::new()
+                }
+              } else {
+                model.desk
+              },
               hover_row: "",
               scroll_epoch: model.scroll_epoch + 1,
             },
@@ -4557,6 +4630,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           chat_read_in_flight: false,
           chat_get_chat: "",
           bot_comment_note: "",
+          desk: DeskState::new(),
           route_target: RouteWorkroom,
           route_note: "",
           scroll_epoch: model.scroll_epoch + 1,
@@ -9118,6 +9192,56 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
       )
     TaskReviewSubmit(task_id, outcome) =>
       task_review_submit(model, task_id, outcome)
+    // ADR-0023 creation desk. Every desk message is scoped to the open Task
+    // so a slow response for a closed desk can never rewrite the current one.
+    DeskOpen(task_id) => desk_open(model, task_id)
+    DeskClose => ({ ..model, desk: DeskState::new() }, none)
+    DeskEdit(open) =>
+      if desk_is_open(model) {
+        (
+          {
+            ..model,
+            desk: {
+              ..model.desk,
+              editing: open,
+              scroll: 0.0,
+              scroll_request_id: model.desk.scroll_request_id + 1,
+            },
+          },
+          none,
+        )
+      } else {
+        (model, none)
+      }
+    DeskDraft(text) =>
+      if desk_is_open(model) {
+        (
+          {
+            ..model,
+            desk: {
+              ..model.desk,
+              body: text,
+              notice: tr(model.lang, "Unsaved changes", "未保存的改动"),
+            },
+          },
+          none,
+        )
+      } else {
+        (model, none)
+      }
+    DeskSave => desk_save(model)
+    DeskScrolled(position) =>
+      if desk_is_open(model) {
+        ({ ..model, desk: { ..model.desk, scroll: position.y } }, none)
+      } else {
+        (model, none)
+      }
+    DeskArtifactsLoaded(task_id, records) =>
+      desk_artifacts_loaded(model, task_id, records)
+    DeskTextLoaded(task_id, artifact_id, text, truncated) =>
+      desk_text_loaded(model, task_id, artifact_id, text, truncated)
+    DeskSaved(task_id, artifact) => desk_saved(model, task_id, artifact)
+    DeskFailed(task_id, message) => desk_failed(model, task_id, message)
     RunsLoaded(records) => {
       let mut selected_run = ""
       for record in records {

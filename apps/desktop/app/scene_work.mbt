@@ -250,6 +250,17 @@ fn scene_work_model(model : Model) -> Model {
       accept_mode: @contracts.TASK_ACCEPT_MODE_HUMAN,
     },
   ]
+  // The Bot's reply this handoff is waiting on. The desk uses it as the
+  // draft before any output has been saved (ADR-0023 §4).
+  let compare_reply = @contracts.ChatMessage::new(
+    id="msg_scene_compare_reply",
+    chat_id="cht_scene_compare",
+    role=@contracts.CHAT_MESSAGE_ROLE_ASSISTANT,
+    body_ref="",
+    body="# 三家定价对比\n\n| 竞品 | 入门版 | 团队版 |\n| --- | --- | --- |\n| A | $12 | $29 |\n| B | $10 | $24 |\n| C | $15 | $35 |\n\n三家都按席位计费；B 的团队版最便宜，但导出要另付费。建议先按 B 的表格做初稿，再补 A、C 的差异。",
+    digest="",
+    created_at=day + "10:42:20Z",
+  )
   let model = update(model, BotsLoaded([research, writer]))
   let model = update(model, BotAgentsLoaded(research.id, [planner, reviewer]))
   let model = update(model, ChatsLoaded(chats))
@@ -267,6 +278,16 @@ fn scene_work_model(model : Model) -> Model {
         _ => model
       }
     }
+    _ => model
+  }
+  let model = { ..model, chat_messages: [compare_reply], chat_messages_chat: "cht_scene_compare", chat_messages_loaded: true }
+  // W5 screenshot route: open the creation desk on one chat Task.
+  let model = match @env.get_env_var("MONEXUS_SCENE_DESK") {
+    Some(value) if value.trim() != "" => update(model, DeskOpen(value.trim().to_owned()))
+    _ => model
+  }
+  let model = match @env.get_env_var("MONEXUS_SCENE_DESK_EDIT") {
+    Some(value) if value != "" && value != "0" => update(model, DeskEdit(true))
     _ => model
   }
   { ..model, inbox: { ..model.inbox, decisions: [decision] } }

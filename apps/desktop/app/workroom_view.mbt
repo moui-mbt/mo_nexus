@@ -6,8 +6,19 @@
 /// destinations.
 
 ///|
+/// The creation desk pins the conversation column to the design's 336pt and
+/// hides the details rail (ADR-0023 §4). The override follows the same
+/// global-ref pattern as `ui_main_width` so the thread, composer and message
+/// widths all narrow without a per-call parameter.
+let workroom_width_override : Ref[Double] = Ref(0.0)
+
+///|
 fn workroom_column_width() -> Double {
-  (ui_main_width.val - 292.0 - 1.0).max(0.0)
+  if workroom_width_override.val > 0.0 {
+    workroom_width_override.val
+  } else {
+    (ui_main_width.val - 292.0 - 1.0).max(0.0)
+  }
 }
 
 ///|
@@ -44,11 +55,14 @@ fn workroom_composer_height(model : Model) -> Double {
 
 ///|
 fn workroom_thread_height(model : Model) -> Double {
-  (ui_scroll_height.val -
-  95.0 -
-  1.0 -
-  workroom_composer_height(model) -
-  chat_task_bar_height(model)).max(0.0)
+  let composer = if desk_is_open(model) {
+    desk_composer_height(model)
+  } else {
+    workroom_composer_height(model)
+  }
+  // The desk moves the acceptance answers into the output footer.
+  let task_bar = if desk_is_open(model) { 0.0 } else { chat_task_bar_height(model) }
+  (ui_scroll_height.val - 95.0 - 1.0 - composer - task_bar).max(0.0)
 }
 
 ///|
@@ -1610,6 +1624,9 @@ fn workroom_send_button() -> @moui.View[Msg] {
 
 ///|
 fn workroom_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
+  if desk_is_open(model) {
+    return desk_composer(model, bot)
+  }
   let bot_items = workroom_bot_items(model)
   // Three context pickers share the row evenly so long Bot/Agent names keep
   // readable labels. The 16pt gutter keeps Reply and Agent visibly apart.
@@ -2489,6 +2506,9 @@ fn workroom_detail_rail(
 
 ///|
 fn workroom_page(model : Model) -> @moui.View[Msg] {
+  if desk_is_open(model) {
+    return desk_page(model)
+  }
   let chat = active_chat_identity(model)
   let bot = active_bot_identity(model)
   let work_column = if model.composing_new_chat {

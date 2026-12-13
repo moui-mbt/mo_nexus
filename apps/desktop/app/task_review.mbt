@@ -193,8 +193,9 @@ fn chat_task_bar_view(
   let reviewable = task_reviewable(task)
   let inner = (width - 32.0).max(120.0)
   // The answers need about 430pt in English (three buttons, the tag and the
-  // gaps); a Task with no answers only reserves room for its tag.
-  let reserve = if reviewable { 430.0 } else { 150.0 }
+  // gaps); the desk entry adds one more small button. A Task with no answers
+  // only reserves room for its tag and that entry.
+  let reserve = if reviewable { 500.0 } else { 210.0 }
   let title_width = (inner - reserve).max(120.0)
   let header : Array[@moui.View[Msg]] = [
     @views.text(
@@ -212,6 +213,8 @@ fn chat_task_bar_view(
     .font(ui_font(12.0, 600))
     .foreground(ui_text_color()),
     ui_tag(task_review_text(model.lang, task)),
+    // ADR-0023: open the Task's output beside the Chat.
+    ui_ghost_small(tr(model.lang, "Output", "产出"), DeskOpen(task.id)),
     @views.spacer(weight=1.0),
   ]
   if reviewable {
