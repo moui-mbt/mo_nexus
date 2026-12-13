@@ -8,7 +8,9 @@
 # Covers: task.create with chat_id/accept_mode, the ACP turn hook settling the
 # newest running chat Task into waiting_approval, an accept review pointing at
 # the assistant message, the changes loop (review -> running -> next reply ->
-# waiting_approval -> accept), and the record surviving a host restart.
+# waiting_approval -> accept), a Task's document output (artifact.save v1/v2,
+# artifact.list/read, a stale base_version refused), and both records
+# surviving a host restart.
 #
 # Usage:
 #   bash scripts/chat_task_smoke.sh
@@ -81,7 +83,7 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 2
 fi
 
-printf '== W4 smoke: chat handoff -> reply -> acceptance ==\n'
+printf '== W4/W5 smoke: chat handoff -> reply -> acceptance -> output ==\n'
 "$HOST_BIN" serve --state-dir "$STATE" >"$STATE/.log" 2>&1 &
 HOST_PID=$!
 for _ in $(seq 1 100); do
@@ -222,6 +224,34 @@ REVIEW2="$(rpc task.review "$(jq -cn --arg id "$TASK2_ID" \
   '{task_id:$id,outcome:"accept",note:"",by:"owner"}')")"
 check "the revised work is accepted" '.task.status == "succeeded"' "$REVIEW2"
 
+# ADR-0023: the same chat Task keeps a Markdown output on the host. Each save
+# is one immutable version; a stale base_version is refused.
+OUT1="$(rpc artifact.save "$(jq -cn --arg id "$TASK_ID" \
+  '{task_id:$id,base_version:0,media_type:"text/markdown",
+    body:"# Pricing table\n\n| Vendor | Team |\n| --- | --- |\n| B | $24 |\n" }')")"
+check "artifact.save writes the first output version" \
+  '.artifact.version == 1 and .artifact.kind == "document" and
+   .artifact.title == "Prepare the pricing table.md"' "$OUT1"
+ART_ID="$(pick "$OUT1" 'artifact.id')"
+LIST1="$(rpc artifact.list "$(jq -cn --arg id "$TASK_ID" '{task_id:$id}')")"
+check "artifact.list returns the output chain" \
+  '(.artifacts | length) == 1 and .artifacts[0].id == "'"$ART_ID"'"' "$LIST1"
+READ1="$(rpc artifact.read "$(jq -cn --arg id "$ART_ID" '{artifact_id:$id}')")"
+check "artifact.read returns the stored Markdown" \
+  '(.text | contains("| B | $24 |"))' "$READ1"
+OUT2="$(rpc artifact.save "$(jq -cn --arg id "$TASK_ID" \
+  '{task_id:$id,base_version:1,
+    body:"# Pricing table v2\n\nThree vendors compared.\n" }')")"
+check "the second save appends version 2" '.artifact.version == 2' "$OUT2"
+ART2_ID="$(pick "$OUT2" 'artifact.id')"
+STALE="$(rpc artifact.save "$(jq -cn --arg id "$TASK_ID" \
+  '{task_id:$id,base_version:0,body:"stale write"}')")"
+if printf '%s' "$STALE" | grep -q 'changed to version 2'; then
+  pass "a stale base_version is refused"
+else
+  fail "a stale base_version is refused" "$STALE"
+fi
+
 # The acceptance is a stored projection, not memory: it survives a restart.
 kill "$HOST_PID" 2>/dev/null || true
 wait "$HOST_PID" 2>/dev/null || true
@@ -236,6 +266,13 @@ PERSIST="$(rpc task.get "$(jq -cn --arg id "$TASK_ID" '{task_id:$id}')")"
 check "the acceptance survives a host restart" \
   '.task.status == "succeeded" and .task.review.outcome == "accept" and
    .task.review.message_id != ""' "$PERSIST"
+LIST2="$(rpc artifact.list "$(jq -cn --arg id "$TASK_ID" '{task_id:$id}')")"
+check "the output chain survives a host restart" \
+  '(.artifacts | length) == 2 and .artifacts[1].version == 2 and
+   .artifacts[1].id == "'"$ART2_ID"'"' "$LIST2"
+READ2="$(rpc artifact.read "$(jq -cn --arg id "$ART2_ID" '{artifact_id:$id}')")"
+check "the saved output text survives a host restart" \
+  '(.text | contains("Three vendors compared."))' "$READ2"
 
 printf '\nSUMMARY  passed=%d failed=%d\n' "$PASSED" "$FAILED"
 [ "$FAILED" -eq 0 ]

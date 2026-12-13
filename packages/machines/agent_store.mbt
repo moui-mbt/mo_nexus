@@ -62,6 +62,8 @@ fn agent_store_migrate(
     "id TEXT PRIMARY KEY, " +
     "session_id TEXT NOT NULL, " +
     "run_id TEXT NOT NULL DEFAULT '', " +
+    "task_id TEXT NOT NULL DEFAULT '', " +
+    "version INTEGER NOT NULL DEFAULT 0, " +
     "kind TEXT NOT NULL, " +
     "uri TEXT NOT NULL, " +
     "digest TEXT NOT NULL, " +
@@ -87,6 +89,27 @@ fn agent_store_migrate(
   exec_raise(
     conn,
     "CREATE INDEX IF NOT EXISTS artifacts_run_idx ON artifacts(run_id)",
+  )
+  // ADR-0023 adds Task document outputs: a task link and a version chain.
+  let _ = try {
+    exec_raise(
+      conn,
+      "ALTER TABLE artifacts ADD COLUMN task_id TEXT NOT NULL DEFAULT ''",
+    )
+  } catch {
+    _ => ()
+  }
+  let _ = try {
+    exec_raise(
+      conn,
+      "ALTER TABLE artifacts ADD COLUMN version INTEGER NOT NULL DEFAULT 0",
+    )
+  } catch {
+    _ => ()
+  }
+  exec_raise(
+    conn,
+    "CREATE INDEX IF NOT EXISTS artifacts_task_idx ON artifacts(task_id)",
   )
 }
 
@@ -150,22 +173,26 @@ fn put_artifact_raw(
   record : @contracts.ArtifactRecord,
 ) -> Unit raise @sqlite3.SqliteError {
   let stmt = conn.prepare(
-    "INSERT INTO artifacts (id,session_id,run_id,kind,uri,digest,size," +
-    "created_at,record_json) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) " +
+    "INSERT INTO artifacts (id,session_id,run_id,task_id,version,kind,uri," +
+    "digest,size,created_at,record_json) " +
+    "VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11) " +
     "ON CONFLICT(id) DO UPDATE SET session_id=excluded.session_id," +
-    "run_id=excluded.run_id,kind=excluded.kind,uri=excluded.uri," +
+    "run_id=excluded.run_id,task_id=excluded.task_id," +
+    "version=excluded.version,kind=excluded.kind,uri=excluded.uri," +
     "digest=excluded.digest,size=excluded.size," +
     "created_at=excluded.created_at,record_json=excluded.record_json",
   )
   stmt.bind(index=1, record.id)
   stmt.bind(index=2, record.session_id)
   stmt.bind(index=3, record.run_id)
-  stmt.bind(index=4, record.kind)
-  stmt.bind(index=5, record.uri)
-  stmt.bind(index=6, record.digest)
-  stmt.bind(index=7, record.size.to_int64())
-  stmt.bind(index=8, record.created_at)
-  stmt.bind(index=9, record.to_json().stringify())
+  stmt.bind(index=4, record.task_id)
+  stmt.bind(index=5, record.version.to_int64())
+  stmt.bind(index=6, record.kind)
+  stmt.bind(index=7, record.uri)
+  stmt.bind(index=8, record.digest)
+  stmt.bind(index=9, record.size.to_int64())
+  stmt.bind(index=10, record.created_at)
+  stmt.bind(index=11, record.to_json().stringify())
   let _ = stmt.step()
   stmt.finalize()
 }
@@ -436,6 +463,33 @@ pub fn MachineStore::list_run_artifacts(
       "ORDER BY created_at ASC, id ASC",
     )
     stmt.bind(index=1, run_id)
+    while stmt.step() {
+      let text : String = stmt.column(index=0)
+      let parsed = @json.parse(text) catch { _ => continue }
+      match @contracts.artifact_from_json(parsed) {
+        Some(record) => out.push(record)
+        None => ()
+      }
+    }
+    stmt.finalize()
+  } catch {
+    error => return Err(sqlite_text(error))
+  }
+  Ok(out)
+}
+
+///|
+pub fn MachineStore::list_task_artifacts(
+  self : MachineStore,
+  task_id : String,
+) -> Result[Array[@contracts.ArtifactRecord], String] {
+  let out : Array[@contracts.ArtifactRecord] = []
+  try {
+    let stmt = self.conn.prepare(
+      "SELECT record_json FROM artifacts WHERE task_id=?1 " +
+      "ORDER BY version ASC, created_at ASC, id ASC",
+    )
+    stmt.bind(index=1, task_id)
     while stmt.step() {
       let text : String = stmt.column(index=0)
       let parsed = @json.parse(text) catch { _ => continue }

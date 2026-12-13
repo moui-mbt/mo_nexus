@@ -827,6 +827,21 @@ pub fn decision_from_json(json : @json.Json) -> DecisionRecord? {
 pub const ARTIFACT_KIND_MEMORY_DIFF : String = "memory_diff"
 
 ///|
+/// A Task's saved document output (ADR-0023). Its versions form a chain:
+/// every `artifact.save` writes one more record with `version + 1`.
+pub const ARTIFACT_KIND_DOCUMENT : String = "document"
+
+///|
+pub const ARTIFACT_MEDIA_MARKDOWN : String = "text/markdown"
+
+///|
+pub const ARTIFACT_MEDIA_TEXT : String = "text/plain"
+
+///|
+/// Per-save cap for a document output; the same cap `artifact.read` uses.
+pub const ARTIFACT_SAVE_MAX_BYTES : Int = 262_144
+
+///|
 pub(all) struct ArtifactRecord {
   id : String
   session_id : String
@@ -837,6 +852,11 @@ pub(all) struct ArtifactRecord {
   size : Int
   media_type : String
   created_at : String
+  // ADR-0023: non-empty only for a Task's document output. Older artifacts
+  // keep the empty values, so their JSON is byte-identical.
+  task_id : String
+  title : String
+  version : Int
 }
 
 ///|
@@ -850,13 +870,29 @@ pub fn ArtifactRecord::new(
   media_type~ : String,
   created_at~ : String,
   run_id~ : String = "",
+  task_id~ : String = "",
+  title~ : String = "",
+  version~ : Int = 0,
 ) -> ArtifactRecord {
-  { id, session_id, run_id, kind, uri, digest, size, media_type, created_at, }
+  {
+    id,
+    session_id,
+    run_id,
+    kind,
+    uri,
+    digest,
+    size,
+    media_type,
+    created_at,
+    task_id,
+    title,
+    version,
+  }
 }
 
 ///|
 pub fn ArtifactRecord::to_json(self : ArtifactRecord) -> @json.Json {
-  json_object([
+  let entries : Array[(String, @json.Json)] = [
     ("id", json_string(self.id)),
     ("session_id", json_string(self.session_id)),
     ("run_id", json_string(self.run_id)),
@@ -866,7 +902,17 @@ pub fn ArtifactRecord::to_json(self : ArtifactRecord) -> @json.Json {
     ("size", json_int(self.size)),
     ("media_type", json_string(self.media_type)),
     ("created_at", json_string(self.created_at)),
-  ])
+  ]
+  if self.task_id != "" {
+    entries.push(("task_id", json_string(self.task_id)))
+  }
+  if self.title != "" {
+    entries.push(("title", json_string(self.title)))
+  }
+  if self.version != 0 {
+    entries.push(("version", json_int(self.version)))
+  }
+  json_object(entries)
 }
 
 ///|
@@ -889,6 +935,9 @@ pub fn artifact_from_json(json : @json.Json) -> ArtifactRecord? {
     size: int_field_or(object, "size", 0),
     media_type: string_field_or(object, "media_type", "text/x-diff"),
     created_at: string_field_or(object, "created_at", ""),
+    task_id: string_field_or(object, "task_id", ""),
+    title: string_field_or(object, "title", ""),
+    version: int_field_or(object, "version", 0),
   })
 }
 
@@ -914,6 +963,53 @@ pub fn readiness_payload(readiness : AgentReadiness) -> @json.Json {
 ///|
 pub fn artifact_payload(record : ArtifactRecord) -> @json.Json {
   record.to_json()
+}
+
+///|
+/// Derive a document output's display title from its Task (ADR-0023 §3).
+/// Path separators and `..` are neutralized so the title can never steer the
+/// file path; the byte cap never splits a UTF-8 code point.
+pub fn artifact_title_from_task(task_title : String) -> String {
+  let cleaned = task_title
+    .replace(old="/", new=" ")
+    .replace(old="\\", new=" ")
+    .replace(old="..", new=" ")
+    .replace(old="\t", new=" ")
+    .replace(old="\n", new=" ")
+    .trim()
+    .to_owned()
+  let base = collapse_ascii_spaces(cleaned)
+  let titled = if base == "" { "Output" } else { base }
+  utf8_byte_prefix(titled, 120) + ".md"
+}
+
+///|
+fn collapse_ascii_spaces(text : String) -> String {
+  let out = StringBuilder()
+  let mut first = true
+  for piece in text.split(" ") {
+    let segment = piece.to_owned()
+    if segment != "" {
+      if !first {
+        out.write_char(' ')
+      }
+      out.write_string(segment)
+      first = false
+    }
+  }
+  out.to_string()
+}
+
+///|
+fn utf8_byte_prefix(text : String, cap : Int) -> String {
+  if text.length() <= cap {
+    return text
+  }
+  let mut end = cap
+  while end > 0 && text.get_char(end) == None {
+    end = end - 1
+  }
+  text[0:end].to_owned()
 }
 
 ///|

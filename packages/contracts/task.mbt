@@ -1050,6 +1050,16 @@ pub const METHOD_RUN_CANCEL : String = "run.cancel"
 
 pub const METHOD_ARTIFACT_READ : String = "artifact.read"
 
+///|
+/// A Task's document outputs, newest version last (ADR-0023).
+pub const METHOD_ARTIFACT_LIST : String = "artifact.list"
+
+///|
+/// Append one immutable version to a Task's document output chain
+/// (ADR-0023). `base_version` guards against two windows overwriting each
+/// other.
+pub const METHOD_ARTIFACT_SAVE : String = "artifact.save"
+
 pub const METHOD_EVENTS_LIST : String = "events.list"
 
 pub const METHOD_SEARCH_SESSIONS : String = "search.sessions"
@@ -1175,6 +1185,39 @@ pub fn artifact_id_param(
 }
 
 ///|
+/// Parse `artifact.save`'s base version. 0 means "no output yet"; a positive
+/// value must equal the chain's latest version (ADR-0023 §3).
+pub fn artifact_base_version_param(
+  params : Map[String, @json.Json],
+) -> Result[Int, String] {
+  let version = int_field_or(params, "base_version", 0)
+  if version < 0 {
+    Err("base_version must not be negative")
+  } else {
+    Ok(version)
+  }
+}
+
+///|
+/// Parse the media type of a document output. V1 is Markdown and plain text
+/// only (product-direction §8 decision 5).
+pub fn artifact_media_type_param(
+  params : Map[String, @json.Json],
+) -> Result[String, String] {
+  let media_type = string_field_or(
+    params,
+    "media_type",
+    ARTIFACT_MEDIA_MARKDOWN,
+  )
+  if media_type == ARTIFACT_MEDIA_MARKDOWN ||
+    media_type == ARTIFACT_MEDIA_TEXT {
+    Ok(media_type)
+  } else {
+    Err("media_type must be text/markdown or text/plain")
+  }
+}
+
+///|
 /// Parse a project verify list. Accepts either a JSON array of strings or a
 /// single string with one command per line.
 pub fn verify_list_param(
@@ -1229,6 +1272,37 @@ pub fn run_result(record : RunRecord) -> @json.Json {
 ///|
 pub fn runs_result(records : Array[RunRecord]) -> @json.Json {
   json_object([("runs", json_array(records.map(fn(r) { r.to_json() })))])
+}
+
+///|
+pub fn artifacts_result(
+  records : Array[ArtifactRecord],
+) -> @json.Json {
+  json_object([
+    ("artifacts", json_array(records.map(fn(a) { a.to_json() }))),
+  ])
+}
+
+///|
+pub fn parse_artifact_list(
+  json : @json.Json,
+) -> Result[Array[ArtifactRecord], String] {
+  let object = match as_object(json) {
+    Some(value) => value
+    None => return Err("artifact.list result is not an object")
+  }
+  let items = match object.get("artifacts") {
+    Some(@json.Json::Array(values)) => values
+    _ => return Err("artifact.list result has no artifacts array")
+  }
+  let out : Array[ArtifactRecord] = []
+  for item in items {
+    match artifact_from_json(item) {
+      Some(record) => out.push(record)
+      None => return Err("corrupt artifact record")
+    }
+  }
+  Ok(out)
 }
 
 ///|

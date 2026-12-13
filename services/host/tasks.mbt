@@ -3781,6 +3781,304 @@ async fn handle_artifact_read(
 }
 
 ///|
+/// List a Task's document outputs, oldest version first (ADR-0023 §3).
+async fn handle_artifact_list(
+  state : HostState,
+  sink : Sink,
+  request : @contracts.RpcRequest,
+  client_request_id : String,
+) -> Unit {
+  let task_id = match @contracts.task_id_param(request.params) {
+    Ok(value) => value
+    Err(message) => {
+      task_io_error(state, sink, request, client_request_id, task_invalid(message))
+      return
+    }
+  }
+  state.mutex.acquire()
+  let exists = match state.store.get_task(task_id) {
+    Ok(Some(_)) => true
+    Ok(None) => false
+    Err(message) => {
+      state.mutex.release()
+      task_io_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        task_invalid("cannot read task: " + message),
+      )
+      return
+    }
+  }
+  if !exists {
+    state.mutex.release()
+    task_io_error(
+      state,
+      sink,
+      request,
+      client_request_id,
+      task_not_found("task not found: " + task_id),
+    )
+    return
+  }
+  let artifacts = match state.store.list_task_artifacts(task_id) {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      task_io_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        task_invalid("cannot list outputs: " + message),
+      )
+      return
+    }
+  }
+  state.mutex.release()
+  send_machine_result(
+    state,
+    sink,
+    request,
+    client_request_id,
+    @contracts.artifacts_result(artifacts),
+  )
+}
+
+///|
+/// Save one immutable version of a Task's Markdown/text output (ADR-0023 §2).
+/// `base_version` is the version the desktop started editing from; a stale
+/// value is refused instead of overwriting another window's work.
+async fn handle_artifact_save(
+  state : HostState,
+  sink : Sink,
+  request : @contracts.RpcRequest,
+  client_request_id : String,
+) -> Unit {
+  let task_id = match @contracts.task_id_param(request.params) {
+    Ok(value) => value
+    Err(message) => {
+      task_io_error(state, sink, request, client_request_id, task_invalid(message))
+      return
+    }
+  }
+  if task_id.contains("/") || task_id.contains("\\") || task_id.contains("..") {
+    task_io_error(
+      state,
+      sink,
+      request,
+      client_request_id,
+      task_invalid("task_id is not a safe path segment"),
+    )
+    return
+  }
+  let body = match @contracts.string_field(request.params, "body") {
+    Some(value) => value
+    None => {
+      task_io_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        task_invalid("missing body"),
+      )
+      return
+    }
+  }
+  if body.length() > @contracts.ARTIFACT_SAVE_MAX_BYTES {
+    task_io_error(
+      state,
+      sink,
+      request,
+      client_request_id,
+      task_invalid("output exceeds the 256 KiB limit"),
+    )
+    return
+  }
+  let media_type = match @contracts.artifact_media_type_param(request.params) {
+    Ok(value) => value
+    Err(message) => {
+      task_io_error(state, sink, request, client_request_id, task_invalid(message))
+      return
+    }
+  }
+  let base_version = match @contracts.artifact_base_version_param(request.params) {
+    Ok(value) => value
+    Err(message) => {
+      task_io_error(state, sink, request, client_request_id, task_invalid(message))
+      return
+    }
+  }
+  state.mutex.acquire()
+  let task = match state.store.get_task(task_id) {
+    Ok(Some(value)) => value
+    Ok(None) => {
+      state.mutex.release()
+      task_io_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        task_not_found("task not found: " + task_id),
+      )
+      return
+    }
+    Err(message) => {
+      state.mutex.release()
+      task_io_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        task_invalid("cannot read task: " + message),
+      )
+      return
+    }
+  }
+  if task.chat_id == "" {
+    state.mutex.release()
+    task_io_error(
+      state,
+      sink,
+      request,
+      client_request_id,
+      task_conflict("outputs belong to chat tasks"),
+    )
+    return
+  }
+  let versions = match state.store.list_task_artifacts(task_id) {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      task_io_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        task_invalid("cannot list outputs: " + message),
+      )
+      return
+    }
+  }
+  let latest = if versions.length() == 0 {
+    None
+  } else {
+    Some(versions[versions.length() - 1])
+  }
+  let next_version = match latest {
+    Some(current) => {
+      if base_version != current.version {
+        state.mutex.release()
+        task_io_error(
+          state,
+          sink,
+          request,
+          client_request_id,
+          task_conflict(
+            "output changed to version " +
+            current.version.to_string() +
+            "; refresh before saving",
+          ),
+        )
+        return
+      }
+      current.version + 1
+    }
+    None => {
+      if base_version != 0 {
+        state.mutex.release()
+        task_io_error(
+          state,
+          sink,
+          request,
+          client_request_id,
+          task_conflict("no output exists yet"),
+        )
+        return
+      }
+      1
+    }
+  }
+  let title = match latest {
+    Some(current) => current.title
+    None => @contracts.artifact_title_from_task(task.title)
+  }
+  let text = @contracts.redact_secrets(body)
+  let now = @async.now()
+  let artifact_id = @contracts.new_id("art", now)
+  let dir = state.state_dir + "/tasks/" + task_id + "/outputs"
+  @fs.mkdir(dir, permission=0o700, recursive=true, allow_exist=true) catch {
+    error => {
+      state.mutex.release()
+      task_io_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        task_invalid("cannot create the output directory: " + error.to_string()),
+      )
+      return
+    }
+  }
+  let path = dir + "/" + artifact_id + ".md"
+  let written = @fs.write_file(path, text, permission=0o600) catch {
+    error => {
+      state.mutex.release()
+      task_io_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        task_invalid("cannot write the output: " + error.to_string()),
+      )
+      return
+    }
+  }
+  ignore(written)
+  let artifact = @contracts.ArtifactRecord::new(
+    id=artifact_id,
+    session_id="",
+    kind=@contracts.ARTIFACT_KIND_DOCUMENT,
+    uri=path,
+    digest=content_digest(text),
+    size=text.length(),
+    media_type~,
+    created_at=@contracts.format_rfc3339(now),
+    task_id~,
+    title~,
+    version=next_version,
+  )
+  let recorded = state.append_artifact_event(
+    @contracts.EVENT_ARTIFACT_CREATED,
+    artifact.id,
+    @contracts.artifact_payload(artifact),
+    artifact,
+  )
+  state.mutex.release()
+  match recorded {
+    Ok(_) => {
+      send_machine_result(
+        state,
+        sink,
+        request,
+        client_request_id,
+        @contracts.json_object([("artifact", artifact.to_json())]),
+      )
+    }
+    Err(message) => {
+      task_io_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        task_invalid("cannot record the output: " + message),
+      )
+    }
+  }
+}
+
+///|
 async fn handle_events_list(
   state : HostState,
   sink : Sink,

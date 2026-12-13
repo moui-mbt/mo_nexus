@@ -310,6 +310,14 @@ async fn handle_request(
       state.mutex.release()
       handle_artifact_read(state, sink, request, client_request_id)
     }
+    @contracts.METHOD_ARTIFACT_LIST => {
+      state.mutex.release()
+      handle_artifact_list(state, sink, request, client_request_id)
+    }
+    @contracts.METHOD_ARTIFACT_SAVE => {
+      state.mutex.release()
+      handle_artifact_save(state, sink, request, client_request_id)
+    }
     @contracts.METHOD_EVENTS_LIST => {
       state.mutex.release()
       handle_events_list(state, sink, request, client_request_id)
