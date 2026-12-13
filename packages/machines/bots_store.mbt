@@ -1717,6 +1717,32 @@ fn bots_runtime_binding_valid(binding : @contracts.RuntimeBinding) -> Bool {
 }
 
 ///|
+/// Whether another Bot of the same org already has this name.
+/// `bots_org_name_idx` makes the pair unique; asking first turns a taken name
+/// into a reason the owner can act on instead of a database error. `keep_id`
+/// is the Bot being renamed, which may keep its own name.
+fn MachineStore::bot_name_taken(
+  self : MachineStore,
+  org_id : String,
+  name : String,
+  keep_id : String,
+) -> Result[Bool, String] {
+  try {
+    let stmt = self.conn.prepare(
+      "SELECT id FROM bots WHERE org_id=?1 AND name=?2 AND id<>?3 LIMIT 1",
+    )
+    stmt.bind(index=1, org_id)
+    stmt.bind(index=2, name)
+    stmt.bind(index=3, keep_id)
+    let found = stmt.step()
+    stmt.finalize()
+    Ok(found)
+  } catch {
+    error => Err(sqlite_text(error))
+  }
+}
+
+///|
 /// Create a Bot. The permission ceiling is the upper bound Agents and Chat
 /// sessions can never exceed; it is stored on the same record as the create
 /// policy and software allowlist.
@@ -1749,6 +1775,11 @@ pub fn MachineStore::create_bot(
   }
   if bot.agent_count_cap < 0 || bot.agent_concurrency_cap < 0 {
     return Err("Bot caps must not be negative")
+  }
+  match self.bot_name_taken(bot.org_id, bot.name, "") {
+    Ok(true) => return Err("Bot name already taken: " + bot.name)
+    Ok(false) => ()
+    Err(message) => return Err(message)
   }
   let record = bots_normalized_bot(bot, now)
   let payload = @contracts.bot_created_payload(
@@ -1796,6 +1827,13 @@ pub fn MachineStore::update_bot(
   }
   if updated.name == "" {
     return Err("Bot name is required")
+  }
+  if updated.name != current.name {
+    match self.bot_name_taken(updated.org_id, updated.name, updated.id) {
+      Ok(true) => return Err("Bot name already taken: " + updated.name)
+      Ok(false) => ()
+      Err(message) => return Err(message)
+    }
   }
   if updated.permission_ceiling != current.permission_ceiling {
     return Err("use update_bot_permissions to change the permission ceiling")

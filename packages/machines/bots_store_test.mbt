@@ -1832,3 +1832,38 @@ test "chat handoff history is newest-first and excludes system/current" {
   assert_eq(latest[2].id, older.id)
   store.close()
 }
+
+///|
+test "a Bot name belongs to one Bot per org" {
+  let store = bots_test_open()
+  let now = "2026-11-27T03:10:00Z"
+  let (bot, _, _) = bots_test_seed(store, now)
+  // The same name again is refused with a reason, not a database error.
+  match store.create_bot(bots_test_bot(bot.name, now), "owner", "test", now) {
+    Ok(_) => fail("a second Bot took an existing name")
+    Err(message) => assert_eq(message, "Bot name already taken: " + bot.name)
+  }
+  let second = match
+    store.create_bot(bots_test_bot("Second", now), "owner", "test", now) {
+    Ok(value) => value
+    Err(message) => fail("second create_bot failed: " + message)
+  }
+  // Renaming onto a taken name is refused the same way.
+  match
+    store.update_bot({ ..second, name: bot.name }, ["name"], 2, now, "owner") {
+    Ok(_) => fail("rename onto a taken name was accepted")
+    Err(message) => assert_eq(message, "Bot name already taken: " + bot.name)
+  }
+  // Another org may use the name.
+  match
+    store.create_bot(
+      { ..bots_test_bot(bot.name, now), org_id: "org_other" },
+      "owner",
+      "test",
+      now,
+    ) {
+    Ok(_) => ()
+    Err(message) => fail("another org could not use the name: " + message)
+  }
+  store.close()
+}

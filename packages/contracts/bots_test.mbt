@@ -825,6 +825,9 @@ test "ADR-0017 P0.3 RPC params validate and map errors" {
   assert_true(membership_conflict.message.contains("Conflict"))
   let conflict = bots_error_from_message("Bot Agent concurrency cap reached")
   assert_true(conflict.message.contains("Conflict"))
+  let taken = bots_error_from_message("Bot name already taken: Scout")
+  assert_true(taken.message.contains("Conflict"))
+  assert_false(taken.message.contains("Internal"))
   let invalid = bots_error_from_message("bot_id is required")
   assert_true(invalid.message.contains("InvalidRequest"))
 }

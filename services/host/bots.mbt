@@ -485,6 +485,36 @@ async fn handle_bot_get(
 }
 
 ///|
+/// A Bot created without a home gets a managed one, `<state_dir>/bots/<id>`,
+/// with a `workspace` folder its Chats can run in. The folder is prepared
+/// before the record is stored, so a Bot never exists without its workspace.
+/// A record the store will reject anyway (non-canonical id, blank name) is
+/// passed through untouched so the store's own error is reported; the two
+/// guards mirror `create_bot`, which tests the name for emptiness, not
+/// whitespace.
+async fn prepare_bot_home(
+  state : HostState,
+  bot : @contracts.BotRecord,
+) -> Result[@contracts.BotRecord, String] {
+  if bot.home.trim() != "" {
+    return Ok(bot)
+  }
+  if !@contracts.is_bot_id(bot.id) || bot.name == "" {
+    return Ok(bot)
+  }
+  let home = state.state_dir + "/bots/" + bot.id
+  @fs.mkdir(
+    home + "/workspace",
+    permission=0o700,
+    recursive=true,
+    allow_exist=true,
+  ) catch {
+    error => return Err("cannot create Bot home: " + error.to_string())
+  }
+  Ok({ ..bot, home })
+}
+
+///|
 async fn handle_bot_create(
   state : HostState,
   sink : Sink,
@@ -495,6 +525,13 @@ async fn handle_bot_create(
     Ok(value) => value
     Err(message) => {
       bots_param_error(state, sink, request, client_request_id, message)
+      return
+    }
+  }
+  let bot = match prepare_bot_home(state, bot) {
+    Ok(value) => value
+    Err(message) => {
+      bots_domain_error(state, sink, request, client_request_id, message)
       return
     }
   }

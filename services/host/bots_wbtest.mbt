@@ -201,6 +201,159 @@ async fn bots_host_call(
 }
 
 ///|
+async fn bots_host_create(
+  state : HostState,
+  request_id : String,
+  client_request_id : String,
+  bot : @contracts.BotRecord,
+) -> String raise {
+  bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      request_id,
+      @contracts.METHOD_BOT_CREATE,
+      @contracts.bot_create_params(client_request_id, bot),
+    ),
+  )
+}
+
+///|
+async test "bot.create gives a Bot without a home a managed workspace" {
+  let state = host_test_state("/tmp/monexus-host-bot-home-test", false) catch {
+    error => fail(error.to_string())
+  }
+  let bot = {
+    ..bots_host_bot(),
+    id: @contracts.new_bot_id(7_200L),
+    home: "",
+  }
+  let home = state.state_dir + "/bots/" + bot.id
+  @fs.rmdir(home, recursive=true) catch { _ => () }
+  let text = bots_host_create(
+    state,
+    "req_bot_create_home",
+    "cid_bot_create_home",
+    bot,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let created = match
+    @contracts.bot_from_result(bots_host_result(text)) {
+    Ok(value) => value
+    Err(message) => fail("bot.create result: " + message)
+  }
+  assert_eq(created.home, home)
+  assert_true(@fs.exists(home + "/workspace"))
+  assert_false(@fs.exists(home + "/workspace/AGENTS.md"))
+  // The rest of the Create-Bot chain, through the RPCs the desktop sends: the
+  // managed folder opens as the Bot's workspace, and an Agent and a Chat can
+  // be attached to the Bot. The session start on such a workspace is covered
+  // by the mock-ACP test above.
+  let open_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_bot_create_home_open",
+      @contracts.METHOD_WORKSPACE_OPEN,
+      @contracts.workspace_open_params(
+        "cid_bot_create_home_open",
+        "",
+        created.home + "/workspace",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let workspace = match
+    @contracts.workspace_result_record(bots_host_result(open_text)) {
+    Ok(record) => record
+    Err(message) => fail("workspace.open result: " + message)
+  }
+  // The host answers with the resolved path, which may differ from the state
+  // directory's spelling (/tmp is a symlink to /private/tmp on macOS).
+  assert_true(workspace.root.has_suffix("/bots/" + created.id + "/workspace"))
+  assert_eq(workspace.state, @contracts.WORKSPACE_STATE_AVAILABLE)
+  let agent_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_bot_create_home_agent",
+      @contracts.METHOD_BOT_AGENT_CREATE,
+      @contracts.bot_agent_create_params(
+        "cid_bot_create_home_agent",
+        created.id,
+        bots_host_agent(created),
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  match @contracts.agent_from_result(bots_host_result(agent_text)) {
+    Ok(agent) => assert_eq(agent.bot_id, created.id)
+    Err(message) => fail("bot.agent.create result: " + message)
+  }
+  let chat = bots_host_chat("Managed home Chat")
+  let chat_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_bot_create_home_chat",
+      @contracts.METHOD_CHAT_CREATE,
+      @contracts.chat_create_params(
+        "cid_bot_create_home_chat",
+        chat,
+        created.id,
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  match @contracts.chat_from_result(bots_host_result(chat_text)) {
+    Ok(detail) => assert_eq(detail.participants[0].bot_id, created.id)
+    Err(message) => fail("chat.create result: " + message)
+  }
+}
+
+///|
+async test "bot.create keeps a declared home and makes no folder for a rejected Bot" {
+  let state = host_test_state("/tmp/monexus-host-bot-home-test", false) catch {
+    error => fail(error.to_string())
+  }
+  let declared = bots_host_bot()
+  let text = bots_host_create(
+    state,
+    "req_bot_create_declared",
+    "cid_bot_create_declared",
+    declared,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let created = match
+    @contracts.bot_from_result(bots_host_result(text)) {
+    Ok(value) => value
+    Err(message) => fail("bot.create result: " + message)
+  }
+  assert_eq(created.home, declared.home)
+
+  let rejected = {
+    ..bots_host_bot(),
+    id: @contracts.new_bot_id(7_201L),
+    name: "",
+    home: "",
+  }
+  let home = state.state_dir + "/bots/" + rejected.id
+  @fs.rmdir(home, recursive=true) catch { _ => () }
+  let error_text = bots_host_create(
+    state,
+    "req_bot_create_rejected",
+    "cid_bot_create_rejected",
+    rejected,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let error = bots_host_error(error_text)
+  assert_true(error.message.contains("name is required"))
+  assert_false(@fs.exists(home))
+}
+
+///|
 async test "Bot and Chat RPC round-trip with idempotent create" {
   let state = host_test_state("/tmp/monexus-host-bots-rpc-test", false) catch {
     error => fail(error.to_string())

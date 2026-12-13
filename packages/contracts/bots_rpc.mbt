@@ -130,6 +130,7 @@ pub fn bots_error_from_message(message : String) -> RpcError {
     return bots_error(BOTS_ERR_NOT_FOUND, message)
   }
   if lower.contains("already exists") ||
+    lower.contains("already taken") ||
     lower.contains("read-only") ||
     lower.contains("cap reached") ||
     lower.contains("at most one") ||
