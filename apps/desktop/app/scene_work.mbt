@@ -234,6 +234,21 @@ fn scene_work_model(model : Model) -> Model {
       research.id,
       "2026-12-11T18:00:00Z",
     ),
+    // ADR-0022: a chat handoff waiting for the owner. Tapping its row opens
+    // the Chat, where the acceptance bar lives.
+    {
+      ..scene_work_task(
+        "tsk_scene_handoff",
+        "Compare the three pricing pages",
+        "Collect current prices, compare them in one table, and hand over.",
+        planner,
+        @contracts.TASK_STATUS_WAITING_APPROVAL,
+        research.id,
+        day + "10:42:30Z",
+      ),
+      chat_id: "cht_scene_compare",
+      accept_mode: @contracts.TASK_ACCEPT_MODE_HUMAN,
+    },
   ]
   let model = update(model, BotsLoaded([research, writer]))
   let model = update(model, BotAgentsLoaded(research.id, [planner, reviewer]))
@@ -241,10 +256,17 @@ fn scene_work_model(model : Model) -> Model {
   let model = update(model, TasksLoaded(tasks))
   let model = update(model, OpenBotDetail(research.id))
   // The Bot home is the fixture's default, but a page scene such as
-  // `MONEXUS_SCENE_PAGE=today` keeps the page it asked for.
+  // `MONEXUS_SCENE_PAGE=today` keeps the page it asked for. A Tasks scene
+  // opens the chat handoff so its acceptance block is drawn.
   let model = match @env.get_env_var("MONEXUS_SCENE_PAGE") {
-    Some(value) if !value.contains("/") =>
-      update(model, SelectPage(Page::from_label(value)))
+    Some(value) if !value.contains("/") => {
+      let page = Page::from_label(value)
+      let model = update(model, SelectPage(page))
+      match page {
+        Tasks => update(model, TaskSelect("tsk_scene_handoff"))
+        _ => model
+      }
+    }
     _ => model
   }
   { ..model, inbox: { ..model.inbox, decisions: [decision] } }

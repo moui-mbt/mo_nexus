@@ -42,14 +42,15 @@ test "今日 lists every Bot's work and names the Bot on each row" {
   let model = update(work_test_scene(), SelectPage(Today))
   let harness = work_test_harness(model)
   assert_true(harness.has_text("Today"))
-  assert_true(harness.has_text("Needs you 2 · Running 3 · 2 Bots"))
+  assert_true(harness.has_text("Needs you 3 · Running 3 · 2 Bots"))
   assert_true(harness.has_text("Every Bot's work, newest first."))
   assert_true(harness.has_text("Open three paid pricing pages"))
   assert_true(harness.has_text("Allow"))
   assert_true(harness.has_text("Competitor morning brief"))
-  // The rail tells each Bot's state, from the same feed.
-  assert_true(harness.has_text("Needs you 2"))
-  assert_true(harness.has_text("Running 1"))
+  // The rail tells each Bot's state from the same feed, Tasks included:
+  // Research waits on three things, Writer has a live Chat and a running Task.
+  assert_true(harness.has_text("Needs you 3"))
+  assert_true(harness.has_text("Running 2"))
   // A work row opens its Chat.
   harness.tap_text("Competitor price comparison")
   assert_true(harness.has_text("Work thread"))

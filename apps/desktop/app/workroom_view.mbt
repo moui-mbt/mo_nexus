@@ -44,7 +44,11 @@ fn workroom_composer_height(model : Model) -> Double {
 
 ///|
 fn workroom_thread_height(model : Model) -> Double {
-  (ui_scroll_height.val - 95.0 - 1.0 - workroom_composer_height(model)).max(0.0)
+  (ui_scroll_height.val -
+  95.0 -
+  1.0 -
+  workroom_composer_height(model) -
+  chat_task_bar_height(model)).max(0.0)
 }
 
 ///|
@@ -1696,6 +1700,15 @@ fn workroom_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
       .cursor(@core.CursorStyle::Icon(@core.CursorIcon::CursorPointer)),
     )
   }
+  // 交活 = send and track. It needs a live session because the Task is
+  // settled by the reply, and a draft because the handoff is the message.
+  if model.selected_chat != "" &&
+    chat_session_active(model.chat_session_state) &&
+    model.agent.input.trim() != "" {
+    tools.push(
+      ui_ghost_small(tr(model.lang, "Hand off", "交活"), ComposerHandoff),
+    )
+  }
   tools.push(ui_mono(tr(model.lang, "↵ send", "↵ 发送"), 8.5))
   tools.push(workroom_send_button())
   let feedback : Array[@moui.View[Msg]] = []
@@ -2486,6 +2499,9 @@ fn workroom_page(model : Model) -> @moui.View[Msg] {
         workroom_header(model, chat, bot),
         ui_divider_soft(),
         workroom_thread(model, chat, bot),
+        // The Chat's tracked Task, and the owner's answers while it is
+        // reviewable (ADR-0022). Empty when the Chat never handed off work.
+        chat_task_bar(model, workroom_column_width()),
         workroom_composer(model, bot),
       ],
       spacing=0.0,

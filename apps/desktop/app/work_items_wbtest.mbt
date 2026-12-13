@@ -29,16 +29,21 @@ fn work_test_scene() -> Model {
 test "the feed sorts each source into the group the owner expects" {
   let model = work_test_scene()
   let items = work_bot_items(model, active_bot_identity(model))
-  assert_eq(work_items_count(items, NeedsYou), 2)
+  assert_eq(work_items_count(items, NeedsYou), 3)
   assert_eq(work_items_count(items, Running), 1)
   assert_eq(work_items_count(items, Planned), 1)
   assert_eq(work_items_count(items, Closed), 3)
   let needs = work_items_in_group(items, NeedsYou)
-  // Newest first: the waiting Decision is above the failed session.
-  assert_eq(needs[0].kind, "decision")
-  assert_eq(needs[0].decision.map(record => record.id), Some("dec_scene_sites"))
-  assert_eq(needs[1].status, @contracts.AGENT_SESSION_STATE_FAILED)
-  assert_eq(needs[1].chat_id, "cht_scene_failed")
+  // Newest first: the chat handoff waiting for review, then the Decision,
+  // then the failed session.
+  assert_eq(needs[0].kind, "task")
+  assert_eq(needs[0].task_id, "tsk_scene_handoff")
+  assert_eq(needs[0].chat_id, "cht_scene_compare")
+  assert_eq(needs[0].tag, "Needs review")
+  assert_eq(needs[1].kind, "decision")
+  assert_eq(needs[1].decision.map(record => record.id), Some("dec_scene_sites"))
+  assert_eq(needs[2].status, @contracts.AGENT_SESSION_STATE_FAILED)
+  assert_eq(needs[2].chat_id, "cht_scene_failed")
   // A Chat with a pending Decision is listed once, as 需要你.
   let running = work_items_in_group(items, Running)
   assert_eq(running.length(), 1)
@@ -67,7 +72,7 @@ test "the feed of one Bot leaves other Bots' work out" {
 test "the Today feed lists every Bot and names the Bot on each row" {
   let model = work_test_scene()
   let items = work_today_items(model)
-  assert_eq(work_items_count(items, NeedsYou), 2)
+  assert_eq(work_items_count(items, NeedsYou), 3)
   // Two live Chats and the running Task.
   assert_eq(work_items_count(items, Running), 3)
   assert_eq(work_items_count(items, Planned), 1)
@@ -185,7 +190,7 @@ test "a Bot home lists its work with inline answers and opens a row's Chat" {
   let harness = work_test_harness(work_test_scene())
   // The header says what the Bot is doing and counts what the home lists.
   assert_true(harness.has_text("Running"))
-  assert_true(harness.has_text("Running 1 · needs you 2 · 5 Chats"))
+  assert_true(harness.has_text("Running 1 · needs you 3 · 5 Chats"))
   assert_true(
     harness.has_text(
       "Collects sources, compares options and produces tables and briefings.",

@@ -529,7 +529,7 @@ fn sidebar_bot_row(
   let (status, dot) = if identity.is_fallback {
     (tr(model.lang, "idle", "空闲"), link_tone(model.host.link))
   } else {
-    bot_activity(model, identity.id)
+    bot_activity(model, identity)
   }
   // The active identity row opens its Bot page; selecting another Bot follows
   // the Chat-first rule and opens that Bot's latest known Chat (or its page
@@ -3457,8 +3457,17 @@ fn task_card(model : Model, record : @contracts.TaskRecord) -> @moui.View[Msg] {
       tr(model.lang, " · parent ", " · 父任务 ") +
       task_title_for(model, record.parent_id)
     }) +
-    tr(model.lang, " · verify ", " · 验证 ") +
-    record.verify.length().to_string() +
+    (if record.accept_mode == @contracts.TASK_ACCEPT_MODE_HUMAN {
+      tr(model.lang, " · owner review", " · 人工验收") +
+      (if record.chat_id == "" {
+        ""
+      } else {
+        tr(model.lang, " · chat handoff", " · 聊天交活")
+      })
+    } else {
+      tr(model.lang, " · verify ", " · 验证 ") +
+      record.verify.length().to_string()
+    }) +
     (if record.goal == "" { "" } else { " · " + record.goal })
   let actions : Array[@moui.View[Msg]] = [
     ui_ghost_small(tr(model.lang, "Select", "选择"), TaskSelect(record.id)),
@@ -4109,6 +4118,13 @@ fn tasks_page(model : Model) -> @moui.View[Msg] {
         align=@style.CrossAlign::Center,
       ).frame(width=960.0),
     ]
+    // A human-acceptance Task shows its owner answers above the Runs: it has
+    // no Run of its own, the Chat is its execution (ADR-0022 §5).
+    match task_by_id(state.tasks, state.selected_task) {
+      Some(task) if task.accept_mode == @contracts.TASK_ACCEPT_MODE_HUMAN =>
+        runs.insert(0, task_review_detail(model, task, 960.0))
+      _ => ()
+    }
     runs.push(
       ui_id_meta(
         model.lang,

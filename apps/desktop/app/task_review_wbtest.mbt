@@ -1,0 +1,209 @@
+///|
+/// W4 (`docs/adr/0022-chat-task-mapping-human-acceptance.md`): 交活 from the
+/// Chat composer, the Chat's tracked-Task bar, and the owner's answers on
+/// both the bar and the Tasks detail. The demo work is the fixture.
+
+///|
+fn w4_chat_model() -> Model {
+  update(work_test_scene(), SelectChat("cht_scene_compare"))
+}
+
+///|
+test "交活 turns the draft into a tracked task and sends it" {
+  let model = w4_chat_model()
+  let model = update(
+    model,
+    AgentInputDraft("  Compare the three pricing pages\nand hand over.  "),
+  )
+  let (next, commands) = update_full(model, ComposerHandoff)
+  // The draft leaves the composer; one command carries the handoff.
+  assert_eq(next.agent.input, "")
+  assert_eq(commands.length(), 1)
+  match commands[0] {
+    ChatHandoff(chat_id, title, text) => {
+      assert_eq(chat_id, "cht_scene_compare")
+      assert_eq(title, "Compare the three pricing pages")
+      assert_eq(text, "Compare the three pricing pages\nand hand over.")
+    }
+    _ => fail("expected a ChatHandoff")
+  }
+  assert_true(next.chat_notice.contains("Handing off"))
+}
+
+///|
+test "交活 refuses a broken session or an empty draft" {
+  // A failed Chat cannot carry a handoff.
+  let failed = update(work_test_scene(), SelectChat("cht_scene_failed"))
+  let failed = update(failed, AgentInputDraft("book the rooms"))
+  let (_, failed_commands) = update_full(failed, ComposerHandoff)
+  assert_eq(failed_commands.length(), 0)
+  // A blank draft has nothing to hand off.
+  let (_, blank_commands) = update_full(w4_chat_model(), ComposerHandoff)
+  assert_eq(blank_commands.length(), 0)
+}
+
+///|
+test "a review requires a reason for changes and reject" {
+  let model = w4_chat_model()
+  // 通过 needs no reason and goes straight out.
+  let (_, accept) = update_full(
+    model,
+    TaskReviewSubmit(
+      "tsk_scene_handoff",
+      @contracts.TASK_REVIEW_ACCEPT,
+    ),
+  )
+  assert_eq(accept.length(), 1)
+  match accept[0] {
+    TaskReviewRpc(task_id, outcome, note, chat_id, deliver) => {
+      assert_eq(task_id, "tsk_scene_handoff")
+      assert_eq(outcome, @contracts.TASK_REVIEW_ACCEPT)
+      assert_eq(note, "")
+      assert_eq(chat_id, "cht_scene_compare")
+      assert_eq(deliver, false)
+    }
+    _ => fail("expected a TaskReviewRpc")
+  }
+  // 要改 and 驳回 wait for the owner's reason.
+  let (blank, blank_commands) = update_full(
+    model,
+    TaskReviewSubmit(
+      "tsk_scene_handoff",
+      @contracts.TASK_REVIEW_CHANGES,
+    ),
+  )
+  assert_eq(blank_commands.length(), 0)
+  assert_true(blank.task.message.contains("reason"))
+  let (_, reject) = update_full(
+    model,
+    TaskReviewSubmit(
+      "tsk_scene_handoff",
+      @contracts.TASK_REVIEW_REJECT,
+    ),
+  )
+  assert_eq(reject.length(), 0)
+  // A reason on the live Chat is handed back to the Bot in the same turn.
+  let noted = update(
+    model,
+    TaskReviewNote("tsk_scene_handoff", "  Tighten the table  "),
+  )
+  let (next, changes) = update_full(
+    noted,
+    TaskReviewSubmit(
+      "tsk_scene_handoff",
+      @contracts.TASK_REVIEW_CHANGES,
+    ),
+  )
+  assert_eq(next.task.review_note, "")
+  match changes[0] {
+    TaskReviewRpc(_, outcome, note, chat_id, deliver) => {
+      assert_eq(outcome, @contracts.TASK_REVIEW_CHANGES)
+      assert_eq(note, "Tighten the table")
+      assert_eq(chat_id, "cht_scene_compare")
+      assert_eq(deliver, true)
+    }
+    _ => fail("expected a TaskReviewRpc")
+  }
+}
+
+///|
+test "a reason for a stopped Chat waits in the composer" {
+  // The reviewed Chat is open but its session ended: the reason is not
+  // sent, it is put in the composer for the owner to send when ready.
+  let model = { ..w4_chat_model(), chat_session_state: "" }
+  let noted = update(
+    model,
+    TaskReviewNote("tsk_scene_handoff", "Tighten the table"),
+  )
+  let (next, changes) = update_full(
+    noted,
+    TaskReviewSubmit(
+      "tsk_scene_handoff",
+      @contracts.TASK_REVIEW_CHANGES,
+    ),
+  )
+  assert_eq(next.agent.input, "Tighten the table")
+  match changes[0] {
+    TaskReviewRpc(_, _, _, _, deliver) => assert_eq(deliver, false)
+    _ => fail("expected a TaskReviewRpc")
+  }
+}
+
+///|
+test "a Task outside the review cannot be answered" {
+  // A running Team Task has no human acceptance.
+  let model = w4_chat_model()
+  let (next, commands) = update_full(
+    model,
+    TaskReviewSubmit(
+      "tsk_scene_login",
+      @contracts.TASK_REVIEW_ACCEPT,
+    ),
+  )
+  assert_eq(commands.length(), 0)
+  assert_true(next.task.message.contains("not waiting"))
+  // A Task that is not in the projection says so.
+  let (missing, _) = update_full(
+    model,
+    TaskReviewSubmit("tsk_missing", @contracts.TASK_REVIEW_ACCEPT),
+  )
+  assert_true(missing.task.message.contains("not in the loaded projection"))
+}
+
+///|
+test "the Chat bar names the tracked task and offers the reviews" {
+  let harness = work_test_harness(w4_chat_model())
+  assert_true(harness.has_text("Tracked"))
+  assert_true(harness.has_text("Compare the three pricing pages"))
+  assert_true(harness.has_text("Needs review"))
+  assert_true(harness.has_text("Accept"))
+  assert_true(harness.has_text("Ask changes"))
+  assert_true(harness.has_text("Reject"))
+}
+
+///|
+test "an accepted Chat Task shows its outcome without asking again" {
+  let base = match task_by_id(
+    work_test_scene().task.tasks,
+    "tsk_scene_handoff",
+  ) {
+    Some(record) => record
+    None => fail("the scene needs its chat Task")
+  }
+  let task = {
+    ..base,
+    status: @contracts.TASK_STATUS_SUCCEEDED,
+    review: Some(
+      @contracts.TaskReview::new(
+        outcome=@contracts.TASK_REVIEW_ACCEPT,
+        note="",
+        by="owner",
+        at="2026-12-12T10:50:00Z",
+        message_id="msg_scene_reply",
+      ),
+    ),
+  }
+  let model = update(w4_chat_model(), TasksLoaded([task]))
+  let harness = work_test_harness(model)
+  assert_true(harness.has_text("Accepted"))
+  assert_false(harness.has_text("Accept"))
+}
+
+///|
+test "a chat Task row opens its Chat and its review bar" {
+  let model = update(work_test_scene(), SelectPage(Today))
+  let harness = work_test_harness(model)
+  harness.tap_text("Compare the three pricing pages")
+  assert_true(harness.has_text("Work thread"))
+  assert_true(harness.has_text("Tracked"))
+}
+
+///|
+test "the Tasks detail shows owner acceptance for a chat Task" {
+  let model = update(work_test_scene(), SelectPage(Tasks))
+  let model = update(model, TaskSelect("tsk_scene_handoff"))
+  let harness = work_test_harness(model)
+  assert_true(harness.has_text("Owner acceptance"))
+  assert_true(harness.has_text("Needs review"))
+  assert_true(harness.has_text("Accept"))
+}

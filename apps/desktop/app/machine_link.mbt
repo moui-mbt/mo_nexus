@@ -68,6 +68,8 @@ fn machine_notice(command : MachineCommand, detail : String) -> String {
     DecisionRespond(_, _, _, _) => "decision answered"
     TaskRefresh(_) => detail
     TaskCreate(title, _, _, _) => "task created: " + title
+    ChatHandoff(_, title, _) => "chat task created: " + title
+    TaskReviewRpc(_, outcome, _, _, _) => "task reviewed: " + outcome
     RunCreate(task_id, _, _, _) => "run dispatched for " + task_id
     TaskCancel(task_id) => "task cancelled: " + task_id
     RunList(task_id) => "runs for " + task_id
@@ -1783,6 +1785,94 @@ async fn execute_machine_command(
           }
         }
         Err(message) => dispatch(TaskError("task.create: " + message))
+      }
+    }
+    ChatHandoff(chat_id, title, text) => {
+      let id = request_id("cmd")
+      match
+        client.call_json(
+          id,
+          @contracts.METHOD_TASK_CREATE,
+          rpc_params(id, Map([
+            ("title", @contracts.json_string(title)),
+            ("goal", @contracts.json_string(text)),
+            (
+              "status",
+              @contracts.json_string(@contracts.TASK_STATUS_RUNNING),
+            ),
+            ("chat_id", @contracts.json_string(chat_id)),
+            (
+              "accept_mode",
+              @contracts.json_string(@contracts.TASK_ACCEPT_MODE_HUMAN),
+            ),
+          ])),
+        ) {
+        Ok(json) => {
+          let object = match @contracts.as_object(json) {
+            Some(value) => value
+            None => {
+              dispatch(TaskError("task.create: malformed result"))
+              return
+            }
+          }
+          match object.get("task") {
+            Some(value) =>
+              match @contracts.task_from_json(value) {
+                Some(record) => {
+                  dispatch(
+                    TaskNotice("task " + record.id + " · " + record.status),
+                  )
+                  dispatch(TasksRefresh)
+                  // The same text is the handoff: send it once the Task
+                  // exists, so the reply settles this Task (ADR-0022 §1).
+                  enqueue_machine_command(ChatSend(chat_id, text))
+                }
+                None => dispatch(TaskError("task.create: corrupt task record"))
+              }
+            None => dispatch(TaskError("task.create: result has no task"))
+          }
+        }
+        Err(message) => dispatch(TaskError("task.create: " + message))
+      }
+    }
+    TaskReviewRpc(task_id, outcome, note, chat_id, deliver) => {
+      let id = request_id("cmd")
+      match
+        client.call_json(
+          id,
+          @contracts.METHOD_TASK_REVIEW,
+          rpc_params(id, Map([
+            ("task_id", @contracts.json_string(task_id)),
+            ("outcome", @contracts.json_string(outcome)),
+            ("note", @contracts.json_string(note)),
+          ])),
+        ) {
+        Ok(json) => {
+          let object = match @contracts.as_object(json) {
+            Some(value) => value
+            None => {
+              dispatch(TaskError("task.review: malformed result"))
+              return
+            }
+          }
+          match object.get("task") {
+            Some(value) =>
+              match @contracts.task_from_json(value) {
+                Some(record) => {
+                  dispatch(
+                    TaskNotice("task " + record.id + " · " + record.status),
+                  )
+                  dispatch(TasksRefresh)
+                  if deliver && chat_id != "" && note != "" {
+                    enqueue_machine_command(ChatSend(chat_id, note))
+                  }
+                }
+                None => dispatch(TaskError("task.review: corrupt task record"))
+              }
+            None => dispatch(TaskError("task.review: result has no task"))
+          }
+        }
+        Err(message) => dispatch(TaskError("task.review: " + message))
       }
     }
     RunCreate(task_id, command, machine_id, workspace_id) => {

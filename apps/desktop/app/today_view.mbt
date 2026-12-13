@@ -259,7 +259,7 @@ fn today_bot_row(
   let (status, tone) = if identity.is_fallback {
     (tr(model.lang, "Idle", "空闲"), link_tone(model.host.link))
   } else {
-    bot_activity(model, identity.id)
+    bot_activity(model, identity)
   }
   let text_width = (width - 24.0).max(48.0)
   @views.container(

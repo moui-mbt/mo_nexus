@@ -333,7 +333,11 @@ fn work_task_item(
   let (group, tag) = match task.status {
     @contracts.TASK_STATUS_RUNNING => (Running, tr(lang, "Running", "进行中"))
     @contracts.TASK_STATUS_WAITING_APPROVAL =>
-      (NeedsYou, tr(lang, "Needs approval", "等你批准"))
+      if task.accept_mode == @contracts.TASK_ACCEPT_MODE_HUMAN {
+        (NeedsYou, tr(lang, "Needs review", "等你验收"))
+      } else {
+        (NeedsYou, tr(lang, "Needs approval", "等你批准"))
+      }
     @contracts.TASK_STATUS_WAITING_OWNER =>
       (NeedsYou, tr(lang, "Needs you", "等你处理"))
     @contracts.TASK_STATUS_BLOCKED => (NeedsYou, tr(lang, "Blocked", "受阻"))
@@ -360,7 +364,8 @@ fn work_task_item(
       task.goal
     },
     bot_id,
-    chat_id: "",
+    // A chat Task opens the Chat it came from: work and review live there.
+    chat_id: task.chat_id,
     task_id: task.id,
     tag,
     status: task.status,
@@ -438,9 +443,9 @@ fn work_option_allows(option_id : String) -> Bool {
 /// What a Bot is doing now, in one phrase, for the places that have a word
 /// per Bot: the sidebar row, the Bot page header and 今日's rail. It follows
 /// the feed, so it never disagrees with what the home tab lists.
-fn bot_activity(model : Model, bot_id : String) -> (String, @core.Color) {
+fn bot_activity(model : Model, bot : BotIdentity) -> (String, @core.Color) {
   let lang = model.lang
-  let items = work_items_for(model, bot_id, [])
+  let items = work_bot_items(model, bot)
   let needs = work_items_count(items, NeedsYou)
   let running = work_items_count(items, Running)
   if needs > 0 {

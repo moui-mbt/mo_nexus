@@ -654,6 +654,10 @@ pub(all) struct TaskState {
   events : Array[@contracts.EventEnvelope]
   event_seq : Int64
   message : String
+  /// Reason typed into a human-acceptance bar (ADR-0022). `review_task`
+  /// scopes it so switching tasks or Chats never reuses another bar's text.
+  review_note : String
+  review_task : String
 }
 
 ///|
@@ -679,6 +683,8 @@ pub fn TaskState::new() -> TaskState {
     events: [],
     event_seq: 0L,
     message: "",
+    review_note: "",
+    review_task: "",
   }
 }
 
@@ -1538,11 +1544,32 @@ fn scene_chat_model(model : Model) -> Model {
       "2025-12-29T16:33:00Z",
     ),
   ]
+  // ADR-0022: this Chat's handoff waits for the owner, so the scene shows
+  // the tracked-Task bar and its three answers.
+  let review_task : @contracts.TaskRecord = {
+    ..@contracts.TaskRecord::new(
+      id="tsk_scene_chat_review",
+      title="Ship the 0.1.0 desktop build",
+      goal="Ship the release notes and verify the desktop build.",
+      parent_id="",
+      project_id="",
+      agent_id=first.id,
+      workspace_id=workspace.id,
+      verify=[],
+      created_at="2026-01-02T00:00:00Z",
+      status=@contracts.TASK_STATUS_WAITING_APPROVAL,
+      chat_id=chat.id,
+      accept_mode=@contracts.TASK_ACCEPT_MODE_HUMAN,
+      assignee_bot_id=bot.id,
+    ),
+    updated_at: "2026-01-02T00:01:30Z",
+  }
   let model = update(model, ProjectWorkspaces([workspace]))
   let model = update(model, BotsLoaded([bot]))
   let model = update(model, BotAgentsLoaded(bot.id, [first, second]))
   let model = update(model, ChatsLoaded(details))
   let model = update(model, ChatOpened(detail))
+  let model = update(model, TasksLoaded([review_task]))
   let model = update(model, AgentWorkspaceSelect(workspace.id))
   update(model, ChatMessagesLoaded(chat.id, [user, assistant], "", false))
 }
@@ -1866,6 +1893,9 @@ pub(all) enum Msg {
   /// Composer send: starts the fallback Agent session when there is no active
   /// Chat yet, otherwise submits a follow-up to the current session.
   ComposerSend
+  /// 交活 (ADR-0022): send the draft to the Bot and track it as a Task the
+  /// owner will accept in this Chat. Only enabled with a live session.
+  ComposerHandoff
   AgentStopSession
   AgentResumeSession
   AgentStarted(@contracts.AgentSessionRecord)
@@ -1904,6 +1934,9 @@ pub(all) enum Msg {
   TaskSelect(String)
   TaskTeamFilter(String)
   TaskCancelNow(String)
+  /// Human-acceptance bar (ADR-0022): the reason is scoped to one Task.
+  TaskReviewNote(String, String)
+  TaskReviewSubmit(String, String)
   RunsLoaded(Array[@contracts.RunRecord])
   RunDispatch
   RunSelect(String)
@@ -2092,6 +2125,11 @@ pub(all) enum MachineCommand {
   // M5 Tasks board, Run detail and Activity event cursor.
   TaskRefresh(Int64)
   TaskCreate(String, String, String, String)
+  /// ADR-0022: create a chat Task from the composer text, then send it.
+  ChatHandoff(String, String, String)
+  /// Owner review: task id, outcome, note, Chat id, deliver the note to the
+  /// Bot when the Chat session is live.
+  TaskReviewRpc(String, String, String, String, Bool)
   RunCreate(String, String, String, String)
   TaskCancel(String)
   RunList(String)
@@ -8564,6 +8602,35 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
         }
       }
     }
+    ComposerHandoff => {
+      let prompt = model.agent.input.trim().to_owned()
+      if model.selected_chat == "" ||
+        chat_by_id(model.chats, model.selected_chat) is None ||
+        prompt == "" ||
+        !chat_session_active(model.chat_session_state) {
+        (model, none)
+      } else {
+        (
+          {
+            ..model,
+            agent: { ..model.agent, input: "", state_text: "running" },
+            chat_notice: tr(
+              model.lang,
+              "Handing off as a tracked task...",
+              "正在交活，并记为可验收的任务...",
+            ),
+            chat_error: "",
+          },
+          [
+            ChatHandoff(
+              model.selected_chat,
+              handoff_task_title(model.lang, prompt),
+              prompt,
+            ),
+          ],
+        )
+      }
+    }
     AgentStopSession =>
       if model.selected_chat != "" &&
         chat_by_id(model.chats, model.selected_chat) is Some(_) {
@@ -9037,6 +9104,20 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
         },
         [TaskCancel(task_id)],
       )
+    TaskReviewNote(task_id, text) =>
+      (
+        {
+          ..model,
+          task: {
+            ..model.task,
+            review_note: text,
+            review_task: task_id,
+          },
+        },
+        none,
+      )
+    TaskReviewSubmit(task_id, outcome) =>
+      task_review_submit(model, task_id, outcome)
     RunsLoaded(records) => {
       let mut selected_run = ""
       for record in records {
