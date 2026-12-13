@@ -29,6 +29,35 @@ pub const TASK_STATUS_SUCCEEDED : String = "succeeded"
 
 pub const TASK_STATUS_CANCELLED : String = "cancelled"
 
+///|
+/// Human acceptance (ADR-0022 §2). Empty means the existing Evidence gate;
+/// `human` means the owner's review settles the Task. Only legal together
+/// with a non-empty `chat_id`.
+pub const TASK_ACCEPT_MODE_HUMAN : String = "human"
+
+///|
+/// Owner review outcomes for a human-acceptance Task (ADR-0022 §3).
+pub const TASK_REVIEW_ACCEPT : String = "accept"
+
+pub const TASK_REVIEW_CHANGES : String = "changes"
+
+pub const TASK_REVIEW_REJECT : String = "reject"
+
+///|
+/// Whether an `accept_mode` value is known. The empty string is the default
+/// evidence-gated Task.
+pub fn task_accept_mode_is_known(mode : String) -> Bool {
+  mode == "" || mode == TASK_ACCEPT_MODE_HUMAN
+}
+
+///|
+/// Whether a review outcome is known.
+pub fn task_review_outcome_is_known(outcome : String) -> Bool {
+  outcome == TASK_REVIEW_ACCEPT ||
+  outcome == TASK_REVIEW_CHANGES ||
+  outcome == TASK_REVIEW_REJECT
+}
+
 // ADR-0021 §4.1 persisted failure classification. Empty means unclassified.
 // `invalid_plan` is a whole-request rejection and never reaches a Task/Run.
 pub const FAILURE_KIND_TRANSIENT_EXIT : String = "transient_exit"
@@ -288,6 +317,66 @@ pub fn project_from_json(json : @json.Json) -> ProjectRecord? {
 }
 
 ///|
+/// The owner's latest review of a human-acceptance Task (ADR-0022 §4).
+/// `message_id`/`message_digest` point at the assistant ChatMessage that was
+/// reviewed, so an accepted Task names exactly which reply the owner nodded at.
+pub(all) struct TaskReview {
+  outcome : String
+  note : String
+  by : String
+  at : String
+  message_id : String
+  message_digest : String
+}
+
+///|
+pub fn TaskReview::new(
+  outcome~ : String,
+  note~ : String,
+  by~ : String,
+  at~ : String,
+  message_id~ : String = "",
+  message_digest~ : String = "",
+) -> TaskReview {
+  { outcome, note, by, at, message_id, message_digest }
+}
+
+///|
+pub fn TaskReview::to_json(self : TaskReview) -> @json.Json {
+  json_object([
+    ("outcome", json_string(self.outcome)),
+    ("note", json_string(self.note)),
+    ("by", json_string(self.by)),
+    ("at", json_string(self.at)),
+    ("message_id", json_string(self.message_id)),
+    ("message_digest", json_string(self.message_digest)),
+  ])
+}
+
+///|
+pub fn task_review_from_json(json : @json.Json) -> TaskReview? {
+  let object = match as_object(json) {
+    Some(value) => value
+    None => return None
+  }
+  let outcome = match string_field(object, "outcome") {
+    Some(value) => value
+    None => return None
+  }
+  if !task_review_outcome_is_known(outcome) {
+    return None
+  }
+  Some({
+    outcome,
+    note: string_field_or(object, "note", ""),
+    by: string_field_or(object, "by", ""),
+    at: string_field_or(object, "at", ""),
+    message_id: string_field_or(object, "message_id", ""),
+    message_digest: string_field_or(object, "message_digest", ""),
+  })
+}
+
+///|
 pub(all) struct TaskRecord {
   id : String
   title : String
@@ -308,6 +397,12 @@ pub(all) struct TaskRecord {
   /// Present only for Tasks created by a trigger (ADR-0014 §2.4). Ordinary
   /// Tasks keep `None`, so their events stay byte-identical to pre-A3 hosts.
   origin : TriggerOrigin?
+  /// Chat-originated work (ADR-0022 §1). Empty for ordinary Tasks.
+  chat_id : String
+  /// "" = the existing evidence gate; `human` = owner review (ADR-0022 §2).
+  accept_mode : String
+  /// Latest owner review of a human-acceptance Task (ADR-0022 §4).
+  review : TaskReview?
   /// Team Lite linkage (ADR-0020 §3.2). Ordinary Tasks keep every field empty
   /// so their JSON remains byte-identical to pre-Team hosts.
   team_id : String
@@ -341,6 +436,9 @@ pub fn TaskRecord::new(
   status~ : String = TASK_STATUS_DRAFT,
   skills~ : Array[SkillBinding] = [],
   origin~ : TriggerOrigin? = None,
+  chat_id~ : String = "",
+  accept_mode~ : String = "",
+  review~ : TaskReview? = None,
   team_id~ : String = "",
   plan_id~ : String = "",
   plan_node_id~ : String = "",
@@ -377,6 +475,9 @@ pub fn TaskRecord::new(
     updated_at: created_at,
     skills,
     origin,
+    chat_id,
+    accept_mode,
+    review,
     team_id,
     plan_id,
     plan_node_id,
@@ -423,6 +524,21 @@ pub fn TaskRecord::to_json(self : TaskRecord) -> @json.Json {
   match self.origin {
     Some(origin) => entries.push(("origin", origin.to_json()))
     None => ()
+  }
+  if self.chat_id != "" {
+    entries.push(("chat_id", json_string(self.chat_id)))
+  }
+  if self.accept_mode != "" {
+    entries.push(("accept_mode", json_string(self.accept_mode)))
+  }
+  match self.review {
+    Some(review) => entries.push(("review", review.to_json()))
+    None => ()
+  }
+  // A chat Task carries its Bot attribution without a Team. Team Tasks keep
+  // the field inside the team block below, byte-identical to ADR-0020 hosts.
+  if self.team_id == "" && self.assignee_bot_id != "" {
+    entries.push(("assignee_bot_id", json_string(self.assignee_bot_id)))
   }
   if self.team_id != "" {
     entries.push(("team_id", json_string(self.team_id)))
@@ -486,6 +602,12 @@ pub fn task_from_json(json : @json.Json) -> TaskRecord? {
     },
     origin: match object.get("origin") {
       Some(value) => trigger_origin_from_json(value)
+      None => None
+    },
+    chat_id: string_field_or(object, "chat_id", ""),
+    accept_mode: string_field_or(object, "accept_mode", ""),
+    review: match object.get("review") {
+      Some(value) => task_review_from_json(value)
       None => None
     },
     team_id: string_field_or(object, "team_id", ""),
@@ -913,6 +1035,11 @@ pub const METHOD_TASK_GET : String = "task.get"
 
 pub const METHOD_TASK_CANCEL : String = "task.cancel"
 
+///|
+/// Owner review of a human-acceptance Task (ADR-0022 §3). Outcomes are
+/// `accept`, `changes` and `reject`.
+pub const METHOD_TASK_REVIEW : String = "task.review"
+
 pub const METHOD_RUN_CREATE : String = "run.create"
 
 pub const METHOD_RUN_LIST : String = "run.list"
@@ -940,6 +1067,11 @@ pub const EVENT_TASK_ASSIGNED : String = "task.assigned"
 pub const EVENT_TASK_STATUS_CHANGED : String = "task.status.changed"
 
 pub const EVENT_TASK_CANCELLED : String = "task.cancelled"
+
+///|
+/// An owner review settled (or, for `changes`, re-opened) a human-acceptance
+/// Task (ADR-0022 §4). The payload is the updated TaskRecord.
+pub const EVENT_TASK_REVIEWED : String = "task.reviewed"
 
 pub const EVENT_RUN_QUEUED : String = "run.queued"
 
@@ -1006,6 +1138,19 @@ pub fn task_id_param(
   match string_field(params, "task_id") {
     Some(value) if value.trim() != "" => Ok(value)
     _ => Err("missing task_id")
+  }
+}
+
+///|
+/// Parse the review outcome of `task.review` (ADR-0022 §3).
+pub fn task_review_outcome_param(
+  params : Map[String, @json.Json],
+) -> Result[String, String] {
+  let outcome = string_field_or(params, "outcome", "")
+  if task_review_outcome_is_known(outcome) {
+    Ok(outcome)
+  } else {
+    Err("task review outcome must be accept, changes or reject")
   }
 }
 

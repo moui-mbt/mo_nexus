@@ -173,17 +173,19 @@ fn bots_last_seq_or_zero(state : HostState) -> Int64 {
 ///|
 /// Project assistant-visible turn text into the canonical Chat transcript.
 /// Caller holds `state.mutex`; only ACP `agent_message_chunk` text reaches it.
+/// Returns the Chat id when a reply was persisted, so the caller can settle
+/// the Chat's human-acceptance Task (ADR-0022 §3).
 fn bots_record_assistant_message_locked(
   state : HostState,
   runtime_session_id : String,
   text : String,
   timestamp : String,
-) -> Unit {
+) -> String? {
   let sessions = match state.store.list_all_bot_agent_sessions() {
     Ok(value) => value
     Err(message) => {
       println("monexus-host: cannot list Chat AgentSessions: " + message)
-      return
+      return None
     }
   }
   let mut target : @contracts.AgentSession? = None
@@ -206,12 +208,19 @@ fn bots_record_assistant_message_locked(
       )
       let before = bots_last_seq_or_zero(state)
       match state.store.append_chat_message(message, timestamp) {
-        Ok(_) => state.sync_bots_events_after(before)
-        Err(message) =>
-          println("monexus-host: cannot append assistant Chat message: " + message)
+        Ok(_) => {
+          state.sync_bots_events_after(before)
+          Some(session.chat_id)
+        }
+        Err(message) => {
+          println(
+            "monexus-host: cannot append assistant Chat message: " + message,
+          )
+          None
+        }
       }
     }
-    None => ()
+    None => None
   }
 }
 

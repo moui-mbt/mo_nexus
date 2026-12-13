@@ -1,0 +1,241 @@
+#!/usr/bin/env bash
+# W4 — chat Task handoff and human acceptance smoke test (ADR-0022).
+#
+# TEST HARNESS ONLY. Runs a real host against a temp state dir and a temp
+# HOME; the mock ACP agent under tests/agent is a test double and is never
+# linked into monexus-host. The owner's ~/.monexus is never touched.
+#
+# Covers: task.create with chat_id/accept_mode, the ACP turn hook settling the
+# newest running chat Task into waiting_approval, an accept review pointing at
+# the assistant message, the changes loop (review -> running -> next reply ->
+# waiting_approval -> accept), and the record surviving a host restart.
+#
+# Usage:
+#   bash scripts/chat_task_smoke.sh
+#   HOST_BIN=/path/to/host.exe bash scripts/chat_task_smoke.sh
+set -u -o pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+HOST_BIN="${HOST_BIN:-$ROOT/_build/native/debug/build/monexus/host/host.exe}"
+MOCK_ACP="$ROOT/tests/agent/mock_acp_agent.mjs"
+NODE_BIN="$(command -v node || true)"
+
+PASSED=0
+FAILED=0
+pass() { PASSED=$((PASSED + 1)); printf 'PASS  %s\n' "$1"; }
+fail() {
+  FAILED=$((FAILED + 1))
+  printf 'FAIL  %s\n' "$1"
+  if [ -n "${2:-}" ]; then printf '%s\n' "--- output ---" "$2" "--------------"; fi
+}
+
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/monexus-w4-smoke.XXXXXX")"
+STATE="$WORK/state"
+WS_ROOT="$WORK/ws"
+mkdir -p "$WORK/home" "$STATE" "$WS_ROOT"
+printf '# W4 smoke workspace\n' >"$WS_ROOT/AGENTS.md"
+printf 'notes\n' >"$WS_ROOT/notes.txt"
+export HOME="$WORK/home"
+
+# ADR-0017 canonical IDs: `<prefix>_<26-char ULID>`.
+SUFFIX="01J00000000000000000000000"
+BOT_ID="bot_$SUFFIX"
+AGENT_ID="agw_$SUFFIX"
+CHAT_ID="cht_$SUFFIX"
+
+HOST_PID=""
+cleanup() {
+  if [ -n "$HOST_PID" ]; then
+    kill "$HOST_PID" 2>/dev/null || true
+    wait "$HOST_PID" 2>/dev/null || true
+  fi
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+rpc() { # method params-json
+  "$HOST_BIN" rpc --state-dir "$STATE" --method "$1" --params "$2" 2>&1
+}
+# The CLI may print the result body directly or wrap it in `result`.
+pick() { # json jq path without the optional .result prefix
+  printf '%s' "$1" | jq -r "(.result.$2 // .$2) // empty" 2>/dev/null
+}
+check() { # label jq filter json
+  if printf '%s' "$3" | jq -e "(.result // .) | $2" >/dev/null 2>&1; then
+    pass "$1"
+  else
+    fail "$1" "$3"
+  fi
+}
+
+if [ ! -x "$HOST_BIN" ]; then
+  printf 'host binary missing: %s\nrun: moon build --target native\n' "$HOST_BIN" >&2
+  exit 2
+fi
+if [ -z "$NODE_BIN" ]; then
+  printf 'node is required for the mock ACP agent\n' >&2
+  exit 2
+fi
+if ! command -v jq >/dev/null 2>&1; then
+  printf 'jq is required for this smoke test\n' >&2
+  exit 2
+fi
+
+printf '== W4 smoke: chat handoff -> reply -> acceptance ==\n'
+"$HOST_BIN" serve --state-dir "$STATE" >"$STATE/.log" 2>&1 &
+HOST_PID=$!
+for _ in $(seq 1 100); do
+  "$HOST_BIN" status --state-dir "$STATE" >/dev/null 2>&1 && break
+  kill -0 "$HOST_PID" 2>/dev/null || { cat "$STATE/.log"; exit 2; }
+  sleep 0.1
+done
+
+WS="$(rpc workspace.open "$(jq -cn --arg root "$WS_ROOT" \
+  '{target:"local",root:$root}')")"
+WS_ID="$(pick "$WS" 'workspace.id')"
+WS_ROOT_RESOLVED="$(pick "$WS" 'workspace.root')"
+[ -n "$WS_ID" ] && pass "workspace.open registers the temp workspace" ||
+  fail "workspace.open" "$WS"
+
+BOT="$(rpc bot.create "$(jq -cn --arg id "$BOT_ID" \
+  '{bot:{id:$id,org_id:"org_local",name:"W4 smoke",
+    create_policy:"auto",software_allowlist:["mock-agent"],state:"active"},
+    actor:"owner",source:"w4-smoke"}')")"
+check "bot.create makes the Bot" ".bot.id == \"$BOT_ID\"" "$BOT"
+
+BINDING="$(jq -cn --arg cmd "$NODE_BIN" --arg script "$MOCK_ACP" \
+  '{software_id:"mock-agent",adapter_id:"mock-acp",launch_kind:"acp",
+    command:$cmd,args:[$script],model_profile:"test",tools:[],skills:[],
+    version:"0.1.0-smoke",hash:"sha256:w4-smoke"}')"
+AGENT="$(rpc bot.agent.create "$(jq -cn --arg bot "$BOT_ID" \
+  --arg id "$AGENT_ID" --argjson binding "$BINDING" \
+  '{bot_id:$bot,agent:{id:$id,org_id:"org_local",bot_id:$bot,
+    name:"W4 Agent",specialty:"",tags:[],runtime_binding:$binding,
+    permission_scope:[],state:"active",created_at:"",updated_at:"",
+    retired_at:""},actor:"owner",source:"w4-smoke"}')")"
+check "bot.agent.create makes the mock Agent" ".agent.id == \"$AGENT_ID\"" "$AGENT"
+
+CHAT="$(rpc chat.create "$(jq -cn --arg bot "$BOT_ID" --arg id "$CHAT_ID" \
+  '{chat:{id:$id,org_id:"org_local",title:"W4 handoff",project_id:"",
+    summary_ref:"",state:"active",created_at:"",updated_at:"",archived_at:""},
+    bot_id:$bot,participant_bot_ids:[$bot]}')")"
+check "chat.create makes the Chat" ".chat.id == \"$CHAT_ID\"" "$CHAT"
+
+SESSION="$(rpc chat.agent_session.start "$(jq -cn --arg chat "$CHAT_ID" \
+  --arg agent "$AGENT_ID" --arg ws "$WS_ID" --arg root "$WS_ROOT_RESOLVED" \
+  '{chat_id:$chat,agent_id:$agent,workspace_id:$ws,
+    workspace_root:$root,worktree_id:""}')")"
+SID="$(pick "$SESSION" 'session.id')"
+[ -n "$SID" ] && pass "chat.agent_session.start starts the session" ||
+  fail "chat.agent_session.start" "$SESSION"
+
+TASK="$(rpc task.create "$(jq -cn --arg chat "$CHAT_ID" \
+  '{title:"Prepare the pricing table",
+    goal:"Compare three pricing pages and hand over.",
+    status:"running",chat_id:$chat,accept_mode:"human"}')")"
+check "task.create makes a running, human-acceptance chat Task" \
+  ".task.status == \"running\" and .task.chat_id == \"$CHAT_ID\" and
+   .task.accept_mode == \"human\" and .task.assignee_bot_id == \"$BOT_ID\"" \
+  "$TASK"
+TASK_ID="$(pick "$TASK" 'task.id')"
+
+SEND="$(rpc chat.send "$(jq -cn --arg chat "$CHAT_ID" \
+  '{chat_id:$chat,text:"Prepare the pricing table and hand over.",
+    actor:"owner"}')")"
+check "chat.send sends the brief once" \
+  '.message.body == "Prepare the pricing table and hand over."' "$SEND"
+
+# The ACP response is the only reliable per-turn signal: wait for the
+# assistant message, then for the Task to settle.
+replied=0
+settled=0
+GET=""
+MSGS=""
+for _ in $(seq 1 200); do
+  MSGS="$(rpc chat.messages "$(jq -cn --arg chat "$CHAT_ID" \
+    '{chat_id:$chat,after:"",limit:50}')")"
+  if printf '%s' "$MSGS" | jq -e \
+    '(.result // .) | [.messages[]? | select(.role == "assistant")] | length > 0' \
+    >/dev/null 2>&1; then
+    replied=1
+  fi
+  GET="$(rpc task.get "$(jq -cn --arg id "$TASK_ID" '{task_id:$id}')")"
+  if [ "$(pick "$GET" 'task.status')" = "waiting_approval" ]; then
+    settled=1
+    break
+  fi
+  sleep 0.1
+done
+[ "$replied" -eq 1 ] && pass "the ACP turn persisted an assistant message" ||
+  fail "assistant message" "$MSGS"
+[ "$settled" -eq 1 ] &&
+  pass "the reply settled the Task into waiting_approval" ||
+  fail "automatic settlement" "$GET"
+
+REVIEW="$(rpc task.review "$(jq -cn --arg id "$TASK_ID" \
+  '{task_id:$id,outcome:"accept",note:"",by:"owner"}')")"
+check "task.review accepts the finished work" \
+  '.task.status == "succeeded" and .task.review.outcome == "accept" and
+   .task.review.by == "owner"' "$REVIEW"
+MSG_ID="$(pick "$REVIEW" 'task.review.message_id')"
+[ -n "$MSG_ID" ] && pass "the accepted review points at the Bot reply" ||
+  fail "review.message_id" "$REVIEW"
+
+FINAL="$(rpc task.get "$(jq -cn --arg id "$TASK_ID" '{task_id:$id}')")"
+check "task.get keeps the acceptance record" \
+  '.task.status == "succeeded" and .task.review.outcome == "accept"' "$FINAL"
+
+# Changes: 要改 records the note, the note is sent back, and the next reply
+# returns the Task to review.
+TASK2="$(rpc task.create "$(jq -cn --arg chat "$CHAT_ID" \
+  '{title:"Tighten the table",goal:"Widen the price column.",
+    status:"running",chat_id:$chat,accept_mode:"human"}')")"
+check "a second chat Task is created" ".task.chat_id == \"$CHAT_ID\"" "$TASK2"
+TASK2_ID="$(pick "$TASK2" 'task.id')"
+rpc chat.send "$(jq -cn --arg chat "$CHAT_ID" \
+  '{chat_id:$chat,text:"Tighten the table.",actor:"owner"}')" >/dev/null
+GET2=""
+for _ in $(seq 1 200); do
+  GET2="$(rpc task.get "$(jq -cn --arg id "$TASK2_ID" '{task_id:$id}')")"
+  [ "$(pick "$GET2" 'task.status')" = "waiting_approval" ] && break
+  sleep 0.1
+done
+CHANGES="$(rpc task.review "$(jq -cn --arg id "$TASK2_ID" \
+  '{task_id:$id,outcome:"changes",note:"Widen the price column",
+    by:"owner"}')")"
+check "要改 re-opens the Task and records the note" \
+  '.task.status == "running" and .task.review.outcome == "changes" and
+   .task.review.note == "Widen the price column"' "$CHANGES"
+SEND2="$(rpc chat.send "$(jq -cn --arg chat "$CHAT_ID" \
+  '{chat_id:$chat,text:"Widen the price column",actor:"owner"}')")"
+check "the change request goes back to the Bot" \
+  '.message.body == "Widen the price column"' "$SEND2"
+GET3=""
+for _ in $(seq 1 200); do
+  GET3="$(rpc task.get "$(jq -cn --arg id "$TASK2_ID" '{task_id:$id}')")"
+  [ "$(pick "$GET3" 'task.status')" = "waiting_approval" ] && break
+  sleep 0.1
+done
+check "the next Bot reply returns the Task to waiting_approval" \
+  '.task.status == "waiting_approval"' "$GET3"
+REVIEW2="$(rpc task.review "$(jq -cn --arg id "$TASK2_ID" \
+  '{task_id:$id,outcome:"accept",note:"",by:"owner"}')")"
+check "the revised work is accepted" '.task.status == "succeeded"' "$REVIEW2"
+
+# The acceptance is a stored projection, not memory: it survives a restart.
+kill "$HOST_PID" 2>/dev/null || true
+wait "$HOST_PID" 2>/dev/null || true
+HOST_PID=""
+"$HOST_BIN" serve --state-dir "$STATE" >"$STATE/.log" 2>&1 &
+HOST_PID=$!
+for _ in $(seq 1 100); do
+  "$HOST_BIN" status --state-dir "$STATE" >/dev/null 2>&1 && break
+  sleep 0.1
+done
+PERSIST="$(rpc task.get "$(jq -cn --arg id "$TASK_ID" '{task_id:$id}')")"
+check "the acceptance survives a host restart" \
+  '.task.status == "succeeded" and .task.review.outcome == "accept" and
+   .task.review.message_id != ""' "$PERSIST"
+
+printf '\nSUMMARY  passed=%d failed=%d\n' "$PASSED" "$FAILED"
+[ "$FAILED" -eq 0 ]

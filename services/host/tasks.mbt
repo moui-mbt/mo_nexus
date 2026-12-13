@@ -2339,20 +2339,68 @@ async fn handle_task_create(
     "status",
     @contracts.TASK_STATUS_DRAFT,
   )
-  if requested_status != @contracts.TASK_STATUS_DRAFT &&
-    requested_status != @contracts.TASK_STATUS_PLANNED &&
-    requested_status != @contracts.TASK_STATUS_READY {
+  // Chat-originated work (ADR-0022 §1–2): the Task is created running, has no
+  // verify[] and is settled only by the owner's review. A chat_id without
+  // human acceptance (or the reverse) is a client bug, not a Task.
+  let chat_id = @contracts.string_field_or(request.params, "chat_id", "")
+  let accept_mode = @contracts.string_field_or(request.params, "accept_mode", "")
+  if !@contracts.task_accept_mode_is_known(accept_mode) {
     task_io_error(
       state,
       sink,
       request,
       client_request_id,
-      task_invalid("task status must be draft, planned or ready"),
+      task_invalid("accept_mode must be empty or human"),
     )
     return
   }
+  if chat_id == "" {
+    if accept_mode != "" {
+      task_io_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        task_invalid("human acceptance requires a chat_id"),
+      )
+      return
+    }
+    if requested_status != @contracts.TASK_STATUS_DRAFT &&
+      requested_status != @contracts.TASK_STATUS_PLANNED &&
+      requested_status != @contracts.TASK_STATUS_READY {
+      task_io_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        task_invalid("task status must be draft, planned or ready"),
+      )
+      return
+    }
+  } else {
+    if accept_mode != @contracts.TASK_ACCEPT_MODE_HUMAN {
+      task_io_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        task_invalid("a chat Task requires accept_mode human"),
+      )
+      return
+    }
+    if requested_status != @contracts.TASK_STATUS_RUNNING {
+      task_io_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        task_invalid("a chat Task is created running"),
+      )
+      return
+    }
+  }
   let parent_id = @contracts.string_field_or(request.params, "parent_id", "")
-  let project_id = @contracts.string_field_or(request.params, "project_id", "")
+  let mut project_id = @contracts.string_field_or(request.params, "project_id", "")
   let workspace_id = @contracts.string_field_or(
     request.params,
     "workspace_id",
@@ -2360,6 +2408,16 @@ async fn handle_task_create(
   )
   let agent_id = @contracts.string_field_or(request.params, "agent_id", "")
   let mut verify = @contracts.verify_list_param(request.params, "verify")
+  if chat_id != "" && !verify.is_empty() {
+    task_io_error(
+      state,
+      sink,
+      request,
+      client_request_id,
+      task_invalid("a chat Task cannot declare verify[]"),
+    )
+    return
+  }
   // Per-Task skill bindings are exact tuples declared by the owner (ADR-0015
   // §4.1). They only affect sessions created for this Task; triggers build
   // Tasks through `TaskRecord::new` and therefore cannot add or modify them.
@@ -2378,7 +2436,72 @@ async fn handle_task_create(
       return
     }
   }
+  let mut assignee_bot_id = ""
   state.mutex.acquire()
+  if chat_id != "" {
+    let chat = match state.store.get_chat(chat_id) {
+      Ok(Some(value)) => value
+      Ok(None) => {
+        state.mutex.release()
+        task_io_error(
+          state,
+          sink,
+          request,
+          client_request_id,
+          task_not_found("chat not found"),
+        )
+        return
+      }
+      Err(message) => {
+        state.mutex.release()
+        task_io_error(
+          state,
+          sink,
+          request,
+          client_request_id,
+          task_invalid("cannot read chat: " + message),
+        )
+        return
+      }
+    }
+    if project_id == "" {
+      project_id = chat.project_id
+    }
+    // Attribute the Task to the Chat's active Bot so it appears on that Bot's
+    // home and in 今日 (ADR-0022 §1).
+    let participants = match state.store.list_chat_participants(chat_id) {
+      Ok(value) => value
+      Err(message) => {
+        state.mutex.release()
+        task_io_error(
+          state,
+          sink,
+          request,
+          client_request_id,
+          task_invalid("cannot read chat participants: " + message),
+        )
+        return
+      }
+    }
+    for participant in participants {
+      if assignee_bot_id == "" &&
+        participant.role == @contracts.CHAT_PARTICIPANT_ROLE_BOT &&
+        participant.state == @contracts.PARTICIPANT_STATE_ACTIVE {
+        assignee_bot_id = participant.bot_id
+      }
+    }
+    if assignee_bot_id == "" {
+      state.mutex.release()
+      task_io_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        task_conflict("chat has no active Bot participant"),
+      )
+      return
+    }
+  }
   if parent_id != "" {
     match state.store.get_task(parent_id) {
       Ok(Some(_)) => ()
@@ -2409,7 +2532,9 @@ async fn handle_task_create(
   if project_id != "" {
     match state.store.get_project(project_id) {
       Ok(Some(project)) =>
-        if verify.is_empty() {
+        // A chat Task is settled by the owner, not by commands, so it never
+        // inherits a project's verify[] (ADR-0022 §2).
+        if verify.is_empty() && chat_id == "" {
           verify = project.verify
         }
       Ok(None) => {
@@ -2449,6 +2574,9 @@ async fn handle_task_create(
     created_at=@contracts.format_rfc3339(now),
     status=requested_status,
     skills~,
+    chat_id~,
+    accept_mode~,
+    assignee_bot_id~,
   )
   let appended = state.append_task_event(
     @contracts.EVENT_TASK_CREATED,
@@ -2645,6 +2773,264 @@ async fn handle_task_cancel(
       task_io_error(state, sink, request, client_request_id, task_conflict(message))
   }
   dispatch_queued(state)
+}
+
+///|
+/// The assistant reply that a human-acceptance Task is waiting for. The
+/// newest reply is the only candidate; system boundaries are ignored.
+fn latest_assistant_message(
+  messages : Array[@contracts.ChatMessage],
+) -> @contracts.ChatMessage? {
+  for message in messages {
+    if message.role == @contracts.CHAT_MESSAGE_ROLE_ASSISTANT {
+      return Some(message)
+    }
+  }
+  None
+}
+
+///|
+/// Owner review of a chat Task (ADR-0022 §3): accept settles it, changes
+/// re-opens it for another Bot reply, reject fails it. Caller does not hold
+/// the host mutex.
+async fn handle_task_review(
+  state : HostState,
+  sink : Sink,
+  request : @contracts.RpcRequest,
+  client_request_id : String,
+) -> Unit {
+  let task_id = match @contracts.task_id_param(request.params) {
+    Ok(value) => value
+    Err(message) => {
+      task_io_error(state, sink, request, client_request_id, task_invalid(message))
+      return
+    }
+  }
+  let outcome = match @contracts.task_review_outcome_param(request.params) {
+    Ok(value) => value
+    Err(message) => {
+      task_io_error(state, sink, request, client_request_id, task_invalid(message))
+      return
+    }
+  }
+  let note = @contracts.string_field_or(request.params, "note", "").trim().to_owned()
+  if (outcome == @contracts.TASK_REVIEW_CHANGES ||
+    outcome == @contracts.TASK_REVIEW_REJECT) &&
+    note == "" {
+    task_io_error(
+      state,
+      sink,
+      request,
+      client_request_id,
+      task_invalid("a changes or reject review needs a note"),
+    )
+    return
+  }
+  let by = match @contracts.string_field(request.params, "by") {
+    Some(value) if value.trim() != "" => value.trim().to_owned()
+    _ => "owner"
+  }
+  state.mutex.acquire()
+  let task = match state.store.get_task(task_id) {
+    Ok(Some(value)) => value
+    Ok(None) => {
+      state.mutex.release()
+      task_io_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        task_not_found("task not found: " + task_id),
+      )
+      return
+    }
+    Err(message) => {
+      state.mutex.release()
+      task_io_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        task_invalid("cannot read task: " + message),
+      )
+      return
+    }
+  }
+  if task.accept_mode != @contracts.TASK_ACCEPT_MODE_HUMAN || task.chat_id == "" {
+    state.mutex.release()
+    task_io_error(
+      state,
+      sink,
+      request,
+      client_request_id,
+      task_conflict("task is not under human acceptance"),
+    )
+    return
+  }
+  if @contracts.task_status_is_terminal(task.status) {
+    state.mutex.release()
+    task_io_error(
+      state,
+      sink,
+      request,
+      client_request_id,
+      task_conflict("task is already " + task.status),
+    )
+    return
+  }
+  if task.status != @contracts.TASK_STATUS_RUNNING &&
+    task.status != @contracts.TASK_STATUS_WAITING_APPROVAL &&
+    task.status != @contracts.TASK_STATUS_WAITING_OWNER {
+    state.mutex.release()
+    task_io_error(
+      state,
+      sink,
+      request,
+      client_request_id,
+      task_conflict("task is not reviewable while " + task.status),
+    )
+    return
+  }
+  let messages = match state.store.list_chat_messages_before(task.chat_id, "", 200) {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      task_io_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        task_invalid("cannot read chat messages: " + message),
+      )
+      return
+    }
+  }
+  let latest = latest_assistant_message(messages)
+  // Accepting needs a reply produced after the job was handed off (or after
+  // the last changes request). Reject and changes may happen before a reply.
+  if outcome == @contracts.TASK_REVIEW_ACCEPT {
+    let reference = match task.review {
+      Some(review) =>
+        if review.outcome == @contracts.TASK_REVIEW_CHANGES {
+          review.at
+        } else {
+          task.created_at
+        }
+      None => task.created_at
+    }
+    let delivered = match latest {
+      Some(message) => message.created_at >= reference
+      None => false
+    }
+    if !delivered {
+      state.mutex.release()
+      task_io_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        task_conflict("nothing has been delivered since the last request"),
+      )
+      return
+    }
+  }
+  let (message_id, message_digest) = match latest {
+    Some(message) => (message.id, message.digest)
+    None => ("", "")
+  }
+  let timestamp = @contracts.format_rfc3339(@async.now())
+  let to_status = match outcome {
+    @contracts.TASK_REVIEW_ACCEPT => @contracts.TASK_STATUS_SUCCEEDED
+    @contracts.TASK_REVIEW_REJECT => @contracts.TASK_STATUS_FAILED
+    _ => @contracts.TASK_STATUS_RUNNING
+  }
+  let updated = {
+    ..task,
+    status: to_status,
+    updated_at: timestamp,
+    review: Some(
+      @contracts.TaskReview::new(
+        outcome~,
+        note~,
+        by~,
+        at=timestamp,
+        message_id~,
+        message_digest~,
+      ),
+    ),
+  }
+  let appended = state.append_task_event(
+    @contracts.EVENT_TASK_REVIEWED,
+    task_id,
+    updated.to_json(),
+    updated,
+  )
+  state.mutex.release()
+  match appended {
+    Ok(_) =>
+      send_machine_result(
+        state,
+        sink,
+        request,
+        client_request_id,
+        @contracts.task_result(updated),
+      )
+    Err(message) =>
+      task_io_error(state, sink, request, client_request_id, task_conflict(message))
+  }
+}
+
+///|
+/// Settle the Chat's newest running human-acceptance Task into
+/// `waiting_approval` after the Bot produced a reply (ADR-0022 §3). Caller
+/// holds the host mutex; `append_task_event` does not take it.
+fn settle_chat_task_on_reply_locked(
+  state : HostState,
+  chat_id : String,
+  timestamp : String,
+) -> Unit {
+  let tasks = match state.store.list_tasks("", "") {
+    Ok(value) => value
+    Err(message) => {
+      println("monexus-host: cannot list tasks: " + message)
+      return
+    }
+  }
+  let mut target : @contracts.TaskRecord? = None
+  for task in tasks {
+    if task.chat_id == chat_id &&
+      task.accept_mode == @contracts.TASK_ACCEPT_MODE_HUMAN &&
+      task.status == @contracts.TASK_STATUS_RUNNING {
+      let newer = match target {
+        Some(current) => task.updated_at > current.updated_at
+        None => true
+      }
+      if newer {
+        target = Some(task)
+      }
+    }
+  }
+  match target {
+    None => ()
+    Some(task) => {
+      let updated = {
+        ..task,
+        status: @contracts.TASK_STATUS_WAITING_APPROVAL,
+        updated_at: timestamp,
+      }
+      match
+        state.append_task_event(
+          @contracts.EVENT_TASK_STATUS_CHANGED,
+          task.id,
+          updated.to_json(),
+          updated,
+        ) {
+        Ok(_) => ()
+        Err(message) =>
+          println("monexus-host: cannot settle chat task: " + message)
+      }
+    }
+  }
 }
 
 ///|

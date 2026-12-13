@@ -177,3 +177,86 @@ test "search hits round-trip" {
     Err(message) => fail("search hits did not round-trip: " + message)
   }
 }
+
+///|
+fn json_has_key(json : @json.Json, key : String) -> Bool {
+  match as_object(json) {
+    Some(object) => object.get(key) is Some(_)
+    None => false
+  }
+}
+
+///|
+test "chat Task round-trips its link, accept mode and review" {
+  let review = TaskReview::new(
+    outcome=TASK_REVIEW_ACCEPT,
+    note="looks right",
+    by="owner",
+    at="2026-12-13T00:00:02Z",
+    message_id="msg_2",
+    message_digest="digest_2",
+  )
+  let record : TaskRecord = {
+    ..TaskRecord::new(
+      id="tsk_chat",
+      title="morning brief",
+      goal="summarise three pages",
+      parent_id="",
+      project_id="prj_chat",
+      agent_id="",
+      workspace_id="",
+      verify=[],
+      created_at="2026-12-13T00:00:00Z",
+      status=TASK_STATUS_RUNNING,
+      chat_id="cht_1",
+      accept_mode=TASK_ACCEPT_MODE_HUMAN,
+      assignee_bot_id="bot_1",
+      review=Some(review),
+    ),
+  }
+  let parsed = match task_from_json(record.to_json()) {
+    Some(value) => value
+    None => fail("chat Task did not round-trip")
+  }
+  assert_eq(parsed.chat_id, "cht_1")
+  assert_eq(parsed.accept_mode, TASK_ACCEPT_MODE_HUMAN)
+  assert_eq(parsed.assignee_bot_id, "bot_1")
+  match parsed.review {
+    Some(value) => {
+      assert_eq(value.outcome, TASK_REVIEW_ACCEPT)
+      assert_eq(value.message_id, "msg_2")
+      assert_eq(value.message_digest, "digest_2")
+    }
+    None => fail("review did not round-trip")
+  }
+  // Ordinary Tasks keep their pre-W4 JSON: no chat keys, no review object.
+  let plain = sample_task().to_json()
+  assert_false(json_has_key(plain, "chat_id"))
+  assert_false(json_has_key(plain, "accept_mode"))
+  assert_false(json_has_key(plain, "review"))
+}
+
+///|
+test "unknown accept modes and review outcomes are rejected" {
+  assert_true(task_accept_mode_is_known(""))
+  assert_true(task_accept_mode_is_known(TASK_ACCEPT_MODE_HUMAN))
+  assert_false(task_accept_mode_is_known("command"))
+  assert_true(task_review_outcome_is_known(TASK_REVIEW_ACCEPT))
+  assert_true(task_review_outcome_is_known(TASK_REVIEW_CHANGES))
+  assert_true(task_review_outcome_is_known(TASK_REVIEW_REJECT))
+  assert_false(task_review_outcome_is_known(""))
+  assert_false(task_review_outcome_is_known("approve"))
+  let bad = json_object([
+    ("outcome", json_string("approve")),
+    ("by", json_string("owner")),
+  ])
+  assert_true(task_review_from_json(bad) is None)
+  match task_review_outcome_param(Map([("outcome", json_string("changes"))])) {
+    Ok(value) => assert_eq(value, TASK_REVIEW_CHANGES)
+    Err(message) => fail("changes outcome rejected: " + message)
+  }
+  match task_review_outcome_param(Map([("outcome", json_string("done"))])) {
+    Ok(_) => fail("unknown outcome accepted")
+    Err(_) => ()
+  }
+}

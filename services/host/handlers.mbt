@@ -286,6 +286,10 @@ async fn handle_request(
       state.mutex.release()
       handle_task_cancel(state, sink, request, client_request_id)
     }
+    @contracts.METHOD_TASK_REVIEW => {
+      state.mutex.release()
+      handle_task_review(state, sink, request, client_request_id)
+    }
     @contracts.METHOD_RUN_CREATE => {
       state.mutex.release()
       handle_run_create(state, sink, request, client_request_id)

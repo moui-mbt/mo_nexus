@@ -753,7 +753,19 @@ async fn handle_agent_response(
     _ => ()
   }
   if chat_text != "" {
-    bots_record_assistant_message_locked(state, runtime.id, chat_text, timestamp)
+    match
+      bots_record_assistant_message_locked(
+        state,
+        runtime.id,
+        chat_text,
+        timestamp,
+      ) {
+      // The Bot just replied. A running human-acceptance Task in this Chat
+      // moves to waiting_approval so it shows up in 需要你 (ADR-0022 §3).
+      Some(chat_id) =>
+        settle_chat_task_on_reply_locked(state, chat_id, timestamp)
+      None => ()
+    }
   }
   state.mutex.release()
 }
