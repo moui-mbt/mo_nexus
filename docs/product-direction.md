@@ -101,7 +101,7 @@ Bot 数、消息数、Token 数不作为方向信号。
 | W2 | 三步建 Bot，Bot 主页升一等入口 | 没用过的人 5 分钟内建好 Bot 并收到第一句回复 | 向导已实现。2026-12-12 在真实 host 上按向导的顺序走完 RPC，6–10 秒收到第一句回复；桌面窗口里的真人走查未做。Bot 主页已按设计稿改版：身份头 + 工作列（需要你 → 进行中 → 已计划 → 已关闭；聊天与 Task 走同一套投影）+ 右栏（现在 / 职责 / 高级），示例场景截图已走查 |
 | W3 | 「今日」首页 | 打开 10 秒内说得出什么在跑、什么等我 | 已实现（`apps/desktop/app/today_view.mbt`）：默认首屏；侧栏「今日」入口带等你数；工作列汇总所有 Bot 的活（行上标 Bot 名，决策可就地批准）；右栏列出每个 Bot 的状态，点开即 Bot 主页。没有日期（窗口没有本地时钟），最近的产出与本周数字等 host 投影后再上 |
 | W4 | 聊天与 Task 的映射，人工验收 | 一件非代码活走完交活、执行、点头、done 并留下记录 | 已实现（ADR-0022）：Chat 输入区的「交活」把这段话发给 Bot，并建一件绑定该 Chat、`accept_mode=human` 的 Task（标题取首行、`goal` 取全文）；Bot 每轮回复由 host 记为 assistant 消息后，把最新的 running 聊天 Task 送进 `waiting_approval`；Chat 验收条与 Task 详情都能「通过 / 要改 / 驳回」，要改带理由且在活动会话下直接发回 Bot，否则留在输入框；`task.review` 落 `review` 记录（含回复 `message_id`）并追加 `task.reviewed` 事件。命令验收与 Team Review 未动。桌面 266 个、全量 919 个测试全绿；`scripts/chat_task_smoke.sh` 在真实 host 上 18 项全绿（含重启后记录仍可读） |
-| W5 | 创作台第一版 | 产出存在 host，不在桌面本地 | 未开始 |
+| W5 | 创作台第一版 | 产出存在 host，不在桌面本地 | 已实现（ADR-0023）：聊天 Task 的「已记录的活」条新增「产出」，同页切成 336pt 对话 + 产出；产出是 Markdown，按不可变版本存 host（`artifact.save/list/read`，`base_version` 冲突拒绝、脱敏、256 KiB 上限），重启后仍可读；无产出时草稿取最新 Bot 回复，验收仍在产出页脚走 `task.review`。桌面 273 个、全量 934 个测试全绿；`scripts/chat_task_smoke.sh` 在真实 host 上 25 项全绿（含两版产出与重启后读取） |
 | W6 | 收敛皮肤，文档对齐 | 只剩一套 token 和一套 preset 代码 | 未开始 |
 
 应该停：继续给 Compact 加微信细节；在 Classic 几何约束下往「管理」里加 tab；再做工程向页面。
