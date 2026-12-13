@@ -1,10 +1,8 @@
 ///|
-test "Compact is the default shell and can switch back to Classic" {
+test "Classic is the default shell and Compact is still selectable" {
   let model = Model::new()
-  assert_true(model.ui_preset == Compact)
-  let classic = update(model, SetUiPreset(Classic))
-  assert_true(classic.ui_preset == Classic)
-  let compact = update(classic, SetUiPreset(Compact))
+  assert_true(model.ui_preset == Classic)
+  let compact = update(model, SetUiPreset(Compact))
   assert_true(compact.ui_preset == Compact)
   assert_true(!compact.compact_detail_open)
   let opened = update(compact, ToggleCompactDetail)

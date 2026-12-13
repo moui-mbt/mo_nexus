@@ -14,7 +14,9 @@ test "desktop Agent creation starts active" {
     "org_1",
     "bot_a",
     "DSH",
+    "keeps an eye on the build",
     binding,
   )
   assert_eq(agent.state, @contracts.AGENT_LIFECYCLE_ACTIVE)
+  assert_eq(agent.specialty, "keeps an eye on the build")
 }

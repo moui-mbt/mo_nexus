@@ -1,6 +1,8 @@
 ///|
 test "the shell renders the Chat-first workroom" {
-  let harness = test_harness_for_model(Model::new())
+  let harness = test_harness_for_model(
+    update(Model::new(), SelectPage(Workroom)),
+  )
   assert_true(harness.has_text("MoNexus"))
   assert_true(harness.has_text("New Chat"))
   assert_true(harness.has_text("Start a Chat"))
@@ -40,15 +42,27 @@ test "secondary tools and the Bot page are reachable without a top-level Bot ite
 }
 
 ///|
-test "the Bot page is an identity work ledger with honest empty data" {
+test "the Bot page is a Bot home with honest empty data" {
   @env.set_env_var("MONEXUS_SCENE_PAGE", "bot")
   defer @env.unset_env_var("MONEXUS_SCENE_PAGE")
   let harness = test_harness_for_model(Model::new())
-  assert_true(harness.has_text("Work items"))
+  // 需要你 and 进行中 are always there, and say so when they are empty.
+  assert_true(harness.has_text("Needs you"))
+  assert_true(harness.has_text("Nothing is waiting for you."))
+  assert_true(harness.has_text("Nothing is running."))
   assert_true(harness.has_text("Automations"))
-  assert_true(harness.has_text("No automation projection yet."))
-  assert_true(harness.has_text("Select a work item"))
-  assert_true(harness.has_text("Shared memory · not projected"))
+  assert_true(
+    harness.has_text(
+      "No automation yet. One appears here once the host projects it.",
+    ),
+  )
+  // The header says what the Bot is doing, not a lifecycle word.
+  assert_true(harness.has_text("Idle"))
+  assert_false(harness.has_text("Shared memory · not projected"))
+  // The rail answers "now", holds the purpose, and keeps the id under Advanced.
+  assert_true(harness.has_text("Now"))
+  assert_true(harness.has_text("Purpose"))
+  assert_true(harness.has_text("Advanced"))
   harness.tap_text("Agents")
   assert_true(
     harness.has_text("Open a projected Bot before creating an Agent."),
@@ -98,7 +112,7 @@ test "page selection is stable across link updates" {
     }),
   )
   assert_eq(online.page.label(), "Settings")
-  assert_eq(Model::new().page.label(), "Workroom")
+  assert_eq(Model::new().page.label(), "Today")
 }
 
 ///|
@@ -161,7 +175,7 @@ test "Bot selection opens its latest Chat or the Bot detail route" {
     "chat_new", "bot_a", "Recent chat", "2026-01-03T00:00:00Z", "",
   )
   let loaded = update(
-    update(Model::new(), BotsLoaded([bot])),
+    update(chat_window_model(), BotsLoaded([bot])),
     ChatsLoaded([older, newer]),
   )
   assert_true(loaded.bots_loaded)
@@ -356,8 +370,9 @@ fn test_chat_detail(
 fn test_harness_for_model(model : Model) -> @test_support.WidgetHarness {
   @test_support.WidgetHarness::from_program(
     program=@moui.Program::new_with_environment(
-      // Legacy shell assertions target the Classic preset. Compact has its
-      // own route/layout tests and must remain the production default.
+      // Shell assertions pin the Classic preset, the startup default, so an
+      // inherited MONEXUS_UI=compact cannot change what they measure. Compact
+      // is frozen and has its own route/layout tests.
       init=() => (
         update(model, SetUiPreset(UiPreset::Classic)),
         @moui.Effect::none(),
@@ -1143,7 +1158,7 @@ test "the Settings appearance note describes persistence" {
   )
   assert_true(
     harness.has_text(
-      "Compact is the startup default. Classic stays available as a fallback for this session; set MONEXUS_UI=classic to start in it.",
+      "Classic is the startup default. Compact stays available for this session; set MONEXUS_UI=compact to start in it.",
     ),
   )
 }

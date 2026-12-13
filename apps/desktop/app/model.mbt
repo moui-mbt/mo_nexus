@@ -1,8 +1,12 @@
 ///|
-/// Primary desktop destinations. Chat is the opening surface; the Bot page is
-/// reached from a Bot/Chat identity and is deliberately not a nav item.
+/// Primary desktop destinations. 今日 is the opening surface; Chats holds the
+/// transcripts, and the Bot page is reached from a Bot/Chat identity and is
+/// deliberately not a nav item.
 #derive(Eq)
 pub(all) enum Page {
+  /// 今日: the first screen. What waits for the owner and what is running,
+  /// across every Bot.
+  Today
   Workroom
   BotDetail
   Inbox
@@ -15,6 +19,7 @@ pub(all) enum Page {
 ///|
 pub fn Page::label(self : Page) -> String {
   match self {
+    Today => "Today"
     Workroom => "Workroom"
     BotDetail => "Bot"
     Inbox => "Inbox"
@@ -30,6 +35,7 @@ pub fn Page::label(self : Page) -> String {
 /// used by `MONEXUS_SCENE_PAGE` and tests; this is the one the shell paints.
 pub fn Page::label_in(self : Page, lang : Lang) -> String {
   match self {
+    Today => tr(lang, "Today", "今日")
     Workroom => tr(lang, "Chats", "对话")
     BotDetail => tr(lang, "Bot", "Bot")
     Inbox => tr(lang, "Inbox", "收件箱")
@@ -46,6 +52,7 @@ pub fn Page::label_in(self : Page, lang : Lang) -> String {
 /// workroom destination instead of silently opening a removed page.
 pub fn Page::from_label(value : String) -> Page {
   match value.to_lower() {
+    "today" => Today
     "home" | "chat" | "chats" | "workroom" => Workroom
     "agents" | "bot" | "botdetail" | "bot-detail" => BotDetail
     "bots" | "machines" | "projects" | "teams" | "manage" => Manage
@@ -115,28 +122,6 @@ pub fn BotTab::label_in(self : BotTab, lang : Lang) -> String {
     BotChats => tr(lang, "Chats", "聊天")
     BotAgents => tr(lang, "Agents", "Agents")
     BotFiles => tr(lang, "Files", "文件")
-  }
-}
-
-///|
-/// Presentation-only grouping for Bot work items. The underlying records stay
-/// the existing Task projections; this only decides which ledger section a
-/// status belongs to.
-#derive(Eq)
-pub(all) enum BotWorkGroup {
-  BotWorkActive
-  BotWorkWaiting
-  BotWorkPlanned
-  BotWorkClosed
-}
-
-///|
-pub fn BotWorkGroup::label_in(self : BotWorkGroup, lang : Lang) -> String {
-  match self {
-    BotWorkActive => tr(lang, "In progress", "进行中")
-    BotWorkWaiting => tr(lang, "Waiting", "等待中")
-    BotWorkPlanned => tr(lang, "Planned", "已计划")
-    BotWorkClosed => tr(lang, "Closed", "已关闭")
   }
 }
 
@@ -830,14 +815,17 @@ pub struct Model {
   /// Review as a projection sheet, never a second Team/Review store.
   team : TeamState
   search : SearchState
+  /// Create-Bot wizard. It only queues existing RPC commands and watches
+  /// their results; see `bot_setup.mbt`.
+  bot_setup : BotSetup
   /// Appearance mode; seeded at startup from the saved choice, else
   /// MONEXUS_THEME, and flipped by the Settings page.
   theme_mode : ThemeMode
   /// Diagnostic from startup preference loading or the last save attempt;
   /// empty when nothing needs reporting.
   theme_note : String
-  /// Shell preset. Compact is the default; Classic stays switchable from
-  /// Settings and MONEXUS_UI until it is retired.
+  /// Shell preset. Classic is the default; the frozen Compact stays reachable
+  /// from Settings and MONEXUS_UI until it is removed.
   ui_preset : UiPreset
   /// Local conversation filter in the Compact list. This never changes host
   /// state; it only narrows the loaded Chat projection by name.
@@ -917,7 +905,8 @@ pub fn Model::new_with_preferences(
     _ =>
       match @env.get_env_var("MONEXUS_SCENE_PAGE") {
         Some(value) => Page::from_label(value)
-        None => Workroom
+        // With no route and no scene, the window opens on 今日.
+        None => Today
       }
   }
   let manage_tab = match route_target {
@@ -933,13 +922,16 @@ pub fn Model::new_with_preferences(
         None => ManageProjects
       }
   }
+  // Classic is the startup skin: the single skin is built on its tokens
+  // (`docs/product-direction.md` §7). Compact stays reachable for this
+  // session through MONEXUS_UI until it is removed.
   let ui_preset = match @env.get_env_var("MONEXUS_UI") {
     Some(value) =>
       match ui_preset_from_value(value) {
         Some(preset) => preset
-        None => Compact
+        None => Classic
       }
-    None => Compact
+    None => Classic
   }
   let mut host = HostProjection::new(state_dir)
   // Scene overrides let `moui screenshot` capture deterministic online and
@@ -1332,6 +1324,7 @@ pub fn Model::new_with_preferences(
       _ => TeamState::new()
     },
     search: SearchState::new(),
+    bot_setup: bot_setup_initial(language.language),
     theme_mode: startup.mode,
     theme_note: startup.note,
     ui_preset,
@@ -1343,8 +1336,12 @@ pub fn Model::new_with_preferences(
     scroll_epoch: 0,
     clipboard_note: "",
   }
-  match @env.get_env_var("MONEXUS_SCENE_CHAT") {
+  let model = match @env.get_env_var("MONEXUS_SCENE_CHAT") {
     Some(value) if value.to_lower() == "demo" => scene_chat_model(model)
+    _ => model
+  }
+  match @env.get_env_var("MONEXUS_SCENE_WORK") {
+    Some(value) if value.to_lower() == "demo" => scene_work_model(model)
     _ => model
   }
 }
@@ -1878,10 +1875,15 @@ pub(all) enum Msg {
   AgentNotice(String)
   AgentError(String)
   InboxRefresh
+  /// 今日 refreshes every projection its cross-Bot feed reads.
+  TodayRefresh
   InboxDecisions(Array[@contracts.DecisionRecord])
   InboxText(String)
   InboxAnswer(String, String)
   InboxSubmitText(String)
+  /// Answer a Decision from a 需要你 row on 今日 or a Bot's home. It sends
+  /// no text, so it never picks up whatever is typed in the Inbox.
+  WorkAnswer(String, String)
   // M5 Tasks board / Run detail / Activity.
   TaskTitle(String)
   TaskGoal(String)
@@ -1968,6 +1970,22 @@ pub(all) enum Msg {
   SearchQuery(String)
   SearchSubmit
   SearchLoaded(Array[@contracts.SearchHit], String)
+  // Create-Bot wizard.
+  BotSetupOpen
+  BotSetupClose
+  BotSetupTemplate(String)
+  BotSetupBack
+  BotSetupNext
+  BotSetupName(String)
+  BotSetupPurpose(String)
+  BotSetupFirstJob(String)
+  BotSetupAdvanced(Bool)
+  BotSetupSoftware(String)
+  BotSetupCommand(String)
+  BotSetupArgs(String)
+  BotSetupStart
+  BotSetupRetry
+  BotSetupAgentsPage
   // Floating workspace overlay.
   ToggleFloatWorkspace
   CloseFloatWorkspace
@@ -2050,7 +2068,16 @@ pub(all) enum MachineCommand {
   ChatSend(String, String)
   ChatStop(String, String)
   BotAgentList(String)
-  BotAgentCreate(String, String, String, String, String, Array[String], String)
+  BotAgentCreate(
+    String,
+    String,
+    String,
+    String,
+    String,
+    Array[String],
+    String,
+    String,
+  )
   BotAgentSuspend(String, String)
   BotAgentRetire(String, String)
   BotAgentDelete(String, String)
@@ -3715,13 +3742,38 @@ fn bot_name(record : @contracts.BotRecord) -> String {
 }
 
 ///|
+/// One line on what a Bot is for: the specialty of its first active Agent,
+/// which the Create-Bot wizard fills from the purpose the owner wrote. Known
+/// only for the Bot whose Agent list is loaded; empty otherwise.
+fn bot_purpose_for(
+  model : Model,
+  record : @contracts.BotRecord,
+) -> String {
+  if model.bot_agents_bot != record.id {
+    return ""
+  }
+  for agent in model.bot_agents {
+    let retired = agent.state != "" &&
+      agent.state != @contracts.AGENT_LIFECYCLE_ACTIVE
+    if !retired && agent.specialty.trim() != "" {
+      return agent.specialty.trim().to_owned()
+    }
+  }
+  ""
+}
+
+///|
 fn bot_identity_for(
   model : Model,
   record : @contracts.BotRecord,
 ) -> BotIdentity {
+  // The home folder is plumbing the owner does not need in a summary
+  // (`docs/product-direction.md` §8, decision 4); the workspace of a Chat
+  // still shows where its files are.
+  let purpose = bot_purpose_for(model, record)
   let summary = tr(model.lang, "Bot identity", "Bot 身份") +
     (if record.state == "" { "" } else { " · " + record.state }) +
-    (if record.home == "" { "" } else { " · " + record.home })
+    (if purpose == "" { "" } else { " · " + purpose })
   {
     id: record.id,
     name: bot_name(record),
@@ -3899,20 +3951,6 @@ fn compact_time(value : String) -> String {
 }
 
 ///|
-fn task_group_of(status : String) -> BotWorkGroup {
-  match status {
-    @contracts.TASK_STATUS_RUNNING => BotWorkActive
-    @contracts.TASK_STATUS_WAITING_APPROVAL
-    | @contracts.TASK_STATUS_WAITING_OWNER
-    | @contracts.TASK_STATUS_BLOCKED => BotWorkWaiting
-    @contracts.TASK_STATUS_DRAFT
-    | @contracts.TASK_STATUS_PLANNED
-    | @contracts.TASK_STATUS_READY => BotWorkPlanned
-    _ => BotWorkClosed
-  }
-}
-
-///|
 fn short_metadata_id(value : String) -> String {
   if value.length() <= 10 {
     value
@@ -4014,7 +4052,24 @@ fn team_review_decision_update(
 ///|
 pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
   let none : Array[MachineCommand] = []
-  match msg {
+  let (next, commands) = match msg {
+    // The Create-Bot wizard reduces its own messages in bot_setup.mbt; its
+    // progress through host results is advanced after this match.
+    BotSetupOpen |
+    BotSetupClose |
+    BotSetupTemplate(_) |
+    BotSetupBack |
+    BotSetupNext |
+    BotSetupName(_) |
+    BotSetupPurpose(_) |
+    BotSetupFirstJob(_) |
+    BotSetupAdvanced(_) |
+    BotSetupSoftware(_) |
+    BotSetupCommand(_) |
+    BotSetupArgs(_) |
+    BotSetupStart |
+    BotSetupRetry |
+    BotSetupAgentsPage => bot_setup_update(model, msg)
     SelectPage(page) =>
       (
         {
@@ -4047,6 +4102,13 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           scroll_epoch: model.scroll_epoch + 1,
         },
         match page {
+          Today =>
+            [
+              DecisionList(""),
+              BotList,
+              ChatList("", ""),
+              TaskRefresh(model.task.event_seq),
+            ]
           Workroom =>
             [
               AgentList,
@@ -6274,6 +6336,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
               draft.launch_kind,
               args,
               command,
+              draft.specialty,
             ),
           ],
         )
@@ -8699,6 +8762,15 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
       ({ ..model, agent: { ..model.agent, message: text, }, }, none)
     AgentError(text) =>
       ({ ..model, agent: { ..model.agent, message: text, }, }, none)
+    TodayRefresh => (
+      model,
+      [
+        DecisionList(""),
+        BotList,
+        ChatList("", ""),
+        TaskRefresh(model.task.event_seq),
+      ],
+    )
     InboxRefresh => (model, [DecisionList(""), TeamList])
     InboxDecisions(records) => {
       let mut needs = 0
@@ -8764,6 +8836,17 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           DecisionRespond(decision_id, "", model.inbox.text, "owner"),
           DecisionList(""),
         ],
+      )
+    WorkAnswer(decision_id, option_id) =>
+      (
+        {
+          ..model,
+          inbox: {
+            ..model.inbox,
+            message: tr(model.lang, "answering...", "正在回答..."),
+          },
+        },
+        [DecisionRespond(decision_id, option_id, "", "owner"), DecisionList("")],
       )
     TaskTitle(value) =>
       ({ ..model, task: { ..model.task, title: value, }, }, none)
@@ -10624,6 +10707,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
         none,
       )
   }
+  bot_setup_advance(msg, next, commands)
 }
 
 ///|

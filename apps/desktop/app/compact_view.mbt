@@ -1,9 +1,9 @@
 ///|
-/// Compact is the default work surface. It keeps the same Model, RPC, event
-/// log and floating workspace as Classic, but paints them with MoChat density:
-/// a 76pt utility rail, a 336pt conversation column and one edge-to-edge chat
-/// pane. No second state store exists here; every row reads the existing host
-/// projections.
+/// Compact is the frozen MoChat-style work surface. Classic is the startup
+/// default; Compact keeps the same Model, RPC, event log and floating
+/// workspace, but paints them with MoChat density: a 76pt utility rail, a
+/// 336pt conversation column and one edge-to-edge chat pane. No second state
+/// store exists here; every row reads the existing host projections.
 
 ///|
 let mc_rail_width : Double = 76.0
@@ -128,9 +128,19 @@ fn mc_hline(width : Double) -> @moui.View[Msg] {
 ///|
 fn mc_rail(model : Model) -> @moui.View[Msg] {
   let needs = inbox_needs_count(model)
+  let today_needs = work_items_count(work_today_items(model), NeedsYou)
   let items : Array[@moui.View[Msg]] = [
     mc_rail_profile(model),
     @views.spacer(min_length=18.0, weight=0.0),
+    mc_rail_nav(
+      model,
+      "sun",
+      tr(model.lang, "Today", "今日"),
+      SelectPage(Today),
+      model.page == Today,
+      today_needs,
+      "mc-rail-today",
+    ),
     mc_rail_nav(
       model,
       "message-circle",
@@ -1999,6 +2009,10 @@ fn mc_full_page(model : Model) -> @moui.View[Msg] {
       bottom=20.0,
       left=20.0,
     )
+  } else if model.page == Today || model.page == BotDetail {
+    // These pages own their scrollports and span the full main width, so the
+    // centring wrapper would clip their columns.
+    body
   } else {
     let side = ((width - 992.0) / 2.0).max(8.0)
     @views.scroll_view(
@@ -2039,6 +2053,7 @@ fn mc_page_header(model : Model) -> @moui.View[Msg] {
     _ => model.page.label_in(model.lang)
   }
   let subtitle = match model.page {
+    Today => tr(model.lang, "Everything waiting or running", "所有在等你和在跑的")
     BotDetail => model.bot_tab.label_in(model.lang)
     Manage => tr(model.lang, "Manage", "管理")
     Inbox => tr(model.lang, "Decisions and approvals", "决策与审批")

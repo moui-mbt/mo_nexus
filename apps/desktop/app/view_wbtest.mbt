@@ -49,6 +49,24 @@ test "the sidebar keeps the active Chat and Bot beyond the recency cut" {
       name="Di",
       created_at="2026-01-01T00:00:00Z",
     ),
+    @contracts.BotRecord::new(
+      id="bot_4",
+      org_id="org_1",
+      name="Ed",
+      created_at="2026-01-01T00:00:00Z",
+    ),
+    @contracts.BotRecord::new(
+      id="bot_5",
+      org_id="org_1",
+      name="Fay",
+      created_at="2026-01-01T00:00:00Z",
+    ),
+    @contracts.BotRecord::new(
+      id="bot_6",
+      org_id="org_1",
+      name="Gus",
+      created_at="2026-01-01T00:00:00Z",
+    ),
   ]
   let chats = [
     sidebar_test_chat("chat_3", "bot_0", "2026-01-04T00:00:00Z"),
@@ -61,15 +79,18 @@ test "the sidebar keeps the active Chat and Bot beyond the recency cut" {
     ChatsLoaded(chats),
   )
   let model = update(model, SelectChat("chat_0"))
-  let model = update(model, OpenBotDetail("bot_3"))
+  let model = update(model, OpenBotDetail("bot_6"))
   let chat_rows = sidebar_chat_projection_rows(model)
   assert_eq(chat_rows.length(), 3)
   assert_true(chat_rows.any(row => row.id == "chat_0"))
   assert_true(chat_rows.any(row => row.id == "chat_3"))
   assert_false(chat_rows.any(row => row.id == "chat_1"))
+  // Bots get five rows; the active one takes the place of the fifth.
   let bot_rows = sidebar_bot_projection_rows(model)
-  assert_eq(bot_rows.length(), 3)
-  assert_true(bot_rows.any(row => row.id == "bot_3"))
+  assert_eq(bot_rows.length(), 5)
+  assert_true(bot_rows.any(row => row.id == "bot_6"))
   assert_true(bot_rows.any(row => row.id == "bot_0"))
-  assert_false(bot_rows.any(row => row.id == "bot_2"))
+  assert_true(bot_rows.any(row => row.id == "bot_2"))
+  assert_false(bot_rows.any(row => row.id == "bot_4"))
+  assert_false(bot_rows.any(row => row.id == "bot_5"))
 }

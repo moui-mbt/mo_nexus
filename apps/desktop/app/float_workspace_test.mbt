@@ -533,7 +533,7 @@ test "floating Agent paints the selected P1 Chat and reuses its composer" {
     @contracts.AGENT_SESSION_STATE_ACTIVE,
   )
   let model = update(
-    update(Model::new(), BotsLoaded([bot])),
+    update(chat_window_model(), BotsLoaded([bot])),
     ChatsLoaded([detail]),
   )
   let (opened, _) = update_full(model, ChatOpened(detail))

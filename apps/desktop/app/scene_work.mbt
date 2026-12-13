@@ -1,0 +1,251 @@
+///|
+/// Sample work for `MONEXUS_SCENE_WORK=demo` screenshots: two Bots, Chats in
+/// every state the feed tells apart, one Decision that waits for the owner
+/// and three Tasks. Deterministic, and never written to the host.
+
+///|
+fn scene_work_agent(
+  id : String,
+  bot_id : String,
+  name : String,
+  specialty : String,
+) -> @contracts.AgentRecord {
+  let binding = @contracts.RuntimeBinding::new(
+    software_id="dsh",
+    adapter_id="acp",
+    launch_kind=@contracts.RUNTIME_LAUNCH_ACP,
+    command="dsh",
+    args=["--profile", "acp"],
+    model_profile="",
+    hash="sha256:scene",
+  )
+  @contracts.AgentRecord::new(
+    id~,
+    org_id=@contracts.ORG_LOCAL,
+    bot_id~,
+    name~,
+    runtime_binding=binding,
+    created_at="2026-01-01T00:00:00Z",
+    specialty~,
+    state=@contracts.AGENT_LIFECYCLE_ACTIVE,
+  )
+}
+
+///|
+/// A Chat with its Agent session in `state`; no session when that is empty.
+fn scene_work_chat(
+  id : String,
+  bot_id : String,
+  title : String,
+  agent : @contracts.AgentRecord,
+  state : String,
+  updated_at : String,
+) -> @contracts.ChatDetail {
+  let chat = @contracts.ChatRecord::new(
+    id~,
+    org_id=@contracts.ORG_LOCAL,
+    title~,
+    created_at="2026-12-01T00:00:00Z",
+    project_id="",
+  )
+  let session = if state == "" {
+    None
+  } else {
+    Some(
+      @contracts.AgentSession::new(
+        id="asn_" + id,
+        chat_id=id,
+        agent_id=agent.id,
+        permission_snapshot_hash="sha256:scene",
+        started_at="2026-12-01T00:00:00Z",
+        workspace_id="wsp_scene",
+        state~,
+        worktree_id="",
+      ),
+    )
+  }
+  @contracts.ChatDetail::new(
+    chat={ ..chat, updated_at },
+    participants=[
+      @contracts.ChatParticipant::new(
+        chat_id=id,
+        bot_id~,
+        added_at="2026-12-01T00:00:00Z",
+      ),
+    ],
+    active_agent_session=session,
+    agent=Some(agent),
+  )
+}
+
+///|
+fn scene_work_task(
+  id : String,
+  title : String,
+  goal : String,
+  agent : @contracts.AgentRecord,
+  status : String,
+  assignee : String,
+  updated_at : String,
+) -> @contracts.TaskRecord {
+  {
+    ..@contracts.TaskRecord::new(
+      id~,
+      title~,
+      goal~,
+      parent_id="",
+      project_id="",
+      agent_id=agent.id,
+      workspace_id="wsp_scene",
+      verify=[],
+      created_at="2026-12-01T00:00:00Z",
+      status~,
+      assignee_bot_id=assignee,
+    ),
+    updated_at,
+  }
+}
+
+///|
+fn scene_work_model(model : Model) -> Model {
+  let research = scene_bot(
+    "bot_scene_research",
+    "Research",
+    @contracts.BOT_CREATE_POLICY_AUTO,
+    "",
+  )
+  let writer = scene_bot(
+    "bot_scene_writer",
+    "Writer",
+    @contracts.BOT_CREATE_POLICY_AUTO,
+    "",
+  )
+  let planner = scene_work_agent(
+    "agn_scene_planner",
+    research.id,
+    "Research · planner",
+    "Collects sources, compares options and produces tables and briefings.",
+  )
+  let reviewer = scene_work_agent(
+    "agn_scene_reviewer",
+    research.id,
+    "Research · reviewer",
+    "Checks every claim against its source.",
+  )
+  let drafter = scene_work_agent(
+    "agn_scene_drafter",
+    writer.id,
+    "Writer · drafter",
+    "Drafts and revises documents until they are ready to publish.",
+  )
+  let day = "2026-12-12T"
+  let chats = [
+    scene_work_chat(
+      "cht_scene_compare",
+      research.id,
+      "Competitor price comparison",
+      planner,
+      @contracts.AGENT_SESSION_STATE_ACTIVE,
+      day + "10:42:00Z",
+    ),
+    scene_work_chat(
+      "cht_scene_waiting",
+      research.id,
+      "Pricing pages behind a login",
+      reviewer,
+      @contracts.AGENT_SESSION_STATE_WAITING,
+      day + "10:31:00Z",
+    ),
+    scene_work_chat(
+      "cht_scene_brief",
+      writer.id,
+      "Weekly briefing draft",
+      drafter,
+      @contracts.AGENT_SESSION_STATE_ACTIVE,
+      day + "10:18:00Z",
+    ),
+    scene_work_chat(
+      "cht_scene_failed",
+      research.id,
+      "Collect this week's prices",
+      planner,
+      @contracts.AGENT_SESSION_STATE_FAILED,
+      day + "09:55:00Z",
+    ),
+    scene_work_chat(
+      "cht_scene_morning",
+      research.id,
+      "Morning brief, 12 December",
+      planner,
+      @contracts.AGENT_SESSION_STATE_ENDED,
+      day + "08:03:00Z",
+    ),
+    scene_work_chat(
+      "cht_scene_november",
+      research.id,
+      "Feature comparison, November",
+      planner,
+      @contracts.AGENT_SESSION_STATE_ENDED,
+      "2026-12-09T15:20:00Z",
+    ),
+  ]
+  let decision = @contracts.DecisionRecord::new(
+    id="dec_scene_sites",
+    kind=@contracts.DECISION_KIND_PERMISSION,
+    title="Open three paid pricing pages",
+    detail="competitor-a.com/pricing, competitor-b.com/pricing",
+    session_id="asn_cht_scene_waiting",
+    agent_id=reviewer.id,
+    options=[
+      @contracts.DecisionOption::new(option_id="reject", name="Reject", kind="reject"),
+      @contracts.DecisionOption::new(
+        option_id="allow_once",
+        name="Allow",
+        kind="approve",
+      ),
+    ],
+    created_at=day + "10:31:00Z",
+  )
+  let tasks = [
+    scene_work_task(
+      "tsk_scene_brief",
+      "Competitor morning brief",
+      "Every morning at 08:00, collect the night's price changes.",
+      planner,
+      @contracts.TASK_STATUS_PLANNED,
+      research.id,
+      day + "07:00:00Z",
+    ),
+    scene_work_task(
+      "tsk_scene_login",
+      "Fix the Safari login error",
+      "Reproduce, fix and verify the login report.",
+      drafter,
+      @contracts.TASK_STATUS_RUNNING,
+      writer.id,
+      day + "09:40:00Z",
+    ),
+    scene_work_task(
+      "tsk_scene_snapshot",
+      "Pricing snapshot, 11 December",
+      "Save one table of all tracked prices.",
+      planner,
+      @contracts.TASK_STATUS_SUCCEEDED,
+      research.id,
+      "2026-12-11T18:00:00Z",
+    ),
+  ]
+  let model = update(model, BotsLoaded([research, writer]))
+  let model = update(model, BotAgentsLoaded(research.id, [planner, reviewer]))
+  let model = update(model, ChatsLoaded(chats))
+  let model = update(model, TasksLoaded(tasks))
+  let model = update(model, OpenBotDetail(research.id))
+  // The Bot home is the fixture's default, but a page scene such as
+  // `MONEXUS_SCENE_PAGE=today` keeps the page it asked for.
+  let model = match @env.get_env_var("MONEXUS_SCENE_PAGE") {
+    Some(value) if !value.contains("/") =>
+      update(model, SelectPage(Page::from_label(value)))
+    _ => model
+  }
+  { ..model, inbox: { ..model.inbox, decisions: [decision] } }
+}

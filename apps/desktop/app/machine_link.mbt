@@ -54,7 +54,7 @@ fn machine_notice(command : MachineCommand, detail : String) -> String {
     ChatSend(_, _) => "chat message sent"
     ChatStop(_, _) => "chat stopped"
     BotAgentList(_) => "bot agents loaded"
-    BotAgentCreate(_, _, name, _, _, _, _) => "agent created: " + name
+    BotAgentCreate(_, _, name, _, _, _, _, _) => "agent created: " + name
     BotAgentSuspend(_, _) => "agent suspended"
     BotAgentRetire(_, _) => "agent retired"
     BotAgentDelete(_, _) => "agent deleted"
@@ -394,12 +394,15 @@ async fn copy_to_system_clipboard(text : String) -> Bool {
 
 ///|
 /// A manually created Agent is usable immediately: the host has no separate
-/// activation RPC, and every AgentSession start requires an active Agent.
+/// activation RPC, and every AgentSession start requires an active Agent. The
+/// specialty is stored with the Agent; the Bot page shows it as the Bot's
+/// one-line purpose.
 fn bot_agent_record_for_create(
   now_ms : Int64,
   org_id : String,
   bot_id : String,
   name : String,
+  specialty : String,
   runtime_binding : @contracts.RuntimeBinding,
 ) -> @contracts.AgentRecord {
   @contracts.AgentRecord::new(
@@ -409,6 +412,7 @@ fn bot_agent_record_for_create(
     name~,
     runtime_binding~,
     created_at=@contracts.format_rfc3339(now_ms),
+    specialty~,
     state=@contracts.AGENT_LIFECYCLE_ACTIVE,
   )
 }
@@ -1461,6 +1465,7 @@ async fn execute_machine_command(
       launch_kind,
       args,
       command,
+      specialty,
     ) => {
       let now_ms = @async.now()
       let binding = @contracts.RuntimeBinding::new(
@@ -1481,6 +1486,7 @@ async fn execute_machine_command(
         org_id,
         bot_id,
         name,
+        specialty,
         binding,
       )
       let id = request_id("cmd")

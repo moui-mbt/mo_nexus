@@ -68,7 +68,7 @@ test "startup language precedence is saved, then env, then English" {
 test "SetLanguage flips labels and save results update the diagnostic" {
   let model = update(Model::new(), SetLanguage(Chinese))
   assert_true(model.lang == Chinese)
-  assert_eq(model.page.label_in(model.lang), "对话")
+  assert_eq(model.page.label_in(model.lang), "今日")
   let failed = update(
     model,
     LanguageStored(LanguageSaveFailed("permission denied")),
@@ -78,7 +78,7 @@ test "SetLanguage flips labels and save results update the diagnostic" {
   let recovered = update(failed, LanguageStored(LanguageSaveOk))
   assert_eq(recovered.lang_note, "")
   let english = update(recovered, SetLanguage(English))
-  assert_eq(english.page.label_in(english.lang), "Chats")
+  assert_eq(english.page.label_in(english.lang), "Today")
 }
 
 ///|
@@ -161,5 +161,5 @@ async test "a saved Chinese choice seeds a fresh model" {
   )
   assert_true(model.lang == Chinese)
   assert_eq(model.lang_note, "")
-  assert_eq(model.page.label_in(model.lang), "对话")
+  assert_eq(model.page.label_in(model.lang), "今日")
 }

@@ -150,11 +150,11 @@ fn bot_manage_row(
     }
   }
   let name = bot_name(record)
+  // No home folder here: a path is not what tells Bots apart.
   let meta = bot_policy_label(model.lang, record.create_policy) +
     " · " +
     chat_count.to_string() +
-    tr(model.lang, " Chats", " 个 Chat") +
-    (if record.home == "" { "" } else { " · " + record.home })
+    tr(model.lang, " Chats", " 个 Chat")
   let state = if record.state == "" {
     tr(model.lang, "idle", "空闲")
   } else {

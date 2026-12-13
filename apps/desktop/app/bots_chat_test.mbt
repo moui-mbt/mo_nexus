@@ -1,4 +1,11 @@
 ///|
+/// A window already on the Chats page, the way every Chat flow starts: 今日 is
+/// the startup page (W3), and opening or creating a Chat moves to Chats.
+fn chat_window_model() -> Model {
+  update(Model::new(), SelectPage(Workroom))
+}
+
+///|
 fn p1_bot(
   id : String,
   name : String,
@@ -224,7 +231,7 @@ test "P1 bot.list and chat.list results parse into typed projections" {
     }
   }
   let model = update(
-    update(Model::new(), BotsLoaded(bots)),
+    update(chat_window_model(), BotsLoaded(bots)),
     ChatsLoaded(chats),
   )
   assert_true(model.bots_loaded)
@@ -241,7 +248,7 @@ test "P1 bot.list and chat.list results parse into typed projections" {
 test "a Bot.list refresh keeps the selected Bot tab" {
   let bot = p1_bot("bot_a", "Ada", ["claude-code"])
   let (opened, _) = update_full(
-    update(Model::new(), BotsLoaded([bot])),
+    update(chat_window_model(), BotsLoaded([bot])),
     SelectBotTab(BotAgents),
   )
   assert_true(opened.page == BotDetail)
@@ -264,7 +271,7 @@ test "opening a Chat loads messages and appends chat.read cursor without duplica
     @contracts.AGENT_SESSION_STATE_ACTIVE,
   )
   let model = update(
-    update(Model::new(), BotsLoaded([bot])),
+    update(chat_window_model(), BotsLoaded([bot])),
     ChatsLoaded([detail]),
   )
   let (opened, open_commands) = update_full(model, ChatOpened(detail))
@@ -408,7 +415,7 @@ test "reopening the active Chat keeps its transcript and scroll position" {
     @contracts.AGENT_SESSION_STATE_ACTIVE,
   )
   let model = update(
-    update(Model::new(), BotsLoaded([bot])),
+    update(chat_window_model(), BotsLoaded([bot])),
     ChatsLoaded([detail]),
   )
   let (opened, _) = update_full(model, ChatOpened(detail))
@@ -461,7 +468,7 @@ test "a late first history page merges before the optimistic send" {
     @contracts.AGENT_SESSION_STATE_ACTIVE,
   )
   let model = update(
-    update(Model::new(), BotsLoaded([bot])),
+    update(chat_window_model(), BotsLoaded([bot])),
     ChatsLoaded([detail]),
   )
   let (opened, _) = update_full(model, ChatOpened(detail))
@@ -522,7 +529,7 @@ test "an empty transcript poll keeps the page cursor" {
     @contracts.AGENT_SESSION_STATE_ACTIVE,
   )
   let model = update(
-    update(Model::new(), BotsLoaded([bot])),
+    update(chat_window_model(), BotsLoaded([bot])),
     ChatsLoaded([detail]),
   )
   let (opened, _) = update_full(model, ChatOpened(detail))
@@ -575,7 +582,7 @@ test "streaming output follows the bottom until the reader scrolls away" {
     @contracts.AGENT_SESSION_STATE_ACTIVE,
   )
   let model = update(
-    update(Model::new(), BotsLoaded([bot])),
+    update(chat_window_model(), BotsLoaded([bot])),
     ChatsLoaded([detail]),
   )
   let (opened, _) = update_full(model, ChatOpened(detail))
@@ -650,7 +657,7 @@ test "Chat streams thinking, auto-collapses it, and swaps to the final message" 
     @contracts.AGENT_SESSION_STATE_ACTIVE,
   )
   let model = update(
-    update(Model::new(), BotsLoaded([bot])),
+    update(chat_window_model(), BotsLoaded([bot])),
     ChatsLoaded([detail]),
   )
   let opened = update(model, ChatOpened(detail))
@@ -738,7 +745,7 @@ test "a committed thought batch reveals before the reasoning collapses" {
     @contracts.AGENT_SESSION_STATE_ACTIVE,
   )
   let model = update(
-    update(Model::new(), BotsLoaded([bot])),
+    update(chat_window_model(), BotsLoaded([bot])),
     ChatsLoaded([detail]),
   )
   let opened = update(model, ChatOpened(detail))
@@ -792,7 +799,7 @@ test "Chat reveal types the answer and survives the projection hand-off" {
     @contracts.AGENT_SESSION_STATE_ACTIVE,
   )
   let model = update(
-    update(Model::new(), BotsLoaded([bot])),
+    update(chat_window_model(), BotsLoaded([bot])),
     ChatsLoaded([detail]),
   )
   let opened = update(model, ChatOpened(detail))
@@ -862,7 +869,7 @@ test "opening a finished Chat shows its reply already revealed" {
     @contracts.AGENT_SESSION_STATE_ACTIVE,
   )
   let model = update(
-    update(Model::new(), BotsLoaded([bot])),
+    update(chat_window_model(), BotsLoaded([bot])),
     ChatsLoaded([detail]),
   )
   let opened = update(model, ChatOpened(detail))
@@ -902,7 +909,7 @@ test "routine Chat polling does not flash the loading-more label" {
     @contracts.AGENT_SESSION_STATE_ACTIVE,
   )
   let model = update(
-    update(Model::new(), BotsLoaded([bot])),
+    update(chat_window_model(), BotsLoaded([bot])),
     ChatsLoaded([detail]),
   )
   let opened = update(model, ChatOpened(detail))
@@ -948,7 +955,7 @@ test "composer sends to the selected Chat and stops its AgentSession" {
     @contracts.AGENT_SESSION_STATE_ACTIVE,
   )
   let model = update(
-    update(Model::new(), BotsLoaded([bot])),
+    update(chat_window_model(), BotsLoaded([bot])),
     ChatsLoaded([detail]),
   )
   let (opened, _) = update_full(model, ChatOpened(detail))
@@ -994,7 +1001,7 @@ test "sending from an inactive chat starts the Agent and then sends the queued p
     @contracts.AGENT_SESSION_STATE_ENDED,
   )
   let model = update(
-    update(Model::new(), BotsLoaded([bot])),
+    update(chat_window_model(), BotsLoaded([bot])),
     ChatsLoaded([detail]),
   )
   let opened = update(model, ChatOpened(detail))
@@ -1059,7 +1066,7 @@ test "the composer Agent choice starts the session with the chosen Agent" {
     @contracts.AGENT_SESSION_STATE_ENDED,
   )
   let model = update(
-    update(Model::new(), BotsLoaded([bot])),
+    update(chat_window_model(), BotsLoaded([bot])),
     ChatsLoaded([detail]),
   )
   let opened = update(model, ChatOpened(detail))
@@ -1093,7 +1100,7 @@ test "a failed AgentSession start returns the prompt and keeps the Agent choice"
     @contracts.AGENT_SESSION_STATE_ENDED,
   )
   let model = update(
-    update(Model::new(), BotsLoaded([bot])),
+    update(chat_window_model(), BotsLoaded([bot])),
     ChatsLoaded([detail]),
   )
   let opened = update(model, ChatOpened(detail))
@@ -1127,7 +1134,7 @@ test "a New Chat keeps the form Agent choice after it opens" {
     @contracts.AGENT_LIFECYCLE_ACTIVE,
   )
   let workspace = p1_workspace("ws_1", "demo")
-  let model = update(Model::new(), NewChat)
+  let model = update(chat_window_model(), NewChat)
   let model = update(model, BotsLoaded([bot]))
   let model = update(model, ProjectWorkspaces([workspace]))
   let model = update(model, BotAgentsLoaded("bot_a", [agent]))
@@ -1153,7 +1160,7 @@ test "a New Chat send queues the typed prompt for the first session" {
     @contracts.AGENT_LIFECYCLE_ACTIVE,
   )
   let workspace = p1_workspace("ws_1", "demo")
-  let model = update(Model::new(), NewChat)
+  let model = update(chat_window_model(), NewChat)
   let model = update(model, BotsLoaded([bot]))
   let model = update(model, ProjectWorkspaces([workspace]))
   let model = update(model, BotAgentsLoaded("bot_a", [agent]))
@@ -1179,7 +1186,7 @@ test "New Chat creates from names, starts the AgentSession, and enters the real 
     @contracts.AGENT_LIFECYCLE_ACTIVE,
   )
   let workspace = p1_workspace("ws_1", "demo")
-  let model = update(Model::new(), NewChat)
+  let model = update(chat_window_model(), NewChat)
   assert_true(model.composing_new_chat)
   assert_eq(model.selected_chat, "")
   let model = update(model, BotsLoaded([bot]))
@@ -1258,7 +1265,7 @@ test "the first AgentSession start projects the selected Agent into a new Chat" 
     @contracts.AGENT_LIFECYCLE_ACTIVE,
   )
   let workspace = p1_workspace("ws_1", "demo")
-  let model = update(Model::new(), NewChat)
+  let model = update(chat_window_model(), NewChat)
   let model = update(model, BotsLoaded([bot]))
   let model = update(model, ProjectWorkspaces([workspace]))
   let model = update(model, BotAgentsLoaded("bot_a", [agent]))
@@ -1309,7 +1316,7 @@ test "late chat.get responses do not steal a newer Chat or route" {
     @contracts.AGENT_SESSION_STATE_ACTIVE,
   )
   let model = update(
-    update(Model::new(), BotsLoaded([bot_a, bot_b])),
+    update(chat_window_model(), BotsLoaded([bot_a, bot_b])),
     ChatsLoaded([detail_a, detail_b]),
   )
   let (opened_a, _) = update_full(model, SelectChat("chat_a"))
@@ -1344,7 +1351,7 @@ test "Project view filters Chats by Project and Bot and excludes no-project Chat
     "agent_2",
     @contracts.AGENT_SESSION_STATE_ACTIVE,
   )
-  let model = update(Model::new(), BotsLoaded([bot_a, bot_b]))
+  let model = update(chat_window_model(), BotsLoaded([bot_a, bot_b]))
   let model = update(model, ProjectCatalogLoaded([project]))
   let model = update(model, SelectProject("prj_1"))
   let model = update(model, ChatsLoaded([in_project, no_project]))
@@ -1382,7 +1389,7 @@ test "Project page manages membership by Bot name without raw ids" {
   let bot_a = p1_bot("bot_a", "Ada", ["claude-code"])
   let bot_b = p1_bot("bot_b", "Beta", ["claude-code"])
   let project = p1_project("prj_1", "Release")
-  let model = update(Model::new(), BotsLoaded([bot_a, bot_b]))
+  let model = update(chat_window_model(), BotsLoaded([bot_a, bot_b]))
   let model = update(model, ProjectCatalogLoaded([project]))
   let model = update(model, SelectProject("prj_1"))
   let model = update(
@@ -1433,7 +1440,7 @@ test "Bot and Chat deep links round-trip through route metadata" {
     RouteProjects(id) => assert_eq(id, "prj_1")
     _ => fail("expected project route")
   }
-  let (chat_model, _) = update_full(Model::new(), RouteArrived(RouteChat("chat_a")))
+  let (chat_model, _) = update_full(chat_window_model(), RouteArrived(RouteChat("chat_a")))
   assert_eq(model_route(chat_model), "chat/chat_a")
   let bot = p1_bot("bot_a", "Ada", ["claude-code"])
   let detail = p1_chat_detail(
@@ -1445,14 +1452,14 @@ test "Bot and Chat deep links round-trip through route metadata" {
     @contracts.AGENT_SESSION_STATE_ACTIVE,
   )
   // A late chat.list must not steal a Bot route and jump to the Workroom.
-  let (bot_route, _) = update_full(Model::new(), RouteArrived(RouteBot("bot_a")))
+  let (bot_route, _) = update_full(chat_window_model(), RouteArrived(RouteBot("bot_a")))
   let bot_loaded = update(update(bot_route, BotsLoaded([bot])), ChatsLoaded([detail]))
   assert_true(bot_loaded.page == BotDetail)
   assert_eq(bot_loaded.selected_bot, "bot_a")
   // A late chat.list must not steal a Project route either.
   let project = p1_project("prj_1", "Release")
   let (project_route, _) = update_full(
-    Model::new(),
+    chat_window_model(),
     RouteArrived(RouteProjects("prj_1")),
   )
   let project_loaded = update(
@@ -1473,7 +1480,7 @@ test "Agent lifecycle uses bot.agent RPC commands and name-only creation" {
     "claude-code",
     @contracts.AGENT_LIFECYCLE_ACTIVE,
   )
-  let model = update(Model::new(), BotsLoaded([bot]))
+  let model = update(chat_window_model(), BotsLoaded([bot]))
   let model = update(model, OpenBotDetail("bot_a"))
   let model = update(model, SelectBotTab(BotAgents))
   let model = update(model, BotAgentsLoaded("bot_a", [agent]))
@@ -1526,6 +1533,7 @@ test "Agent lifecycle uses bot.agent RPC commands and name-only creation" {
       launch_kind,
       args,
       command,
+      specialty,
     ) => {
       assert_eq(bot_id, "bot_a")
       assert_eq(org_id, "org_1")
@@ -1534,6 +1542,8 @@ test "Agent lifecycle uses bot.agent RPC commands and name-only creation" {
       assert_eq(launch_kind, @contracts.RUNTIME_LAUNCH_ACP)
       assert_eq(args.length(), 0)
       assert_eq(command, "")
+      // The form's specialty reaches the host instead of being dropped.
+      assert_eq(specialty, "")
     }
     _ => fail("expected bot.agent.create")
   }
@@ -1542,14 +1552,14 @@ test "Agent lifecycle uses bot.agent RPC commands and name-only creation" {
 ///|
 test "DSH Agent creation defaults to the ACP profile" {
   let bot = p1_bot("bot_a", "Ada", ["dsh"])
-  let model = update(Model::new(), BotsLoaded([bot]))
+  let model = update(chat_window_model(), BotsLoaded([bot]))
   let model = update(model, OpenBotDetail("bot_a"))
   let model = update(model, AgentDraftName("AAA"))
   let model = update(model, AgentDraftSoftware("dsh"))
   let (_, commands) = update_full(model, BotAgentCreateSubmit)
   assert_eq(commands.length(), 1)
   match commands[0] {
-    BotAgentCreate(_, _, _, _, launch_kind, args, command) => {
+    BotAgentCreate(_, _, _, _, launch_kind, args, command, _) => {
       assert_eq(launch_kind, @contracts.RUNTIME_LAUNCH_ACP)
       assert_eq(command, "dsh")
       assert_eq(args, ["--profile", "acp"])
@@ -1575,7 +1585,7 @@ test "retired Agents stay visible and can be deleted" {
     "claude-code",
     @contracts.AGENT_LIFECYCLE_RETIRED,
   )
-  let base = update(Model::new(), BotsLoaded([bot]))
+  let base = update(chat_window_model(), BotsLoaded([bot]))
   let base = update(base, OpenBotDetail("bot_a"))
   let base = update(base, SelectBotTab(BotAgents))
   let model = update(base, BotAgentsLoaded("bot_a", [active, retired]))
@@ -1646,7 +1656,7 @@ test "interrupted Chat shows the system boundary and continuation entry" {
     @contracts.AGENT_SESSION_STATE_ENDED,
   )
   let model = update(
-    update(Model::new(), BotsLoaded([bot])),
+    update(chat_window_model(), BotsLoaded([bot])),
     ChatsLoaded([detail]),
   )
   let (opened, _) = update_full(model, ChatOpened(detail))
@@ -1718,7 +1728,7 @@ test "New Chat selects workspace and worktree by name and carries the worktree i
     "monexus/abcd1234",
     "/tmp/demo-monexus-abcd1234",
   )
-  let model = update(Model::new(), NewChat)
+  let model = update(chat_window_model(), NewChat)
   let model = update(model, BotsLoaded([bot]))
   let model = update(model, ProjectWorkspaces([workspace]))
   let model = update(model, BotAgentsLoaded("bot_a", [agent]))
@@ -1780,7 +1790,7 @@ test "New Chat preselects only a sole active Agent and defaults a new worktree" 
     @contracts.AGENT_LIFECYCLE_ACTIVE,
   )
   let workspace = p1_workspace("ws_1", "demo")
-  let model = update(Model::new(), NewChat)
+  let model = update(chat_window_model(), NewChat)
   let model = update(model, BotsLoaded([bot]))
   let model = update(model, ProjectWorkspaces([workspace]))
   let model = update(model, BotAgentsLoaded("bot_a", [agent_one, agent_two]))
@@ -1834,7 +1844,7 @@ test "Chat right rail reviews only the selected worktree" {
     "monexus/abcd1234",
     "/tmp/demo-monexus-abcd1234",
   )
-  let model = update(Model::new(), BotsLoaded([bot]))
+  let model = update(chat_window_model(), BotsLoaded([bot]))
   let model = update(model, ProjectWorkspaces([workspace]))
   let model = update(model, ChatsLoaded([detail]))
   let (opened, _) = update_full(model, ChatOpened(detail))
@@ -1876,7 +1886,7 @@ test "Chat right rail reviews only the selected worktree" {
     @contracts.AGENT_SESSION_STATE_ACTIVE,
   )
   let root_model = update(
-    update(Model::new(), BotsLoaded([bot])),
+    update(chat_window_model(), BotsLoaded([bot])),
     ChatsLoaded([root_detail]),
   )
   let (root_opened, _) = update_full(root_model, ChatOpened(root_detail))
@@ -1901,7 +1911,7 @@ test "ChatStartSession carries the selected worktree id" {
     worktree_id="wt_1",
   )
   let model = update(
-    update(Model::new(), BotsLoaded([bot])),
+    update(chat_window_model(), BotsLoaded([bot])),
     ChatsLoaded([detail]),
   )
   let (opened, _) = update_full(model, ChatOpened(detail))
@@ -1925,7 +1935,7 @@ test "ChatStartSession carries the selected worktree id" {
     @contracts.AGENT_SESSION_STATE_ACTIVE,
   )
   let root_model = update(
-    update(Model::new(), BotsLoaded([bot])),
+    update(chat_window_model(), BotsLoaded([bot])),
     ChatsLoaded([root_detail]),
   )
   let (root_opened, _) = update_full(root_model, ChatOpened(root_detail))
@@ -1963,7 +1973,7 @@ fn has_chat_create(commands : Array[MachineCommand]) -> Bool {
 ///|
 test "a legacy AgentSession fallback never asks the host for Bot Agents" {
   let model = update(
-    Model::new(),
+    chat_window_model(),
     AgentStarted(
       test_agent_session(
         "asn_legacy",
@@ -1985,7 +1995,7 @@ test "a legacy AgentSession fallback never asks the host for Bot Agents" {
 
 ///|
 test "the composer asks for a Bot when no Bot projection exists" {
-  let model = update(Model::new(), BotsLoaded([]))
+  let model = update(chat_window_model(), BotsLoaded([]))
   let harness = test_harness_for_model(model)
   assert_true(harness.has_text("Create a Bot first"))
   assert_false(harness.has_text("Loading Agents..."))
@@ -1995,7 +2005,7 @@ test "the composer asks for a Bot when no Bot projection exists" {
 test "a loaded Bot still loads its Agents on New Chat" {
   let bot = p1_bot("bot_a", "Ada", ["claude-code"])
   let (_, commands) = update_full(
-    update(Model::new(), NewChat),
+    update(chat_window_model(), NewChat),
     BotsLoaded([bot]),
   )
   assert_true(has_bot_agent_list(commands))
@@ -2004,7 +2014,7 @@ test "a loaded Bot still loads its Agents on New Chat" {
 ///|
 test "OpenBotAgents opens the Bot Agents tab and loads its Agents" {
   let bot = p1_bot("bot_a", "Ada", ["claude-code"])
-  let model = update(Model::new(), BotsLoaded([bot]))
+  let model = update(chat_window_model(), BotsLoaded([bot]))
   let (opened, commands) = update_full(model, OpenBotAgents("bot_a"))
   assert_true(opened.page == BotDetail)
   assert_true(opened.bot_tab == BotAgents)
@@ -2015,7 +2025,7 @@ test "OpenBotAgents opens the Bot Agents tab and loads its Agents" {
 ///|
 test "a Bot without Agents points New Chat at its Agents tab" {
   let bot = p1_bot("bot_a", "Ada", ["claude-code"])
-  let model = update(Model::new(), BotsLoaded([bot]))
+  let model = update(chat_window_model(), BotsLoaded([bot]))
   let model = update(model, NewChat)
   let model = update(model, BotAgentsLoaded("bot_a", []))
   let harness = test_harness_for_model(model)
@@ -2040,7 +2050,7 @@ test "provisioning Agents are not offered or preselected for a Chat" {
     "claude-code",
     @contracts.AGENT_LIFECYCLE_ACTIVE,
   )
-  let model = update(Model::new(), NewChat)
+  let model = update(chat_window_model(), NewChat)
   let model = update(model, BotsLoaded([bot]))
   let model = update(
     model,

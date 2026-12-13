@@ -25,6 +25,7 @@ using @views {
 ///|
 fn page_icon(page : Page) -> String {
   match page {
+    Today => "sun"
     Workroom => "message-circle"
     BotDetail => "users"
     Inbox => "mail"
@@ -303,8 +304,8 @@ fn bot_initial(name : String) -> String {
 
 ///|
 /// Left navigation row: 29pt tall, Lucide glyph + label, accent tint when the
-/// page is open and a hover wash otherwise. The Inbox row carries its needs-you
-/// count.
+/// page is open and a hover wash otherwise. The 今日 and Inbox rows carry their
+/// needs-you count.
 fn nav_item(model : Model, page : Page) -> @moui.View[Msg] {
   let label = page.label_in(model.lang)
   let active = model.page == page
@@ -341,6 +342,13 @@ fn nav_item(model : Model, page : Page) -> @moui.View[Msg] {
   ]
   if page == Inbox {
     let needs = inbox_needs_count(model)
+    if needs > 0 {
+      children.push(ui_pill(needs.to_string(), active))
+    }
+  } else if page == Today {
+    // The count is what the page opens with: work that waits for the owner,
+    // across every Bot.
+    let needs = work_items_count(work_today_items(model), NeedsYou)
     if needs > 0 {
       children.push(ui_pill(needs.to_string(), active))
     }
@@ -510,17 +518,6 @@ fn sidebar_chat_row(
 }
 
 ///|
-fn bot_status_tone(status : String) -> @core.Color {
-  if status == @contracts.BOT_STATE_ACTIVE {
-    ui_success()
-  } else if status == @contracts.BOT_STATE_SUSPENDED {
-    ui_warning()
-  } else {
-    ui_dim()
-  }
-}
-
-///|
 fn sidebar_bot_row(
   model : Model,
   identity : BotIdentity,
@@ -528,15 +525,11 @@ fn sidebar_bot_row(
 ) -> @moui.View[Msg] {
   let hover_key = "bot:" + identity.id
   let hovered = model.hover_row == hover_key
-  let dot = if identity.is_fallback {
-    link_tone(model.host.link)
+  // A projected Bot shows what it is doing, never a lifecycle word.
+  let (status, dot) = if identity.is_fallback {
+    (tr(model.lang, "idle", "空闲"), link_tone(model.host.link))
   } else {
-    bot_status_tone(identity.status)
-  }
-  let status = if identity.status == "" {
-    tr(model.lang, "idle", "空闲")
-  } else {
-    identity.status
+    bot_activity(model, identity.id)
   }
   // The active identity row opens its Bot page; selecting another Bot follows
   // the Chat-first rule and opens that Bot's latest known Chat (or its page
@@ -671,6 +664,45 @@ fn new_chat_action(model : Model) -> @moui.View[Msg] {
 }
 
 ///|
+/// Primary sidebar action: open the Create-Bot wizard. Bots are the product's
+/// centre (`docs/product-direction.md` §6), so creating one outranks the New
+/// Chat row under it.
+fn new_bot_action(model : Model) -> @moui.View[Msg] {
+  let label = tr(model.lang, "New Bot", "新建 Bot")
+  column(
+    [
+      container(
+        padding_edges(
+          row(
+            [
+              lucide_icon("plus", size=14.0, color=ui_on_ink()),
+              text(label, align=@core.TextAlign::TextStart)
+              .font(ui_font(12.0, 600))
+              .foreground(ui_on_ink()),
+              spacer(weight=1.0),
+            ],
+            spacing=8.0,
+            align=@style.CrossAlign::Center,
+          ).frame(width=168.0),
+          top=0.0,
+          right=8.0,
+          bottom=0.0,
+          left=8.0,
+        ),
+        height=32.0,
+        background=ui_ink(),
+        corner_radius=4.0,
+        padding=0.0,
+      )
+      .on_tap(BotSetupOpen)
+      .accessibility_label(label)
+      .cursor(@core.CursorStyle::Icon(@core.CursorIcon::CursorPointer)),
+    ],
+    spacing=0.0,
+  ).frame(width=184.0)
+}
+
+///|
 /// Keep the active Chat visible even when it is older than the three most
 /// recent rows. The sidebar is selection-aware, not just recency-aware.
 fn sidebar_chat_projection_rows(model : Model) -> Array[ChatProjection] {
@@ -711,7 +743,9 @@ fn sidebar_bot_projection_rows(model : Model) -> Array[@contracts.BotRecord] {
   let shown : Array[@contracts.BotRecord] = []
   let active = active_bot_identity(model)
   for record in model.bots {
-    if shown.length() >= 3 {
+    // Bots are a primary object, so the sidebar lists more of them than it
+    // lists Chats; five rows still fit above the Tools group at 800pt.
+    if shown.length() >= 5 {
       break
     }
     shown.push(record)
@@ -725,7 +759,7 @@ fn sidebar_bot_projection_rows(model : Model) -> Array[@contracts.BotRecord] {
   if !present && active.id != "" {
     match bot_by_id(model.bots, active.id) {
       Some(record) => {
-        if shown.length() >= 3 {
+        if shown.length() >= 5 {
           ignore(shown.pop())
         }
         shown.push(record)
@@ -814,44 +848,6 @@ fn sidebar_chat_list(model : Model) -> Array[@moui.View[Msg]] {
 }
 
 ///|
-/// Sidebar action that opens the Bot directory's create form. Kept at the end
-/// of the Bot group even when Bots exist, so creating one never depends on an
-/// empty projection or a Chat draft.
-fn sidebar_new_bot_row(model : Model) -> @moui.View[Msg] {
-  let hover_key = "bots:new"
-  let hovered = model.hover_row == hover_key
-  container(
-    padding_edges(
-      row(
-        [
-          lucide_icon("plus", size=13.0, color=ui_dim()),
-          text(
-            tr(model.lang, "New Bot", "新建 Bot"),
-            align=@core.TextAlign::TextStart,
-          )
-          .font(ui_font(9.5, 500))
-          .foreground(ui_dim()),
-          spacer(weight=1.0),
-        ],
-        spacing=7.0,
-        align=@style.CrossAlign::Center,
-      ).frame(width=186.0),
-      top=4.0,
-      right=6.0,
-      bottom=4.0,
-      left=6.0,
-    ),
-    height=28.0,
-    background=if hovered { ui_hover() } else { clear_color() },
-    corner_radius=4.0,
-    padding=0.0,
-  )
-  .on_tap(SelectManageTab(ManageBots))
-  .on_hover(fn(over) { HoverRow(hover_key, over) })
-  .cursor(@core.CursorStyle::Icon(@core.CursorIcon::CursorPointer))
-}
-
-///|
 fn sidebar_bot_list(model : Model) -> Array[@moui.View[Msg]] {
   let rows : Array[@moui.View[Msg]] = []
   let active = active_bot_identity(model)
@@ -890,7 +886,6 @@ fn sidebar_bot_list(model : Model) -> Array[@moui.View[Msg]] {
       ),
     )
   }
-  rows.push(sidebar_new_bot_row(model))
   rows
 }
 
@@ -941,10 +936,24 @@ fn sidebar(model : Model) -> @moui.View[Msg] {
         left=12.0,
       ),
       padding_edges(
+        new_bot_action(model),
+        top=0.0,
+        right=12.0,
+        bottom=8.0,
+        left=12.0,
+      ),
+      padding_edges(
         new_chat_action(model),
         top=0.0,
         right=12.0,
-        bottom=12.0,
+        bottom=8.0,
+        left=12.0,
+      ),
+      padding_edges(
+        column([nav_item(model, Today)], spacing=1.0).frame(width=184.0),
+        top=0.0,
+        right=12.0,
+        bottom=10.0,
         left=12.0,
       ),
       padding_edges(
@@ -1054,6 +1063,7 @@ fn sidebar(model : Model) -> @moui.View[Msg] {
 ///|
 fn page_refresh_msg(model : Model) -> Msg? {
   match model.page {
+    Today => Some(TodayRefresh)
     Inbox => Some(InboxRefresh)
     Tasks => Some(TasksRefresh)
     Manage =>
@@ -1237,6 +1247,15 @@ fn topbar_more(model : Model) -> @moui.View[Msg] {
 fn top_bar(model : Model) -> @moui.View[Msg] {
   let crumbs : Array[@moui.View[Msg]] = []
   match model.page {
+    Today => {
+      crumbs.push(
+        topbar_crumb(
+          tr(model.lang, "Today", "今日"),
+          SelectPage(Today),
+          true,
+        ),
+      )
+    }
     Workroom => {
       let bot = active_bot_identity(model)
       let chat = active_chat_identity(model)
@@ -4410,15 +4429,15 @@ fn settings_page(model : Model) -> @moui.View[Msg] {
     ui_meta(
       tr(
         model.lang,
-        "Compact is the default MoChat-style workspace. Classic keeps the two-island workbench available for comparison and fallback.",
-        "紧凑是默认的 MoChat 风格工作台。经典保留双岛工作台，便于对比和回退。",
+        "Classic is the default two-island workbench and the base of the single skin. Compact, the MoChat-style workspace, stays available for comparison until it is removed.",
+        "经典是默认的双岛工作台，也是单一皮肤的底。MoChat 风格的紧凑界面暂时保留用于对比，之后会移除。",
       ),
     ),
     ui_meta(
       tr(
         model.lang,
-        "Compact is the startup default. Classic stays available as a fallback for this session; set MONEXUS_UI=classic to start in it.",
-        "紧凑是启动默认值。经典在当前会话中保留为回退界面；设置 MONEXUS_UI=classic 可从经典界面启动。",
+        "Classic is the startup default. Compact stays available for this session; set MONEXUS_UI=compact to start in it.",
+        "经典是启动默认值。紧凑在当前会话中保留；设置 MONEXUS_UI=compact 可从紧凑界面启动。",
       ),
     ),
   ]
@@ -4492,6 +4511,7 @@ fn settings_page(model : Model) -> @moui.View[Msg] {
 ///|
 fn page_body(model : Model) -> @moui.View[Msg] {
   match model.page {
+    Today => today_page(model)
     Workroom => workroom_page(model)
     BotDetail => bot_detail_page(model)
     Manage =>
@@ -4519,7 +4539,10 @@ fn main_island(model : Model) -> @moui.View[Msg] {
       bottom=ui_body_padding.val,
       left=ui_body_padding.val,
     )
-  } else if model.page == Workroom || model.page == BotDetail {
+  } else if model.page == Workroom || model.page == BotDetail ||
+    model.page == Today {
+    // These pages own their scrollports: the work feed and the rail scroll
+    // apart, so the shell must not add a third one.
     page_body(model).frame(width=ui_main_width.val, height=ui_scroll_height.val)
   } else {
     scroll_view(

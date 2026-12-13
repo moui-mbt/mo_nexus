@@ -1644,7 +1644,9 @@ fn float_workspace_overlay(model : Model) -> @moui.View[Msg] {
 }
 
 ///|
-fn float_window_layer(
+/// The floating workspace above the shell. `float_window_layer` in
+/// `bot_setup_view.mbt` wraps this for both shells.
+fn float_window_stage(
   model : Model,
   shell : @moui.View[Msg],
 ) -> @moui.View[Msg] {
