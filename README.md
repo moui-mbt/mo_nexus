@@ -1,7 +1,11 @@
 # MoNexus V0.1
 
-MoNexus is a local-first desktop workbench for machines, workspaces, Bots,
-Chats, tasks and agent sessions. One `monexus` command starts (or reuses) a
+MoNexus is a local-first, Bot-centric workbench: anyone creates Bots, hands
+them jobs, and steps in only when a Bot needs them. Today's build exposes the
+underlying pieces directly — machines, workspaces, Bots, Chats, tasks and agent
+sessions — and the README describes that build. The product direction and its
+slices are in [`docs/product-direction.md`](docs/product-direction.md). One
+`monexus` command starts (or reuses) a
 `monexus-host` single-instance process and opens the MoUI desktop window on
 Linux or macOS. The host keeps the authoritative state — machines,
 workspaces/worktrees, Bots/Agents/Chats, agent sessions, decisions,
@@ -28,6 +32,7 @@ events and audit records.
 - Failures: [`docs/troubleshooting.md`](docs/troubleshooting.md).
 - M7 verification and the architecture §14 mapping: [`docs/m7.md`](docs/m7.md).
 - Design: [`docs/architecture.md`](docs/architecture.md), [`docs/adr/`](docs/adr/).
+- Product direction and roadmap slices: [`docs/product-direction.md`](docs/product-direction.md).
 - Desktop visual system: [`docs/design-ui.md`](docs/design-ui.md).
 
 ## Install

@@ -1,19 +1,33 @@
-# Desktop workroom visual system
+# Desktop design system
 
-The MoNexus desktop has one model, one RPC/event projection and two shell
-presets. **Compact is the product default**: a 76pt utility rail, a 336pt
-conversation column and one edge-to-edge Chat pane with WeChat-density rows,
-green full-row selection and message bubbles. **Classic is the retained
-fallback**: the two-island workbench described below. Both presets read the same
-Chat, Bot, Task, Inbox, Team, terminal and floating-workspace state; there is no
-second store or demo model.
+The MoNexus desktop has one model and one RPC/event projection. Since
+2026-12-12 it also has one design direction: a single paper/ink/stone skin and
+a Bot-first information architecture, both decided in
+[`product-direction.md`](product-direction.md). This file is the visual and
+shell spec that implements it.
+
+## Direction and status
+
+| Topic | Target | On 2026-12-12 |
+| --- | --- | --- |
+| Skin | One: paper/ink/stone tokens, two islands, a list plus a detail pane | Two presets still ship. Classic is the startup default (since W2); Compact is frozen and starts only with `MONEXUS_UI=compact` |
+| Primary navigation | 今日 · Bots · 自动化 · 团队, with Settings at the bottom | 今日 is a sidebar row above Chats; the Bot list follows Chats; Inbox, Tasks, Manage and Search stay under 工具. 自动化 and 团队 are their Manage tabs for now |
+| First screen | 今日: needs you, in progress, recent outputs | Shipped on `wzzc-dev/bot-first-workbench` (W3): 需要你 → 进行中 → 已计划 → 已关闭 across every Bot; the rail lists each Bot's state. No date (no local clock), and no output/week data until the host projects it |
+| Chat | The Bot's side of a job's progress view | Still the full transcript and composer, now reached from a 今日 row or the sidebar |
+| Bot home | What this Bot is doing, what it is for, and its work ledger | Shipped (W2, reworked): identity header, tabs 主页 / 聊天 / Agents / 文件, work column and a 现在 / 职责 / 高级 rail |
+| Create a Bot | Three steps: template → name and a one-line purpose → running; the first Chat opens with the first job sent | Shipped on `wzzc-dev/bot-first-workbench` (W2): the sidebar's `New Bot` button opens the wizard (see Creating a Bot) |
+| Engineering detail | Behind Advanced | The wizard folds the launch command under Advanced and shows a host's reason without the RPC method; Bot rows and the Bot summary no longer show the home folder. Machines, ids and workspace paths still sit in primary surfaces elsewhere |
+
+Compact is frozen: no new WeChat-style detail is added, and the preset is
+removed when the single shell lands (slice W6). New screens are drawn on the
+Classic token path so that they survive the merge. Slice status is in
+`product-direction.md` §11; the current routes stay in place until each slice
+lands.
 
 Classic uses 1280×800 as its reference window. Two quiet islands sit on a
-visible frame: a 224pt identity/sidebar island and a main island capped at
-1032pt. The main island contains the Chat surface and, attached to its right
-edge by a hairline, the Chat details rail. Chat is the product surface; Bot is
-identity; Project, Workspace, Machine, Executor and AgentSession are context
-around the current Chat.
+visible frame: a 224pt sidebar island and a main island capped at 1032pt.
+Inside the main island a 292pt details rail can attach to the right edge by a
+hairline, leaving a 739pt work column at the reference window.
 
 Light is the product default. Dark mode remains a complete palette and the
 Settings page can flip it at runtime. Theme and language choices persist
@@ -72,7 +86,8 @@ an arbitrary shade.
 | `blue` (info/accent) | `#8099AA` | `#5A7183` | Running/queued/links |
 | `code_bg` | `#14130F` | `#F7F4EE` | Transcript, command and answer wells |
 
-Compact resolves the same semantic roles to a neutral WeChat-like palette:
+Legacy Compact (frozen) resolves the same semantic roles to a WeChat-like
+palette:
 
 | Token | Dark | Light | Use |
 | --- | --- | --- | --- |
@@ -88,9 +103,10 @@ Compact resolves the same semantic roles to a neutral WeChat-like palette:
 | `on_full_selection` | `#FFFFFF` | `#FFFFFF` | Text/icons on selected row |
 
 In Classic, primary buttons use `ink`, never moss. Moss is reserved for
-status/success. In Compact, primary/send actions use the resolved green accent,
-matching the selected-row language. Danger actions use oxide in both presets.
-Secondary Compact actions are transparent with a hairline only when needed.
+status/success. Danger actions use oxide. In the frozen Compact preset,
+primary/send actions use the resolved green accent, matching the selected-row
+language, and secondary actions are transparent with a hairline only when
+needed.
 
 Startup appearance precedence, highest first:
 
@@ -120,7 +136,7 @@ translated. `Page::label()` stays the stable English route identifier;
 
 ## Visual rules
 
-Classic:
+Single skin (drawn by Classic today):
 
 - Flat surfaces, 1px hairlines, hierarchy through type weight, alignment and
   whitespace. No gradients, glow, glass, neon, floating dots or oversized
@@ -138,7 +154,7 @@ Classic:
 - Icons are the existing vendored Lucide subset only, 14–16px and
   consistently toned.
 
-Compact:
+Legacy Compact (frozen, removed in W6):
 
 - Flat, edge-to-edge grey surfaces with 1px separators. No wallpaper,
   gradients, glow, glass or decorative shadow.
@@ -170,6 +186,13 @@ Compact:
 | Section label | Inter | 8.5–9 / 600–650 muted |
 | Mono id / metadata | DejaVu Sans Mono → Monospace | 8–10.5 |
 | Brand “M” | Serif | 15 / 600 |
+
+The table records what Classic draws today. For the single skin the minimum
+sizes go up, because the product addresses general users rather than only
+developers: body and row title 13, secondary copy 12, labels 12 with `0.04em`
+tracking (Latin caps keep `0.08em`), and nothing below 12. Classic's 8.5–10pt
+captions are legacy and are raised as each screen is redone; `--dim` is not
+used for text (2.7:1 on paper).
 
 The family stacks add PingFang SC, Hiragino Sans GB and Noto Sans CJK SC after
 Inter (and after DejaVu Sans Mono) so Chinese text has a native fallback on
@@ -220,32 +243,80 @@ At widths below 1180 the Compact details rail stays unavailable and the Chat
 pane keeps the full remaining width. The floating workspace overlays either
 preset and retains the same note/Agent/terminal behavior.
 
+## Navigation (target)
+
+Primary navigation is by object, not by function: **今日 · Bots · 自动化 · 团队**.
+Search and the "新建 Bot" action sit at the top of the sidebar, Settings at the
+bottom.
+
+- 今日 is the first screen: 需要你 (with inline actions), 进行中 and 已计划 in
+  the work column; the rail lists each Bot's current activity, 最近的产出 and
+  this week's numbers. No charts. W3 ships the feed and the Bot rail; 最近的
+  产出 and 本周 wait until the host projects them.
+- Bots are listed in the sidebar; selecting one opens its Bot home.
+- The Inbox merges into 需要你 on 今日 and on each Bot home.
+- Projects, machines, terminals, worktrees, command/args and ids move to
+  Settings → Advanced. Local execution is automatic by default.
+- External intake channels (IM, email) come after W6 and reuse the webhook
+  trigger.
+
+The current routes are Today, Workroom, Bot, Inbox, Tasks, Manage, Search and
+Settings. 今日 landed in W3 as the startup route; Inbox stays a page until
+需要你 absorbs it in W4. 自动化 and 团队 live as Manage tabs until their
+screens land.
+
+## Key screens
+
+| Screen | Spec | Draft |
+| --- | --- | --- |
+| 今日 | Three sections in the 739pt work column (需要你, 进行中, 已计划; 已关闭 appears once it has rows); 292pt rail with each Bot's state | Built (W3) from [`wireframes/today.html`](wireframes/today.html); the header shows a live summary because there is no local clock for a date |
+| Bot home | Identity header (38px ink avatar, 21pt name, one-line purpose); tabs 主页 / 聊天 / Agents / 文件; work column 需要你 → 进行中 → 已计划 → 已关闭; rail 现在, 职责, 高级 (runs-on and Bot id) | Built (W2) from [`wireframes/bot-home.html`](wireframes/bot-home.html); the draft's 记忆 / 自动化 / 产出 sections wait for their projections |
+| 一件活的进行视图 | 336pt conversation on the left; the output on the right with a header (file, saved, version, 源码 / 编辑) and an acceptance bar (人工验收: 驳回 / 要改 / 通过); the job's steps in the top bar | [`wireframes/work-view.html`](wireframes/work-view.html) |
+| 创建 Bot | + → template → name and a one-line purpose → 开始; model, agent and machine folded under Advanced | Built (W2) rather than drawn: see Creating a Bot |
+| 审阅与验收 | Output preview at 60%; acceptance points, the Bot's own summary and evidence (command results collapsed); 通过 / 要改 / 驳回, the last two need a reason | not drawn (W4–W5) |
+
+The three drafts are static 1280×800 pages in the light palette, linked to each
+other and marked `WIREFRAME · SAMPLE DATA`. They use only the tokens in the
+Palette tables, an 8pt spacing scale (2, 4, 6, 8, 12, 16, 24, 32) and the raised
+type sizes. A draft counts as checked only after its render has been viewed.
+
 ### Left island order
 
-1. Brand row (`MoNexus`, active Bot context).
-2. `New Chat` action.
-3. Chat list: active row with Chat title plus Bot name and recent activity;
-   no raw ids. The current Agent session is the honest fallback Chat.
-4. Bots: identity/status rows. The active Bot row opens its Bot page; selecting
-   another Bot opens that Bot's latest known Chat, falling back to its Bot page
-   when no Chat projection exists. The active row stays visible when it is
-   older than the three most recent rows.
-5. Secondary `工具` group: Inbox, Tasks, Manage, Search, and the quiet
-   `Workspace / 浮岛工作区` toggle for the floating workspace.
-6. Host status and Settings at the bottom.
+The order below is the Classic sidebar as implemented. It is replaced by
+Navigation (target) as the slices land.
 
-Chat, Bot, Inbox, Tasks, Manage, Search and Settings are the routes. There is
-no top-level Agents page and no eighth primary Bot entry. `Manage` is one
+1. Brand row (`MoNexus`, active Bot context).
+2. `New Bot` (ink primary button, opens the Create-Bot wizard), then `New Chat`
+   (⌘N). Creating a Bot is rare and starting a Chat is frequent, so the
+   shortcut stays on New Chat.
+3. `今日` row above the Chat list, carrying the needs-you count across every
+   Bot. It is the startup route.
+4. Chat list: active row with Chat title plus Bot name and recent activity;
+   no raw ids. The current Agent session is the honest fallback Chat.
+5. Bots: identity/status rows, up to five. The active Bot row opens its Bot
+   page; selecting another Bot opens that Bot's latest known Chat, falling
+   back to its Bot page when no Chat projection exists. The active Bot takes
+   the place of the fifth row when it is older than the cut.
+6. Secondary `工具` group: Inbox, Tasks, Manage, Search, and the quiet
+   `Workspace / 浮岛工作区` toggle for the floating workspace.
+7. Host status and Settings at the bottom.
+
+Today, Chat, Bot, Inbox, Tasks, Manage, Search and Settings are the routes.
+There is no top-level Agents page. `New Bot` is an action, not a route: it
+opens the wizard over whatever page is showing. `Manage` is one
 destination with Projects and Machines tabs. Legacy labels map for deep links
 and scene selection: Home/Chat/Chats → Workroom, Agents/Bot/Bots → Bot page,
-Projects/Machines → Manage.
+Projects/Machines → Manage; `today` opens Today.
 
 ### Main island
 
-- Top bar: breadcrumb (`对话 / <Bot> / <Chat>`, or `工具 / <page>`), compact
-  search field, refresh where relevant, and secondary overflow actions (Inbox,
-  Tasks, Manage, Settings). Breadcrumbs are clickable and preserve back
+- Top bar: breadcrumb (`今日`, or `对话 / <Bot> / <Chat>`, or `工具 / <page>`),
+  compact search field, refresh where relevant, and secondary overflow actions
+  (Inbox, Tasks, Manage, Settings). Breadcrumbs are clickable and preserve back
   behaviour.
+- 今日 header: title, a live summary (等你 N · 进行中 N · N 个 Bot) and the
+  `新建 Bot` action. The work column and the Bot rail scroll apart, each with
+  its own scrollport; no date is shown because the window has no local clock.
 - Workroom header: Chat title, status tag, Bot identity chip (opens Bot page),
   and project/workspace/updated as secondary meta.
 - Thread: date divider, user entries, continuous assistant text, inline
@@ -271,11 +342,56 @@ The rail is inside the main island and separated by a 1px vertical rule:
 
 Project and Machine context rows keep their existing actions reachable.
 
+## Creating a Bot
+
+The Create-Bot wizard (`apps/desktop/app/bot_setup.mbt`, view in
+`bot_setup_view.mbt`) is a centred dialog over the shell, 560 wide. Both
+presets reach it through the one full-window layer. Its height follows the
+step — 460 for the two form steps, 620 with Advanced open, 360 while running,
+300 when it failed — so no step shows a large empty area and nothing is clipped;
+the body scrolls when the window is shorter.
+
+1. **Template.** Researcher, Writer, Engineer, Operations in a 2×2 grid and
+   Blank across the width. The first template is preselected and its name,
+   purpose and first job are already filled in, so the second step is editable
+   rather than empty. Choosing another template replaces those three; choosing
+   the same one again keeps what the owner edited. Bot names are unique on the
+   host, so a name that is already taken is never the suggestion: the second
+   Researcher is offered "Researcher 2", the third "Researcher 3".
+2. **Name and purpose.** Name (required), one line on what it does, and the
+   optional first job. Advanced folds in the Agent software (`dsh`, `claude`)
+   and the launch command and arguments.
+3. **Running.** Four lines — Creating the Bot, Preparing its Agent, Opening its
+   workspace, Starting the conversation — with the current one marked. Cancel
+   keeps whatever was already created and says so.
+
+Start queues the existing RPC commands in order and waits for each result:
+`bot.create` → `bot.agent.create` → `workspace.open` → `chat.create` with its
+session. The host gives a Bot without a declared folder a managed one; the
+client never picks a directory. The one-line purpose becomes the Agent's
+specialty, and the first prompt names the Bot, states the purpose and carries
+the first job. The wizard closes when the first session has started.
+
+Start is refused on the details step, with the reason under the form, while the
+name is empty or another Bot already has it. A refused step after that shows
+the host's reason without the RPC method or error kind and offers Retry, which
+runs only that step again. Once the Chat exists a failed session start is
+not retried here: the prompt returns to the composer and the dialog offers the
+Bot's Agent settings, where the launch command lives.
+
+Copy is 12pt or above, in English and Chinese. Close uses the `×` glyph, as the
+floating workspace tabs do. Scenes for `moui screenshot`:
+`MONEXUS_SCENE_SETUP=templates|details|advanced|running|failed`.
+
 ## Bot page
 
 The Bot page is opened from a Bot row or the Bot identity chip. It is a Bot
 identity/work ledger, not a new nav system and not a dashboard of rounded
 cards.
+
+This section records the page as implemented. In the target it becomes the Bot
+home (see Key screens): 需要你 comes first, the tabs become
+主页 / 聊天 / 记忆 / 自动化 / 产出, and the page is opened from the sidebar Bot list.
 
 - Identity header: 38px ink avatar, 21pt name, status tag, short context and
   Chat count. Actions: new Chat, plus `打开当前 Chat` only when a Chat is
@@ -305,6 +421,11 @@ main island (601pt at the 1280 reference, 577pt at 1248); both scroll
 independently.
 
 ## Floating workspace
+
+The floating workspace is implemented as described below. In the target its
+Markdown note editor is the starting point of the creation desk's output pane
+(slice W5), and notes move from desktop-local files into the host as a job's
+outputs.
 
 The floating workspace is a parallel small workspace opened from the sidebar
 Tools row. Closing it does not navigate away from Chat or any other current
@@ -383,7 +504,7 @@ top-level navigation entry.
 | Manage → Projects | Open project, workspace list, Files/Editor/Git/Terminal/Worktree actions, project detail with back. |
 | Manage → Machines | Add/probe/remove machine, saved-machine cards, connection details. |
 | Search | Session/transcript search and hit cards. |
-| Settings | Connection, Appearance (Light/Dark), Interface (Compact/Classic), Language (English/中文), local-host note. |
+| Settings | Connection, Appearance (Light/Dark), Interface (Classic/Compact; Classic is the default), Language (English/中文), local-host note. |
 
 `Manage` is one secondary route with a quiet segmented control. Projects and
 Machines are not peer top-level pages.
@@ -452,8 +573,9 @@ and reports a failed write back to Settings. A fresh launch seeds the model from
 the saved theme before the first frame.
 
 Shell preset startup precedence is `MONEXUS_UI=classic|compact|mochat`, then
-Compact. The preset choice is not written to disk; the Settings copy says so and
-uses `MONEXUS_UI=classic` as the supported way to start in Classic. The legacy
+Classic. Compact is frozen (see Direction and status). The preset choice is not
+written to disk; the Settings copy says so and gives `MONEXUS_UI=compact` as
+the supported way to start in the frozen Compact. The legacy
 `apply_theme_mode(mode)` helper pins the Classic palette for older tests and
 callers that do not have a preset yet.
 
@@ -483,6 +605,11 @@ bash -lc 'packages="$(bash scripts/native_packages.sh)"; moon test --target nati
 bash scripts/acceptance.sh
 git diff --check
 ```
+
+Design drafts must keep text at 12px or above at 4.5:1 contrast and use only the
+tokens in this file. The app's own screens render offscreen, without a window or
+a running host, through `moui screenshot --app app` from `apps/desktop` with the
+`MONEXUS_SCENE_*` switches read in `apps/desktop/app/model.mbt`.
 
 Acceptance renders the real desktop scenes at 1280×800 in both modes for the
 workroom, Inbox, Manage (Projects/Machines), Tasks and Settings, plus the Bot

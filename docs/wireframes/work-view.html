@@ -1,0 +1,270 @@
+<!doctype html>
+<html data-zcode-design lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MoNexus 设计稿 · 一件活的进行视图</title>
+<style>
+  :root {
+    --frame:#E7E2D7; --paper:#FBFAF6; --rail:#F1EEE6; --canvas:#FBFAF6;
+    --surface:#FFFEFB; --surface-alt:#F7F4EE; --hover:#F3F0E8; --selected:#EAE5DB;
+    --ink:#1D1F1B; --on-ink:#FFFEFB; --muted:#686D64; --dim:#979B91;
+    --line:#DDD8CD; --line-soft:#E9E5DC;
+    --moss:#4B7356; --amber:#986B24; --oxide:#9A473C; --blue:#5A7183; --code:#F7F4EE;
+    --font-body:Inter,"PingFang SC","Hiragino Sans GB","Noto Sans CJK SC",system-ui,sans-serif;
+    --font-mono:"DejaVu Sans Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
+    --font-brand:Georgia,serif;
+    --fs-page:18px; --fs-body:13px; --fs-meta:12px; --fs-label:12px;
+    --w-sidebar:224px; --w-main:1032px; --w-conv:336px;
+    --r-control:4px; --r-card:6px; --r-island:10px; --r-pill:999px;
+  }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; }
+  body {
+    background:var(--frame); color:var(--ink);
+    font-family:var(--font-body); font-size:var(--fs-body); line-height:1.45;
+    -webkit-font-smoothing:antialiased;
+  }
+  :focus-visible { outline:2px solid var(--blue); outline-offset:-2px; }
+  .mono { font-family:var(--font-mono); font-variant-numeric:tabular-nums; }
+  .vh { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
+  .icon { width:15px; height:15px; flex:none; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; }
+  .frame { position:relative; width:1280px; height:800px; margin:0 auto; padding:8px; display:flex; gap:8px; }
+  .island { background:var(--paper); border:1px solid var(--line); border-radius:var(--r-island); overflow:hidden; }
+
+  /* buttons and tags */
+  .btn {
+    display:inline-flex; align-items:center; justify-content:center; gap:6px;
+    height:30px; padding:0 12px; border-radius:var(--r-control);
+    border:1px solid var(--line); background:transparent; color:var(--muted);
+    font:inherit; font-size:var(--fs-body); font-weight:560; text-decoration:none; white-space:nowrap; cursor:pointer;
+  }
+  .btn:hover { background:var(--hover); color:var(--ink); }
+  .btn.ink { background:var(--ink); border-color:var(--ink); color:var(--on-ink); }
+  .btn.ink:hover { filter:brightness(1.08); }
+  .btn.oxide { border-color:rgba(154,71,60,.5); color:var(--oxide); }
+  .btn.oxide:hover { background:var(--hover); color:var(--oxide); }
+  .btn.ink kbd { font-family:var(--font-mono); font-size:var(--fs-label); font-weight:400; color:rgba(255,254,251,.72); }
+  .btn.wide { width:100%; }
+  .btn.small { height:26px; padding:0 8px; font-size:var(--fs-meta); }
+    display:inline-flex; align-items:center; height:22px; padding:0 8px; border-radius:var(--r-pill);
+    border:1px solid var(--line); font-size:var(--fs-meta); font-weight:560; white-space:nowrap;
+  }
+  .dot { width:6px; height:6px; border-radius:50%; flex:none; background:var(--dim); }
+  .dot.blue { background:var(--blue); } .dot.amber { background:var(--amber); }
+  .dot.moss { background:var(--moss); }
+
+  /* sidebar island */
+  .sidebar { width:var(--w-sidebar); height:784px; flex:none; display:flex; flex-direction:column; padding:12px; background:var(--rail); }
+  .brand { display:flex; align-items:center; gap:8px; padding:0 4px 12px; }
+  .brand .m { width:22px; height:22px; border-radius:var(--r-control); background:var(--ink); color:var(--on-ink); display:grid; place-items:center; font-family:var(--font-brand); font-size:14px; font-weight:600; }
+  .brand b { font-size:var(--fs-body); font-weight:650; letter-spacing:.01em; }
+  .btn.ink.wide kbd { margin-left:auto; }
+  .search { margin-top:8px; height:30px; display:flex; align-items:center; gap:8px; padding:0 8px; border:1px solid var(--line); border-radius:var(--r-control); background:var(--surface-alt); color:var(--muted); font-size:var(--fs-body); text-decoration:none; }
+  .search kbd { margin-left:auto; font-family:var(--font-mono); font-size:var(--fs-label); }
+  .navs { margin-top:16px; display:flex; flex-direction:column; gap:2px; }
+  .nav, .bot-row {
+    display:flex; align-items:center; gap:8px; height:32px; padding:0 8px; border-radius:var(--r-control);
+    border-left:2px solid transparent; color:var(--muted); font-size:var(--fs-body); font-weight:560; text-decoration:none;
+  }
+  .nav:hover, .bot-row:hover { background:var(--hover); color:var(--ink); }
+  .nav.active, .bot-row.active { background:var(--selected); border-left-color:var(--ink); color:var(--ink); }
+  .nav .n, .bot-row .n { margin-left:auto; display:inline-flex; align-items:center; gap:6px; font-size:var(--fs-meta); font-weight:400; color:var(--ink); }
+  .side-label { display:flex; align-items:center; margin:16px 8px 6px; font-size:var(--fs-label); font-weight:650; letter-spacing:.04em; color:var(--muted); }
+  .side-label .n { margin-left:auto; font-weight:400; letter-spacing:0; }
+  .bots { display:flex; flex-direction:column; gap:2px; }
+  .side-foot { margin-top:auto; border-top:1px solid var(--line); padding-top:8px; display:flex; align-items:center; justify-content:space-between; font-size:var(--fs-meta); color:var(--muted); }
+  .side-foot .st { display:inline-flex; align-items:center; gap:6px; }
+  .side-foot a { display:inline-flex; align-items:center; gap:6px; color:var(--muted); text-decoration:none; }
+  .side-foot a:hover { color:var(--ink); }
+
+  /* main island */
+  .main { width:var(--w-main); height:784px; flex:none; display:flex; flex-direction:column; }
+  .topbar { height:44px; flex:none; display:flex; align-items:center; gap:12px; padding:0 16px; border-bottom:1px solid var(--line); }
+  .topbar h1 { margin:0; font-size:var(--fs-page); font-weight:650; letter-spacing:-.01em; }
+  .topbar .sub { font-size:var(--fs-meta); color:var(--muted); }
+  .back { display:inline-flex; align-items:center; gap:6px; color:var(--muted); font-size:var(--fs-body); font-weight:560; text-decoration:none; }
+  .back:hover { color:var(--ink); }
+  .steps { margin:0 0 0 auto; padding:0; display:flex; gap:6px; list-style:none; }
+  .step { display:inline-flex; align-items:center; gap:4px; height:24px; padding:0 8px; border:1px solid var(--line); border-radius:var(--r-pill); font-size:var(--fs-meta); color:var(--muted); }
+  .step.done { color:var(--moss); border-color:rgba(75,115,86,.5); }
+  .step.now { color:var(--ink); border-color:var(--ink); font-weight:600; }
+  .content { flex:1; min-height:0; display:flex; }
+  .statusbar { height:26px; flex:none; display:flex; align-items:center; padding:0 16px; border-top:1px solid var(--line); font-size:var(--fs-meta); color:var(--muted); }
+  .statusbar .st { display:inline-flex; align-items:center; gap:6px; }
+  .stamp { margin-left:auto; font-size:var(--fs-label); letter-spacing:.08em; }
+  .acts { flex:none; display:flex; gap:8px; }
+  .m { font-size:var(--fs-meta); color:var(--muted); }
+
+  /* conversation column */
+  .conv { width:var(--w-conv); flex:none; min-height:0; display:flex; flex-direction:column; border-right:1px solid var(--line); }
+  .conv-head { height:44px; flex:none; display:flex; align-items:center; gap:8px; padding:0 16px; border-bottom:1px solid var(--line-soft); }
+  .conv-head .title { font-weight:600; }
+  .transcript { flex:1; min-height:0; overflow:auto; padding:12px 16px; }
+  .day { margin:8px 0 16px; text-align:center; font-size:var(--fs-label); letter-spacing:.04em; color:var(--muted); }
+  .entry { display:flex; align-items:baseline; gap:8px; margin-bottom:4px; font-size:var(--fs-meta); color:var(--muted); }
+  .entry b { color:var(--ink); font-weight:600; }
+  .entry .when { margin-left:auto; font-family:var(--font-mono); }
+  .user { margin:0 0 16px; padding:8px 12px; border-left:2px solid var(--ink); background:var(--surface-alt); line-height:1.6; }
+  .bot { margin:0 0 16px; line-height:1.6; }
+  .act { display:flex; align-items:center; gap:8px; padding:6px 0; color:var(--moss); }
+  .act .icon { width:13px; height:13px; }
+  .act .m { margin-left:auto; }
+  .decision { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:8px 0 16px; padding:8px 12px; border:1px solid rgba(152,107,36,.5); border-radius:var(--r-control); color:var(--amber); font-weight:560; }
+  .decision .acts { margin-left:auto; }
+  .composer { flex:none; padding:12px 16px 16px; border-top:1px solid var(--line); }
+  .composer textarea {
+    display:block; width:100%; height:66px; margin:0; padding:12px; resize:none;
+    border:1px solid var(--line); border-radius:var(--r-control); background:var(--surface);
+    color:var(--ink); font:inherit; line-height:1.45;
+  }
+  .composer textarea::placeholder { color:var(--muted); }
+  .composer textarea:focus-visible { outline:2px solid var(--blue); outline-offset:-1px; }
+  .composer-bar { display:flex; align-items:center; gap:8px; margin-top:8px; }
+  .composer-bar .acts { margin-left:auto; }
+
+  /* output column */
+  .out { flex:1; min-width:0; min-height:0; display:flex; flex-direction:column; }
+  .out-head { height:44px; flex:none; display:flex; align-items:center; gap:8px; padding:0 16px; border-bottom:1px solid var(--line-soft); }
+  .out-head .name { font-weight:600; }
+  .out-head .acts { margin-left:auto; }
+  .doc { flex:1; min-height:0; overflow:auto; padding:24px 32px; line-height:1.6; }
+  .doc h2 { margin:0 0 8px; font-size:var(--fs-page); font-weight:650; letter-spacing:-.01em; }
+  .doc h3 { margin:24px 0 8px; font-size:14px; font-weight:600; }
+  .doc p { margin:0 0 12px; max-width:65ch; }
+  .doc table { width:100%; margin:0 0 16px; border-collapse:collapse; }
+  .doc th { padding:6px 8px; border-bottom:1px solid var(--line); text-align:left; font-size:var(--fs-meta); font-weight:600; color:var(--muted); }
+  .doc td { padding:6px 8px; border-bottom:1px solid var(--line-soft); }
+  .doc .n { text-align:right; font-family:var(--font-mono); font-variant-numeric:tabular-nums; }
+  .doc .note { color:var(--amber); }
+  .doc ul { margin:0 0 12px; padding-left:24px; }
+  .doc li { margin:0 0 4px; max-width:65ch; }
+  .accept { flex:none; display:flex; align-items:center; gap:12px; padding:12px 16px; border-top:1px solid var(--line); background:var(--surface); }
+  .accept .how { font-size:var(--fs-meta); color:var(--muted); }
+  .accept .how b { color:var(--ink); font-weight:600; }
+  .accept .acts { margin-left:auto; }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4.35-4.35"/></symbol>
+  <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7M19 12H5"/></symbol>
+</svg>
+
+<div class="frame">
+  <aside class="sidebar island" aria-label="导航">
+    <div class="brand"><span class="m" aria-hidden="true">M</span><b>MoNexus</b></div>
+    <a class="btn ink wide" href="#create-bot"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>新建 Bot</a>
+    <a class="search" href="#search"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>搜索<kbd>⌘K</kbd></a>
+    <nav class="navs" aria-label="主导航">
+      <a class="nav" href="today.html"><svg class="icon" aria-hidden="true"><use href="#i-inbox"/></svg>今日<span class="n"><span class="dot amber"></span>2</span></a>
+      <a class="nav" href="#automations"><svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg>自动化<span class="n">4</span></a>
+      <a class="nav" href="#teams"><svg class="icon" aria-hidden="true"><use href="#i-users"/></svg>团队<span class="n">1</span></a>
+    </nav>
+    <div class="side-label"><span>Bot</span><span class="n">4</span></div>
+    <div class="bots">
+      <a class="bot-row active" href="bot-home.html" aria-current="page"><span class="dot blue"></span>调研员<span class="n">1</span></a>
+      <a class="bot-row" href="#bot-writer"><span class="dot amber"></span>写手<span class="n">1</span></a>
+      <a class="bot-row" href="#bot-ops"><span class="dot"></span>运营</a>
+      <a class="bot-row" href="#bot-engineer"><span class="dot blue"></span>工程师</a>
+    </div>
+    <div class="side-foot">
+      <span class="st"><span class="dot moss"></span>本机 · 在线</span>
+      <a href="#settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>设置</a>
+    </div>
+  </aside>
+
+  <main class="main island">
+    <header class="topbar">
+      <a class="back" href="bot-home.html"><svg class="icon" aria-hidden="true"><use href="#i-arrow-left"/></svg>调研员</a>
+      <h1>竞品对比</h1>
+      <span class="sub">调研员 · 预算 30 分</span>
+      <ol class="steps" aria-label="这件活的步骤">
+        <li class="step done"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>采集</li>
+        <li class="step done"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>整理</li>
+        <li class="step now" aria-current="step">等你审阅</li>
+      </ol>
+    </header>
+
+    <div class="content">
+      <section class="conv" aria-label="和调研员的对话">
+        <div class="conv-head">
+          <span class="dot amber"></span>
+          <span class="title">竞品对比</span>
+        </div>
+        <div class="transcript">
+          <div class="day">今天</div>
+          <div class="entry"><b>你</b><span>发起</span><span class="when">09:41</span></div>
+          <p class="user">帮我整理 10 个竞品的价格和功能对比，明天早上要用。</p>
+          <div class="entry"><b>调研员</b><span>智能体</span><span class="when">09:41</span></div>
+          <p class="bot">我先列出候选，再逐个核对定价页。分三步：采集、整理、交叉核对，预算 30 分钟。</p>
+          <div class="act"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>采集定价页<span class="m">6 个 · 4 分 12 秒</span></div>
+          <div class="act"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>整理对比表<span class="m">1 个文件 · 7 分 40 秒</span></div>
+          <div class="decision">
+            <span>想访问 3 个付费站点，需要你确认</span>
+            <span class="acts"><button class="btn small" type="button">拒绝</button><button class="btn small ink" type="button">允许</button></span>
+          </div>
+          <div class="entry"><b>调研员</b><span class="when">09:53</span></div>
+          <p class="bot">对比表整理好了。澄舟、北岸的定价页需要登录，我用了公开报价，并在表里标注。</p>
+        </div>
+        <div class="composer">
+          <textarea aria-label="在这个活里回复" placeholder="在这个活里回复、补充要求…"></textarea>
+          <div class="composer-bar">
+            <span class="m">回复会发给调研员，记在这件活里</span>
+            <span class="acts"><button class="btn small" type="button">停止</button><button class="btn small ink" type="button">发送</button></span>
+          </div>
+        </div>
+      </section>
+
+      <section class="out" aria-label="产出">
+        <div class="out-head">
+          <svg class="icon" aria-hidden="true"><use href="#i-file"/></svg>
+          <span class="name">竞品对比-12-12.md</span>
+          <span class="m">已保存 · 第 3 版</span>
+          <span class="acts"><button class="btn small" type="button">源码</button><button class="btn small" type="button">编辑</button></span>
+        </div>
+        <article class="doc">
+          <h2>竞品对比 · 12 月 12 日</h2>
+          <p>本周有两家调价：青梧起价上调，白露新增免费额度。其余五家没有变化。</p>
+          <h3>价格</h3>
+          <table>
+            <caption class="vh">七个竞品的起价、免费额度和本周变化</caption>
+            <thead><tr><th scope="col">竞品</th><th scope="col" class="n">起价</th><th scope="col">免费额度</th><th scope="col">备注</th></tr></thead>
+            <tbody>
+              <tr><td>青梧</td><td class="n">¥68/月</td><td>无</td><td>本周从 ¥58 上调</td></tr>
+              <tr><td>白露</td><td class="n">$12/月</td><td>1,000 次</td><td>本周新增免费额度</td></tr>
+              <tr><td>澄舟</td><td class="n">需登录</td><td>不详</td><td class="note">定价页要登录</td></tr>
+              <tr><td>北岸</td><td class="n">需登录</td><td>不详</td><td class="note">定价页要登录</td></tr>
+              <tr><td>石门</td><td class="n">¥39/月</td><td>500 次</td><td>无变化</td></tr>
+              <tr><td>望海</td><td class="n">$9/月</td><td>2,000 次</td><td>无变化</td></tr>
+              <tr><td>南塘</td><td class="n">¥0</td><td>不限</td><td>开源</td></tr>
+            </tbody>
+          </table>
+          <h3>需要你确认</h3>
+          <ul>
+            <li>澄舟、北岸要用登录后的价格，还是保留公开报价？</li>
+            <li>对比表要不要加上「部署方式」一列？</li>
+          </ul>
+        </article>
+        <div class="accept">
+          <div class="how"><b>人工验收</b> · 你看过并点头，这件活才算完成，会记入证据。</div>
+          <div class="acts"><button class="btn small oxide" type="button">驳回</button><button class="btn small" type="button">要改</button><button class="btn small ink" type="button">通过</button></div>
+        </div>
+      </section>
+    </div>
+
+    <footer class="statusbar">
+      <span class="st"><span class="dot moss"></span>本机 · 在线</span>
+      <span class="stamp">WIREFRAME · SAMPLE DATA</span>
+    </footer>
+  </main>
+</div>
+</body>
+</html>
