@@ -25,3 +25,4 @@
 | [0019](0019-chat-transcript-recovery.md) | Chat transcript 恢复与续聊上下文 | Accepted |
 | [0020](0020-team-plan-handoff-review.md) | Team / Plan / Handoff / Review 领域模型 | Accepted |
 | [0021](0021-team-scheduler-budget-failure.md) | Team 调度、预算、失败与 Worktree 集成 | Accepted |
+| [0022](0022-chat-task-mapping-human-acceptance.md) | 聊天与 Task 的映射，以及人工验收（W4） | Accepted |

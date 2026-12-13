@@ -8,12 +8,12 @@ shell spec that implements it.
 
 ## Direction and status
 
-| Topic | Target | On 2026-12-12 |
+| Topic | Target | On 2026-12-13 |
 | --- | --- | --- |
 | Skin | One: paper/ink/stone tokens, two islands, a list plus a detail pane | Two presets still ship. Classic is the startup default (since W2); Compact is frozen and starts only with `MONEXUS_UI=compact` |
 | Primary navigation | 今日 · Bots · 自动化 · 团队, with Settings at the bottom | 今日 is a sidebar row above Chats; the Bot list follows Chats; Inbox, Tasks, Manage and Search stay under 工具. 自动化 and 团队 are their Manage tabs for now |
 | First screen | 今日: needs you, in progress, recent outputs | Shipped on `wzzc-dev/bot-first-workbench` (W3): 需要你 → 进行中 → 已计划 → 已关闭 across every Bot; the rail lists each Bot's state. No date (no local clock), and no output/week data until the host projects it |
-| Chat | The Bot's side of a job's progress view | Still the full transcript and composer, now reached from a 今日 row or the sidebar |
+| Chat | The Bot's side of a job's progress view | The full transcript and composer, now reached from a 今日 row or the sidebar; W4 (ADR-0022) adds 交活 in the composer and a tracked-Task bar with 通过 / 要改 / 驳回 |
 | Bot home | What this Bot is doing, what it is for, and its work ledger | Shipped (W2, reworked): identity header, tabs 主页 / 聊天 / Agents / 文件, work column and a 现在 / 职责 / 高级 rail |
 | Create a Bot | Three steps: template → name and a one-line purpose → running; the first Chat opens with the first job sent | Shipped on `wzzc-dev/bot-first-workbench` (W2): the sidebar's `New Bot` button opens the wizard (see Creating a Bot) |
 | Engineering detail | Behind Advanced | The wizard folds the launch command under Advanced and shows a host's reason without the RPC method; Bot rows and the Bot summary no longer show the home folder. Machines, ids and workspace paths still sit in primary surfaces elsewhere |
@@ -273,7 +273,7 @@ screens land.
 | Bot home | Identity header (38px ink avatar, 21pt name, one-line purpose); tabs 主页 / 聊天 / Agents / 文件; work column 需要你 → 进行中 → 已计划 → 已关闭; rail 现在, 职责, 高级 (runs-on and Bot id) | Built (W2) from [`wireframes/bot-home.html`](wireframes/bot-home.html); the draft's 记忆 / 自动化 / 产出 sections wait for their projections |
 | 一件活的进行视图 | 336pt conversation on the left; the output on the right with a header (file, saved, version, 源码 / 编辑) and an acceptance bar (人工验收: 驳回 / 要改 / 通过); the job's steps in the top bar | [`wireframes/work-view.html`](wireframes/work-view.html) |
 | 创建 Bot | + → template → name and a one-line purpose → 开始; model, agent and machine folded under Advanced | Built (W2) rather than drawn: see Creating a Bot |
-| 审阅与验收 | Output preview at 60%; acceptance points, the Bot's own summary and evidence (command results collapsed); 通过 / 要改 / 驳回, the last two need a reason | not drawn (W4–W5) |
+| 审阅与验收 | Output preview at 60%; acceptance points, the Bot's own summary and evidence (command results collapsed); 通过 / 要改 / 驳回, the last two need a reason | Chat 验收条与 Task 详情已实现（W4，ADR-0022）：通过 / 要改 / 驳回，后两者要求理由；60% 输出预览与证据折叠待做（W5） |
 
 The three drafts are static 1280×800 pages in the light palette, linked to each
 other and marked `WIREFRAME · SAMPLE DATA`. They use only the tokens in the
