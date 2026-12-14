@@ -27,10 +27,7 @@ fn w5_desk_model() -> Model {
 fn desk_test_harness(model : Model) -> @test_support.WidgetHarness {
   @test_support.WidgetHarness::from_program(
     program=@moui.Program::new_with_environment(
-      init=() => (
-        update(model, SetUiPreset(UiPreset::Classic)),
-        @moui.Effect::none(),
-      ),
+      init=() => (model, @moui.Effect::none()),
       update=(current, msg) => (update(current, msg), @moui.Effect::none()),
       view=(model, environment) => view(model, environment),
     ),

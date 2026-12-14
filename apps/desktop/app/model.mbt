@@ -871,15 +871,6 @@ pub struct Model {
   /// Diagnostic from startup preference loading or the last save attempt;
   /// empty when nothing needs reporting.
   theme_note : String
-  /// Shell preset. Classic is the default; the frozen Compact stays reachable
-  /// from Settings and MONEXUS_UI until it is removed.
-  ui_preset : UiPreset
-  /// Local conversation filter in the Compact list. This never changes host
-  /// state; it only narrows the loaded Chat projection by name.
-  compact_search : String
-  /// Context rail in Compact is collapsed by default so the chat pane keeps
-  /// WeChat's single-work-surface rhythm.
-  compact_detail_open : Bool
   /// UI language; seeded at startup from the saved choice, else MONEXUS_LANG,
   /// and flipped by the Settings page.
   lang : Lang
@@ -968,17 +959,6 @@ pub fn Model::new_with_preferences(
           }
         None => ManageProjects
       }
-  }
-  // Classic is the startup skin: the single skin is built on its tokens
-  // (`docs/product-direction.md` §7). Compact stays reachable for this
-  // session through MONEXUS_UI until it is removed.
-  let ui_preset = match @env.get_env_var("MONEXUS_UI") {
-    Some(value) =>
-      match ui_preset_from_value(value) {
-        Some(preset) => preset
-        None => Classic
-      }
-    None => Classic
   }
   let mut host = HostProjection::new(state_dir)
   // Scene overrides let `moui screenshot` capture deterministic online and
@@ -1375,9 +1355,6 @@ pub fn Model::new_with_preferences(
     bot_setup: bot_setup_initial(language.language),
     theme_mode: startup.mode,
     theme_note: startup.note,
-    ui_preset,
-    compact_search: "",
-    compact_detail_open: false,
     lang: language.language,
     lang_note: language.note,
     hover_row: "",
@@ -1818,11 +1795,6 @@ pub(all) enum Msg {
   /// Appearance flip from the Settings segmented control; repaints and asks
   /// the preference worker to persist the explicit choice.
   SetTheme(ThemeMode)
-  /// Shell preset flip. Compact is the product default; Classic is the
-  /// reversible legacy shell.
-  SetUiPreset(UiPreset)
-  CompactSearchChanged(String)
-  ToggleCompactDetail
   /// Result of persisting an explicit choice, shown on the Settings page when
   /// the write failed.
   ThemeChoiceStored(ThemeSaveStatus)
@@ -6795,10 +6767,6 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
       )
     }
     SetTheme(mode) => ({ ..model, theme_mode: mode, }, none)
-    SetUiPreset(preset) => ({ ..model, ui_preset: preset, }, none)
-    CompactSearchChanged(value) => ({ ..model, compact_search: value, }, none)
-    ToggleCompactDetail =>
-      ({ ..model, compact_detail_open: !model.compact_detail_open, }, none)
     ThemeChoiceStored(status) =>
       (
         {

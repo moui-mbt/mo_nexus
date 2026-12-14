@@ -4424,38 +4424,6 @@ fn settings_page(model : Model) -> @moui.View[Msg] {
         "浅色与深色立即生效并保存供后续启动使用；在你做出选择前，MONEXUS_THEME 决定启动模式。",
       ),
     ),
-    ui_section(tr(model.lang, "Interface", "界面")),
-    row(
-      [
-        ui_choice_segment(
-          tr(model.lang, "Compact", "紧凑"),
-          model.ui_preset == Compact,
-          SetUiPreset(Compact),
-        ),
-        ui_choice_segment(
-          tr(model.lang, "Classic", "经典"),
-          model.ui_preset == Classic,
-          SetUiPreset(Classic),
-        ),
-        spacer(weight=1.0),
-      ],
-      spacing=8.0,
-      align=@style.CrossAlign::Center,
-    ),
-    ui_meta(
-      tr(
-        model.lang,
-        "Classic is the default two-island workbench and the base of the single skin. Compact, the MoChat-style workspace, stays available for comparison until it is removed.",
-        "经典是默认的双岛工作台，也是单一皮肤的底。MoChat 风格的紧凑界面暂时保留用于对比，之后会移除。",
-      ),
-    ),
-    ui_meta(
-      tr(
-        model.lang,
-        "Classic is the startup default. Compact stays available for this session; set MONEXUS_UI=compact to start in it.",
-        "经典是启动默认值。紧凑在当前会话中保留；设置 MONEXUS_UI=compact 可从紧凑界面启动。",
-      ),
-    ),
   ]
   // A corrupt preference file or a failed write is reported here rather than
   // silently changing the user's choice.
@@ -4591,7 +4559,7 @@ fn main_island(model : Model) -> @moui.View[Msg] {
 }
 
 ///|
-fn classic_view(
+fn shell_view(
   model : Model,
   environment : @core.ViewEnvironment,
 ) -> @moui.View[Msg] {
@@ -4599,7 +4567,7 @@ fn classic_view(
   ui_apply_shell(viewport.width, viewport.height)
   // Repaint the whole window from the model's appearance before building any
   // child, so the hand-painted shell and MoUI controls agree on one palette.
-  apply_ui_theme(model.theme_mode, Classic)
+  apply_theme_mode(model.theme_mode)
   let shell = row(
     [sidebar(model), main_island(model)],
     spacing=ui_gap,
@@ -4620,8 +4588,5 @@ pub fn view(
   model : Model,
   environment : @core.ViewEnvironment,
 ) -> @moui.View[Msg] {
-  match model.ui_preset {
-    Classic => classic_view(model, environment)
-    Compact => compact_view(model, environment)
-  }
+  shell_view(model, environment)
 }

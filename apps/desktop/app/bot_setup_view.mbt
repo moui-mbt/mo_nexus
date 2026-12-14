@@ -1,6 +1,6 @@
 ///|
 /// Create-Bot wizard view (`bot_setup.mbt`). A centred dialog over the shell;
-/// both presets reach it through `float_window_layer`, and it is drawn from the
+/// it reaches the window through `float_window_layer` and is drawn from the
 /// shared `ui_*` tokens so it keeps the single-skin look. New copy is set at
 /// 12pt or above (`docs/design-ui.md`, 创建 Bot).
 

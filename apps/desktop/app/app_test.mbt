@@ -370,13 +370,7 @@ fn test_chat_detail(
 fn test_harness_for_model(model : Model) -> @test_support.WidgetHarness {
   @test_support.WidgetHarness::from_program(
     program=@moui.Program::new_with_environment(
-      // Shell assertions pin the Classic preset, the startup default, so an
-      // inherited MONEXUS_UI=compact cannot change what they measure. Compact
-      // is frozen and has its own route/layout tests.
-      init=() => (
-        update(model, SetUiPreset(UiPreset::Classic)),
-        @moui.Effect::none(),
-      ),
+      init=() => (model, @moui.Effect::none()),
       update=(current, msg) => (update(current, msg), @moui.Effect::none()),
       view=(model, environment) => view(model, environment),
     ),
@@ -1156,11 +1150,10 @@ test "the Settings appearance note describes persistence" {
       "Light and Dark apply immediately and are saved for future launches; MONEXUS_THEME picks the startup mode only until you choose one.",
     ),
   )
-  assert_true(
-    harness.has_text(
-      "Classic is the startup default. Compact stays available for this session; set MONEXUS_UI=compact to start in it.",
-    ),
-  )
+  // W6 removed the preset switch: Settings has no Interface section.
+  assert_false(harness.has_text("Interface"))
+  assert_false(harness.has_text("Compact"))
+  assert_false(harness.has_text("Classic"))
 }
 
 ///|

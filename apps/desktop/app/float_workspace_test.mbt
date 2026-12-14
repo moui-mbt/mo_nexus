@@ -1,7 +1,7 @@
 ///|
 fn float_test_base_model() -> Model {
   @env.unset_env_var("MONEXUS_SCENE_FLOAT")
-  update(Model::new(), SetUiPreset(UiPreset::Classic))
+  Model::new()
 }
 
 ///|
