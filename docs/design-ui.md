@@ -10,7 +10,7 @@ shell spec that implements it.
 
 | Topic | Target | On 2026-12-13 |
 | --- | --- | --- |
-| Skin | One: paper/ink/stone tokens, two islands, a list plus a detail pane | Two presets still ship. Classic is the startup default (since W2); Compact is frozen and starts only with `MONEXUS_UI=compact` |
+| Skin | One: paper/ink/stone tokens, two islands, a list plus a detail pane | Shipped (W6): one `Palette`, one shell and one skin. The Classic/Compact preset split is gone |
 | Primary navigation | 今日 · Bots · 自动化 · 团队, with Settings at the bottom | 今日 is a sidebar row above Chats; the Bot list follows Chats; Inbox, Tasks, Manage and Search stay under 工具. 自动化 and 团队 are their Manage tabs for now |
 | First screen | 今日: needs you, in progress, recent outputs | Shipped on `wzzc-dev/bot-first-workbench` (W3): 需要你 → 进行中 → 已计划 → 已关闭 across every Bot; the rail lists each Bot's state. No date (no local clock), and no output/week data until the host projects it |
 | Chat | The Bot's side of a job's progress view | The full transcript and composer, now reached from a 今日 row or the sidebar; W4 (ADR-0022) adds 交活 in the composer and a tracked-Task bar with 通过 / 要改 / 驳回; W5 adds 产出 on that bar, which opens the creation desk (336pt conversation + host-backed Markdown output) |
@@ -18,13 +18,13 @@ shell spec that implements it.
 | Create a Bot | Three steps: template → name and a one-line purpose → running; the first Chat opens with the first job sent | Shipped on `wzzc-dev/bot-first-workbench` (W2): the sidebar's `New Bot` button opens the wizard (see Creating a Bot) |
 | Engineering detail | Behind Advanced | The wizard folds the launch command under Advanced and shows a host's reason without the RPC method; Bot rows and the Bot summary no longer show the home folder. Machines, ids and workspace paths still sit in primary surfaces elsewhere |
 
-Compact is frozen: no new WeChat-style detail is added, and the preset is
-removed when the single shell lands (slice W6). New screens are drawn on the
-Classic token path so that they survive the merge. Slice status is in
-`product-direction.md` §11; the current routes stay in place until each slice
-lands.
+The single shell landed in W6: `view` always builds the paper/ink/stone
+workbench, `theme.mbt` resolves one `Palette` per appearance, and there is no
+preset switch left in the model, the Settings page or the environment. Slice
+status is in `product-direction.md` §11; the navigation target below lands as
+each slice completes.
 
-Classic uses 1280×800 as its reference window. Two quiet islands sit on a
+The shell uses 1280×800 as its reference window. Two quiet islands sit on a
 visible frame: a 224pt sidebar island and a main island capped at 1032pt.
 Inside the main island a 292pt details rail can attach to the right edge by a
 hairline, leaving a 739pt work column at the reference window.
@@ -35,7 +35,7 @@ outside the workspace and outside the host event log.
 
 All values live in `apps/desktop/app/theme.mbt` (colour and type),
 `apps/desktop/app/ui.mbt` (metrics and shared widgets), and the view files
-(`view.mbt`, `compact_view.mbt`, `workroom_view.mbt`, `bot_detail_view.mbt`).
+(`view.mbt`, `workroom_view.mbt`, `bot_detail_view.mbt`).
 Views compose from these helpers and never name a hex value.
 
 ## References
@@ -86,27 +86,9 @@ an arbitrary shade.
 | `blue` (info/accent) | `#8099AA` | `#5A7183` | Running/queued/links |
 | `code_bg` | `#14130F` | `#F7F4EE` | Transcript, command and answer wells |
 
-Legacy Compact (frozen) resolves the same semantic roles to a WeChat-like
-palette:
-
-| Token | Dark | Light | Use |
-| --- | --- | --- | --- |
-| `rail` | `#1B1B1D` | `#EBECEE` | 76pt utility rail |
-| `list_bg` | `#242426` | `#F2F2F2` | Conversation column |
-| `header_bg` | `#1D1D1F` | `#F7F7F7` | List/chat headers and composer |
-| `chat_bg` | `#19191B` | `#F5F5F5` | Transcript surface |
-| `search_bg` | `#313133` | `#E9E9EB` | Inset search field |
-| `bubble_in` | `#313133` | `#FFFFFF` | Incoming message |
-| `bubble_out` | `#3EB575` | `#95EC69` | Outgoing message |
-| `bubble_out_text` | `#081A10` | `#12180E` | Text on outgoing green |
-| `full_selection` | `#19C777` | `#07C160` | Selected conversation row |
-| `on_full_selection` | `#FFFFFF` | `#FFFFFF` | Text/icons on selected row |
-
-In Classic, primary buttons use `ink`, never moss. Moss is reserved for
-status/success. Danger actions use oxide. In the frozen Compact preset,
-primary/send actions use the resolved green accent, matching the selected-row
-language, and secondary actions are transparent with a hairline only when
-needed.
+Primary buttons use `ink`, never moss. Moss is reserved for status/success.
+Danger actions use oxide. Secondary actions are transparent with a hairline
+only when needed.
 
 Startup appearance precedence, highest first:
 
@@ -136,7 +118,7 @@ translated. `Page::label()` stays the stable English route identifier;
 
 ## Visual rules
 
-Single skin (drawn by Classic today):
+Single skin:
 
 - Flat surfaces, 1px hairlines, hierarchy through type weight, alignment and
   whitespace. No gradients, glow, glass, neon, floating dots or oversized
@@ -154,25 +136,6 @@ Single skin (drawn by Classic today):
 - Icons are the existing vendored Lucide subset only, 14–16px and
   consistently toned.
 
-Legacy Compact (frozen, removed in W6):
-
-- Flat, edge-to-edge grey surfaces with 1px separators. No wallpaper,
-  gradients, glow, glass or decorative shadow.
-- A selected conversation is one full green row; the avatar keeps its original
-  tone, title/preview/time switch to white opacity steps, and the row remains
-  square-edged.
-- Messages use 36pt rounded-square avatars, left/right bubbles with a small
-  tail, grouped timestamps and a restrained reasoning disclosure. Incoming
-  bubbles are white on the light transcript surface; outgoing bubbles use
-  WeChat green.
-- Search is an inset filled field, not an outlined enterprise input. The new
-  Chat action is a plain plus icon with a hover wash.
-- The composer keeps real Workspace/Bot/Agent controls, a plain three-line
-  editor, tool icons and a 58×30 send action; the surrounding chrome stays
-  quiet enough not to compete with the thread.
-- The right details rail is collapsed by default and opens from the Chat
-  header; non-Chat routes reuse the same rail shell and page bodies.
-
 ## Typography
 
 | Role | Face | Size / weight |
@@ -187,10 +150,10 @@ Legacy Compact (frozen, removed in W6):
 | Mono id / metadata | DejaVu Sans Mono → Monospace | 8–10.5 |
 | Brand “M” | Serif | 15 / 600 |
 
-The table records what Classic draws today. For the single skin the minimum
+The table records what the shell draws today. For the single skin the minimum
 sizes go up, because the product addresses general users rather than only
 developers: body and row title 13, secondary copy 12, labels 12 with `0.04em`
-tracking (Latin caps keep `0.08em`), and nothing below 12. Classic's 8.5–10pt
+tracking (Latin caps keep `0.08em`), and nothing below 12. The 8.5–10pt
 captions are legacy and are raised as each screen is redone; `--dim` is not
 used for text (2.7:1 on paper).
 
@@ -200,14 +163,14 @@ macOS and Linux. Host-returned diagnostics are shown verbatim.
 
 ## Shell metrics
 
-Classic tracks the runtime viewport. The sidebar is always 224pt; the main
+The shell tracks the runtime viewport. The sidebar is always 224pt; the main
 island is `min(1032, window_width − 240)`, where 240 is the sidebar plus the 8pt
 left margin and 8pt island gap. The 1280×800 reference therefore keeps the
 1032pt main island, while the owner's 1248×823 window gives it 1008pt and no
 control or rail is clipped. Heights derive from the viewport after the same 8pt
 outer margin. Nothing horizontally scrolls.
 
-The table below is the Classic 1280×800 reference geometry.
+The table below is the 1280×800 reference geometry.
 
 | Metric | Value |
 | --- | --- |
@@ -226,22 +189,8 @@ The table below is the Classic 1280×800 reference geometry.
 | Thread viewport | 739×444 |
 | Composer | 739×172, 683 input width, 3 lines, 20 line-height |
 
-Compact is edge-to-edge and uses the whole viewport:
-
-| Metric | Value |
-| --- | --- |
-| Utility rail | 76 |
-| Conversation column | 336 |
-| List header / row | 64 / 68 |
-| Chat header | 64 |
-| Composer | 158 (176 with feedback) |
-| Details rail | 292, collapsed by default |
-| 1280 reference | 76 rail + 336 list + 1 rule + 867 chat |
-| Chat max bubble | `clamp(conversation − 170, 220, 520)` |
-
-At widths below 1180 the Compact details rail stays unavailable and the Chat
-pane keeps the full remaining width. The floating workspace overlays either
-preset and retains the same note/Agent/terminal behavior.
+The floating workspace overlays the shell and retains the same
+note/Agent/terminal behavior.
 
 ## Navigation (target)
 
@@ -257,13 +206,13 @@ bottom.
 - The Inbox merges into 需要你 on 今日 and on each Bot home.
 - Projects, machines, terminals, worktrees, command/args and ids move to
   Settings → Advanced. Local execution is automatic by default.
-- External intake channels (IM, email) come after W6 and reuse the webhook
-  trigger.
+- External intake channels (IM, email) remain future work after W6 and will
+  reuse the webhook trigger.
 
 The current routes are Today, Workroom, Bot, Inbox, Tasks, Manage, Search and
-Settings. 今日 landed in W3 as the startup route; Inbox stays a page until
-需要你 absorbs it in W4. 自动化 and 团队 live as Manage tabs until their
-screens land.
+Settings. 今日 landed in W3 as the startup route. Inbox remains a page for now;
+folding it into 需要你 is future work. 自动化 and 团队 live as Manage tabs until
+their screens land.
 
 ## Key screens
 
@@ -282,7 +231,7 @@ type sizes. A draft counts as checked only after its render has been viewed.
 
 ### Left island order
 
-The order below is the Classic sidebar as implemented. It is replaced by
+The order below is the sidebar as implemented. It is replaced by
 Navigation (target) as the slices land.
 
 1. Brand row (`MoNexus`, active Bot context).
@@ -345,11 +294,11 @@ Project and Machine context rows keep their existing actions reachable.
 ## Creating a Bot
 
 The Create-Bot wizard (`apps/desktop/app/bot_setup.mbt`, view in
-`bot_setup_view.mbt`) is a centred dialog over the shell, 560 wide. Both
-presets reach it through the one full-window layer. Its height follows the
-step — 460 for the two form steps, 620 with Advanced open, 360 while running,
-300 when it failed — so no step shows a large empty area and nothing is clipped;
-the body scrolls when the window is shorter.
+`bot_setup_view.mbt`) is a centred dialog over the shell, 560 wide. It reaches
+the window through the one full-window layer. Its height follows the step — 460
+for the two form steps, 620 with Advanced open, 360 while running, 300 when it
+failed — so no step shows a large empty area and nothing is clipped; the body
+scrolls when the window is shorter.
 
 1. **Template.** Researcher, Writer, Engineer, Operations in a 2×2 grid and
    Blank across the width. The first template is preselected and its name,
@@ -504,7 +453,7 @@ top-level navigation entry.
 | Manage → Projects | Open project, workspace list, Files/Editor/Git/Terminal/Worktree actions, project detail with back. |
 | Manage → Machines | Add/probe/remove machine, saved-machine cards, connection details. |
 | Search | Session/transcript search and hit cards. |
-| Settings | Connection, Appearance (Light/Dark), Interface (Classic/Compact; Classic is the default), Language (English/中文), local-host note. |
+| Settings | Connection, Appearance (Light/Dark), Language (English/中文), local-host note. |
 
 `Manage` is one secondary route with a quiet segmented control. Projects and
 Machines are not peer top-level pages.
@@ -515,7 +464,7 @@ Machines are not peer top-level pages.
 | --- | --- |
 | Primary action | Ink fill, `on_ink` label, 30 tall, radius 4, 11–13/500; hover lightens 8%, press darkens 8%. Never moss. |
 | Destructive action | Oxide ghost: transparent, oxide label, 45%-alpha oxide edge, 30 tall. |
-| Ghost action | Transparent, `line` edge, `muted` label, hover `hover` fill + `text`; 30 tall (28 compact). |
+| Ghost action | Transparent, `line` edge, `muted` label, hover `hover` fill + `text`; 30 tall (28 in dense bars). |
 | Input | 11pt muted label above a 32-tall field, 5 gap; `surface_alt` fill, 1px hairline, radius 4, 13pt text, blue edge on focus. Multi-line area keeps 3 lines and 20 line-height. |
 | Card | `surface`, `line-soft` edge, radius 6, padding 16. No shadow. |
 | Section label | 8.5–11/600 muted; list headers pair it with a right-aligned count. |
@@ -564,25 +513,18 @@ Status is text plus a hairline in its tone, never a filled badge.
 
 ## Appearance switching
 
-`view` first resolves `model.ui_preset`. `compact_view` and `classic_view` both
-call `apply_ui_theme(model.theme_mode, preset)` before building the tree, so the
-palette and shell repaint together on the same frame. Settings dispatches
-`SetTheme(mode)` and `SetUiPreset(preset)`; both updates are pure. Theme is
-queued to the preference worker, which atomically rewrites `theme.json` (0600)
-and reports a failed write back to Settings. A fresh launch seeds the model from
-the saved theme before the first frame.
-
-Shell preset startup precedence is `MONEXUS_UI=classic|compact|mochat`, then
-Classic. Compact is frozen (see Direction and status). The preset choice is not
-written to disk; the Settings copy says so and gives `MONEXUS_UI=compact` as
-the supported way to start in the frozen Compact. The legacy
-`apply_theme_mode(mode)` helper pins the Classic palette for older tests and
-callers that do not have a preset yet.
+`view` always builds `shell_view`, which calls `apply_theme_mode(mode)` before
+building the tree, so the palette and shell repaint together on the same frame.
+Settings dispatches `SetTheme(mode)`, a pure update. Theme is queued to the
+preference worker, which atomically rewrites `theme.json` (0600) and reports a
+failed write back to Settings. A fresh launch seeds the model from the saved
+theme before the first frame. There is no skin/preset preference: the shell
+has one design, and only light/dark is selectable.
 
 MoUI's theme is rebuilt from the active palette and seeded with
 `ColorPalette::from_seed` (ink primary, `frame` background, `surface`,
-`surface_alt`, `line` outline, semantic status colours and the preset's focus
-accent) with a radius scale of 3/4/10/pill and control height 30.
+`surface_alt`, `line` outline, semantic status colours and the accent) with a
+radius scale of 3/4/10/pill and control height 30.
 
 ## MoUI notes
 

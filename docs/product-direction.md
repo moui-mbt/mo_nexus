@@ -66,7 +66,7 @@ MoNexus 是以 Bot 为中心的个人 AI 团队工作台：任何人都能在几
 
 ## 7. 视觉
 
-一套皮肤：纸墨石的语义 token（见 `apps/desktop/app/theme.mbt`）加「列表 + 详情」两栏骨架。不用气泡，不用微信绿。Classic 与 Compact 双 preset 收敛为一个（W6）。
+一套皮肤：纸墨石的语义 token（见 `apps/desktop/app/theme.mbt`）加「列表 + 详情」两栏骨架。不用气泡，不用微信绿。W6 已落地：只有一套 `Palette` 和一条 `shell_view`，模型、设置与环境里都没有 preset 开关，`MONEXUS_UI` 不再被读取。
 
 ## 8. 已确认的决策（2026-12-12）
 
@@ -102,9 +102,9 @@ Bot 数、消息数、Token 数不作为方向信号。
 | W3 | 「今日」首页 | 打开 10 秒内说得出什么在跑、什么等我 | 已实现（`apps/desktop/app/today_view.mbt`）：默认首屏；侧栏「今日」入口带等你数；工作列汇总所有 Bot 的活（行上标 Bot 名，决策可就地批准）；右栏列出每个 Bot 的状态，点开即 Bot 主页。没有日期（窗口没有本地时钟），最近的产出与本周数字等 host 投影后再上 |
 | W4 | 聊天与 Task 的映射，人工验收 | 一件非代码活走完交活、执行、点头、done 并留下记录 | 已实现（ADR-0022）：Chat 输入区的「交活」把这段话发给 Bot，并建一件绑定该 Chat、`accept_mode=human` 的 Task（标题取首行、`goal` 取全文）；Bot 每轮回复由 host 记为 assistant 消息后，把最新的 running 聊天 Task 送进 `waiting_approval`；Chat 验收条与 Task 详情都能「通过 / 要改 / 驳回」，要改带理由且在活动会话下直接发回 Bot，否则留在输入框；`task.review` 落 `review` 记录（含回复 `message_id`）并追加 `task.reviewed` 事件。命令验收与 Team Review 未动。桌面 266 个、全量 919 个测试全绿；`scripts/chat_task_smoke.sh` 在真实 host 上 18 项全绿（含重启后记录仍可读） |
 | W5 | 创作台第一版 | 产出存在 host，不在桌面本地 | 已实现（ADR-0023）：聊天 Task 的「已记录的活」条新增「产出」，同页切成 336pt 对话 + 产出；产出是 Markdown，按不可变版本存 host（`artifact.save/list/read`，`base_version` 冲突拒绝、脱敏、256 KiB 上限），重启后仍可读；无产出时草稿取最新 Bot 回复，验收仍在产出页脚走 `task.review`。桌面 273 个、全量 934 个测试全绿；`scripts/chat_task_smoke.sh` 在真实 host 上 25 项全绿（含两版产出与重启后读取） |
-| W6 | 收敛皮肤，文档对齐 | 只剩一套 token 和一套 preset 代码 | 未开始 |
+| W6 | 收敛皮肤，文档对齐 | 只剩一套 token 和一套 preset 代码 | 已实现（W6）：`theme.mbt` 只保留纸墨石 `Palette(mode)`，删除 Compact token、`UiPreset`、`MONEXUS_UI` 与 `compact_view.mbt`；`view` 固定走 `shell_view`，设置页只剩浅色/深色与语言；文档移除双 preset 规格与微信皮肤。桌面 270 个、全量 931 个测试全绿 |
 
-应该停：继续给 Compact 加微信细节；在 Classic 几何约束下往「管理」里加 tab；再做工程向页面。
+应该停：重新引入第二套 token 或 preset；给单皮肤加微信式气泡细节；在单皮肤几何里继续往「管理」加 tab；再做工程向页面。
 
 ## 12. 与现有路线图的关系
 
