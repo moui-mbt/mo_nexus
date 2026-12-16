@@ -89,6 +89,9 @@ jobs:
           packages="$(bash scripts/native_packages.sh)"
           moon test --target native $packages
 
+      - name: README check
+        run: bash scripts/readme_check.sh
+
       - name: Smoke
         run: |
           for script in machine workspace task agent_ssh agent trigger; do

@@ -81,7 +81,7 @@ install -m 0755 "$ROOT/scripts/monexus.sh" "$STAGE/bin/monexus"
 install -m 0755 "$HOST_EXE" "$STAGE/bin/monexus-host"
 install -m 0755 "$DESKTOP_EXE" "$STAGE/bin/monexus-desktop"
 install -m 0644 "$ROOT/VERSION" "$STAGE/share/monexus/VERSION"
-install -m 0644 "$ROOT/README.md" "$STAGE/share/monexus/README.md"
+install -m 0644 "$ROOT/README.mbt.md" "$STAGE/share/monexus/README.md"
 for doc in usage.md troubleshooting.md architecture.md m7.md; do
   if [[ -f "$ROOT/docs/$doc" ]]; then
     install -m 0644 "$ROOT/docs/$doc" "$STAGE/share/monexus/docs/$doc"
