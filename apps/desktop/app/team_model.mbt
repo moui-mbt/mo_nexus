@@ -1491,7 +1491,7 @@ pub fn scene_team_project() -> @contracts.ProjectRecord {
   @contracts.ProjectRecord::new(
     id="prj_scene",
     name="MoNexus",
-    repo_url="https://github.com/wzzc-dev/MoNexus",
+    repo_url="https://github.com/moui-mbt/mo_nexus",
     default_branch="main",
     verify=["moon test --target native"],
     created_at="2026-01-01T00:00:00Z",

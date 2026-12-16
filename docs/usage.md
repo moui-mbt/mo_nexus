@@ -203,8 +203,8 @@ Real ACP adapter:
   own credentials (`~/.dsh/profiles/acp/cordis.patch.yml` plus
   `~/.dsh/.credentials.yaml`). When `dsh` is not on the host PATH, use an
   absolute node command and the DSH `lib/bin.js` path in the Agent binding.
-  For a remote SSH workspace, see the root
-  [README](../README.md#install-dsh-and-acp-on-a-remote-machine); the
+  For a remote SSH workspace, see
+  [remote-agent.md](remote-agent.md); the
   `scripts/remote_agent_setup.sh` helper installs and configures the runtime
   over SSH, including a custom OpenAI-compatible route and its credential.
 - Agent sessions run on a local machine, or on a V0.2 paired runtime machine
