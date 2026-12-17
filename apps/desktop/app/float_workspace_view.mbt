@@ -1590,9 +1590,29 @@ fn float_workspace_overlay(model : Model) -> @moui.View[Msg] {
     @views.place(ui_divider(), x=0.0, y=float_header_height, width~, height=1.0),
   ]
   if tabs_height > 0.0 {
+    // The whole tab band is a drag handle beside the header: pressing its
+    // empty area moves the island, while the tabs keep their own click and
+    // close behavior. This also keeps a press on the strip from falling
+    // through to the dismiss backdrop below the island.
+    let strip = @views.padding_xy(
+      float_tabs_view(model, inner_width),
+      horizontal=12.0,
+    )
+    .on_drag(fn(event) {
+      FloatHeaderDrag(event.phase, event.translation.x, event.translation.y)
+    })
+    .cursor(
+      @core.CursorStyle::Icon(
+        if model.float.dragging {
+          @core.CursorIcon::CursorGrabbing
+        } else {
+          @core.CursorIcon::CursorGrab
+        },
+      ),
+    )
     placed.push(
       @views.place(
-        @views.padding_xy(float_tabs_view(model, inner_width), horizontal=12.0),
+        strip,
         x=0.0,
         y=float_header_height + 1.0,
         width~,
@@ -1654,6 +1674,11 @@ fn float_window_stage(
     return shell
   }
   let overlay = float_workspace_overlay(model)
+  // The position is re-clamped against the live viewport at draw time: a
+  // window resize produces no model message, so the island would otherwise
+  // stay parked outside the new window until the next float update.
+  let x = float_clamped_x(model.float.width, model.float.x)
+  let y = float_clamped_y(model.float.height, model.float.y)
   // A transparent backdrop catches taps outside the island and dismisses it.
   // It sits above the shell but below the island, so the island keeps its own
   // drag, resize and click handling.
@@ -1681,8 +1706,8 @@ fn float_window_stage(
     ),
     @views.place(
       overlay,
-      x=model.float.x,
-      y=model.float.y,
+      x~,
+      y~,
       width=model.float.width,
       height=model.float.height,
     ),

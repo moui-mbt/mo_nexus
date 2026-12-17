@@ -54,7 +54,11 @@ pub fn program_with_preferences(
       )
     },
     update=(model, msg) => {
-      let (next, commands) = update_full(model, msg)
+      let (updated, commands) = update_full(model, msg)
+      // The island floats in window coordinates: keep the stored geometry in
+      // the live viewport on every message, so a window resize is folded back
+      // into the model before any later float state is persisted.
+      let next = { ..updated, float: float_workspace_clamped(updated.float) }
       let effects : Array[@moui.Effect[Msg]] = []
       if !commands.is_empty() {
         effects.push(
