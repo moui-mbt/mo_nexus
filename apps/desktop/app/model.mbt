@@ -10579,19 +10579,24 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
       }
     FloatHeaderDrag(phase, dx, dy) =>
       match phase {
-        @core.DragGesturePhase::Started =>
+        @core.DragGesturePhase::Started => {
+          // Re-clamp before recording the origin: a window resize since the
+          // last message moves the island visually, and the drag must continue
+          // from where it is drawn rather than jump by the stale offset.
+          let current = float_workspace_clamped(model.float)
           (
             {
               ..model,
               float: {
-                ..model.float,
+                ..current,
                 dragging: true,
-                drag_origin_x: model.float.x,
-                drag_origin_y: model.float.y,
+                drag_origin_x: current.x,
+                drag_origin_y: current.y,
               },
             },
             none,
           )
+        }
         @core.DragGesturePhase::Changed =>
           if model.float.dragging {
             let float = float_workspace_clamped({
@@ -10609,19 +10614,21 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
       }
     FloatResizeDrag(phase, dx, dy) =>
       match phase {
-        @core.DragGesturePhase::Started =>
+        @core.DragGesturePhase::Started => {
+          let current = float_workspace_clamped(model.float)
           (
             {
               ..model,
               float: {
-                ..model.float,
+                ..current,
                 resizing: true,
-                resize_origin_width: model.float.width,
-                resize_origin_height: model.float.height,
+                resize_origin_width: current.width,
+                resize_origin_height: current.height,
               },
             },
             none,
           )
+        }
         @core.DragGesturePhase::Changed =>
           if model.float.resizing {
             let width = (model.float.resize_origin_width + dx).clamp(

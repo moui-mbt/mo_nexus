@@ -20,6 +20,8 @@ fn float_test_harness(model : Model) -> @test_support.WidgetHarness {
 ///|
 fn float_test_captured_harness(
   model : Model,
+  width~ : Double = 1280.0,
+  height~ : Double = 800.0,
 ) -> (@test_support.WidgetHarness, Ref[Model]) {
   let cell : Ref[Model] = Ref(model)
   let harness = @test_support.WidgetHarness::from_program(
@@ -32,10 +34,46 @@ fn float_test_captured_harness(
       },
       view=(model, environment) => view(model, environment),
     ),
-    width=1280.0,
-    height=800.0,
+    width~,
+    height~,
   )
   (harness, cell)
+}
+
+///|
+/// Dispatch a full drag through the runtime: Down, then two Moves (the first
+/// crosses the runtime's 3pt drag slop and starts the gesture, the second is a
+/// `Changed` sample carrying the final translation) and Up. Positions are
+/// window coordinates, matching the runtime's pointer stream.
+fn float_test_drag(
+  harness : @test_support.WidgetHarness,
+  from : @core.Point,
+  to : @core.Point,
+) -> Unit {
+  harness.dispatch(
+    @core.Pointer(
+      @core.PointerEvent::new(position=from, phase=@core.PointerPhase::Down),
+    ),
+  )
+  let mid = @core.Point::new(
+    x=from.x + (to.x - from.x) * 0.5,
+    y=from.y + (to.y - from.y) * 0.5,
+  )
+  harness.dispatch(
+    @core.Pointer(
+      @core.PointerEvent::new(position=mid, phase=@core.PointerPhase::Move),
+    ),
+  )
+  harness.dispatch(
+    @core.Pointer(
+      @core.PointerEvent::new(position=to, phase=@core.PointerPhase::Move),
+    ),
+  )
+  harness.dispatch(
+    @core.Pointer(
+      @core.PointerEvent::new(position=to, phase=@core.PointerPhase::Up),
+    ),
+  )
 }
 
 ///|
@@ -290,12 +328,17 @@ test "drafts request local note writes and stale save results are ignored" {
 }
 
 ///|
-test "drag and resize stay inside the fixed window" {
+test "drag and resize stay inside the live window" {
   let model = update(float_test_base_model(), ToggleFloatWorkspace)
+  // Building a harness pins the shell metrics to the harness viewport, so the
+  // raw-update expectations below do not depend on test order.
+  ignore(float_test_harness(model))
   let dragged = update(model, FloatHeaderDrag(Started, 0.0, 0.0))
   let dragged = update(dragged, FloatHeaderDrag(Changed, 5000.0, 5000.0))
-  assert_eq(dragged.float.x, 368.0)
-  assert_eq(dragged.float.y, 172.0)
+  // The old fixed-window clamp stopped at (368, 172); the island now parks on
+  // the window's bottom-right edge, keeping the whole island inside.
+  assert_eq(dragged.float.x, 376.0)
+  assert_eq(dragged.float.y, 180.0)
   let dragged = update(dragged, FloatHeaderDrag(Ended, 5000.0, 5000.0))
   assert_false(dragged.float.dragging)
   let resized = update(model, FloatResizeDrag(Started, 0.0, 0.0))
@@ -303,13 +346,195 @@ test "drag and resize stay inside the fixed window" {
   assert_eq(resized.float.width, 1024.0)
   assert_eq(resized.float.height, 736.0)
   assert_eq(resized.float.x, 248.0)
-  assert_eq(resized.float.y, 56.0)
+  assert_eq(resized.float.y, 64.0)
   let resized = update(resized, FloatResizeDrag(Ended, 5000.0, 5000.0))
   assert_false(resized.float.resizing)
   let shrunk = update(model, FloatResizeDrag(Started, 0.0, 0.0))
   let shrunk = update(shrunk, FloatResizeDrag(Changed, -5000.0, -5000.0))
   assert_eq(shrunk.float.width, 480.0)
   assert_eq(shrunk.float.height, 340.0)
+}
+
+///|
+test "a smaller window pulls the island into view before the drag continues" {
+  // Park the island on the 1280x800 bottom-right edge, then open the same
+  // model in a 960x640 harness: the draw clamp and the drag-start clamp must
+  // both follow the live viewport instead of the old fixed sidebar bound.
+  let model = update(float_test_base_model(), ToggleFloatWorkspace)
+  ignore(float_test_harness(model))
+  let dragged = update(model, FloatHeaderDrag(Started, 0.0, 0.0))
+  let dragged = update(dragged, FloatHeaderDrag(Changed, 5000.0, 5000.0))
+  assert_eq(dragged.float.x, 376.0)
+  assert_eq(dragged.float.y, 180.0)
+  let (harness, cell) = float_test_captured_harness(
+    dragged,
+    width=960.0,
+    height=640.0,
+  )
+  let title = match harness.text_frame("Floating workspace") {
+    Some(frame) => frame
+    None => fail("expected the overlay title")
+  }
+  // Drawn inside the smaller window, over the sidebar; a drag from there is
+  // re-clamped to the new bounds before the translation applies.
+  assert_true(title.origin.x < 240.0)
+  let from = @core.Point::new(
+    x=title.origin.x + title.size.width * 0.5,
+    y=title.origin.y + title.size.height * 0.5,
+  )
+  let to = @core.Point::new(x=940.0, y=from.y)
+  float_test_drag(harness, from, to)
+  assert_eq(cell.val.float.x, 56.0)
+  let title = match harness.text_frame("Floating workspace") {
+    Some(frame) => frame
+    None => fail("expected the overlay title after the first drag")
+  }
+  let from = @core.Point::new(
+    x=title.origin.x + title.size.width * 0.5,
+    y=title.origin.y + title.size.height * 0.5,
+  )
+  let to = @core.Point::new(x=2.0, y=from.y)
+  float_test_drag(harness, from, to)
+  assert_eq(cell.val.float.x, 0.0)
+}
+
+///|
+test "an island wider than the window keeps one edge on the window edge" {
+  let model = update(float_test_base_model(), ToggleFloatWorkspace)
+  ignore(float_test_harness(model))
+  let model = update(model, FloatResizeDrag(Started, 0.0, 0.0))
+  let model = update(model, FloatResizeDrag(Changed, 5000.0, 5000.0))
+  assert_eq(model.float.width, 1024.0)
+  assert_eq(model.float.height, 736.0)
+  let (harness, cell) = float_test_captured_harness(
+    model,
+    width=960.0,
+    height=640.0,
+  )
+  let title = match harness.text_frame("Floating workspace") {
+    Some(frame) => frame
+    None => fail("expected the overlay title")
+  }
+  let from = @core.Point::new(
+    x=title.origin.x + title.size.width * 0.5,
+    y=title.origin.y + title.size.height * 0.5,
+  )
+  let to = @core.Point::new(x=2.0, y=from.y)
+  float_test_drag(harness, from, to)
+  // The island cannot fit: the right edge stays on the window edge so the
+  // header's close control remains reachable.
+  assert_eq(cell.val.float.x, -64.0)
+  assert_eq(cell.val.float.x + cell.val.float.width, 960.0)
+}
+
+///|
+test "the header drags the island over the left island" {
+  let (harness, cell) = float_test_captured_harness(float_test_base_model())
+  harness.tap_text("Workspace")
+  assert_true(cell.val.float.open)
+  let title = match harness.text_frame("Floating workspace") {
+    Some(frame) => frame
+    None => fail("expected the overlay title")
+  }
+  let from = @core.Point::new(
+    x=title.origin.x + title.size.width * 0.5,
+    y=title.origin.y + title.size.height * 0.5,
+  )
+  let to = @core.Point::new(x=8.0, y=from.y)
+  float_test_drag(harness, from, to)
+  assert_eq(cell.val.float.x, 0.0)
+  assert_true(cell.val.float.open)
+  let moved = match harness.text_frame("Floating workspace") {
+    Some(frame) => frame
+    None => fail("expected the overlay title after the drag")
+  }
+  assert_true(moved.origin.x >= 0.0)
+  assert_true(moved.origin.x < 240.0)
+}
+
+///|
+test "the empty tab strip is a drag handle and does not dismiss" {
+  let (harness, cell) = float_test_captured_harness(float_test_base_model())
+  harness.tap_text("Workspace")
+  assert_true(cell.val.float.open)
+  // Empty strip right of the single tab: a plain tap must not fall through to
+  // the dismiss backdrop underneath the island.
+  harness.tap_at(x=720.0, y=123.0)
+  assert_true(cell.val.float.open)
+  let from = @core.Point::new(x=720.0, y=123.0)
+  let to = @core.Point::new(x=120.0, y=123.0)
+  float_test_drag(harness, from, to)
+  assert_eq(cell.val.float.x, 0.0)
+  assert_true(cell.val.float.open)
+}
+
+///|
+test "tab items keep their click behavior inside the drag strip" {
+  let (harness, cell) = float_test_captured_harness(float_test_base_model())
+  harness.tap_text("Workspace")
+  harness.tap_text("+")
+  harness.tap_text("New note")
+  assert_eq(cell.val.float.active_tab, "tab-n2")
+  let x_before = cell.val.float.x
+  harness.tap_text("Note 1")
+  assert_eq(cell.val.float.active_tab, "tab-n1")
+  assert_eq(cell.val.float.x, x_before)
+}
+
+///|
+test "moving the island keeps the terminal grid and resize end refits it" {
+  let base = update(float_test_base_model(), SelectPage(Settings))
+  let base = update(base, ProjectOpened(float_test_workspace_record()))
+  let base = update(base, ProjectTerminalOpened("sess_float", "$ ", 2L, false))
+  let opened = update(base, ToggleFloatWorkspace)
+  let opened = update(opened, FloatNewTerminal)
+  assert_true(float_terminal_visible(opened))
+  // A pure move changes no geometry, so the PTY grid must stay untouched.
+  let moved = update(opened, FloatHeaderDrag(Started, 0.0, 0.0))
+  let moved = update(moved, FloatHeaderDrag(Changed, -400.0, -100.0))
+  let (moved, move_commands) = update_full(
+    moved,
+    FloatHeaderDrag(Ended, -400.0, -100.0),
+  )
+  assert_eq(moved.float.x, 0.0)
+  assert_eq(moved.float.y, 0.0)
+  assert_true(move_commands.is_empty())
+  assert_eq(moved.project.terminal_pty_rows, opened.project.terminal_pty_rows)
+  assert_eq(moved.project.terminal_pty_cols, opened.project.terminal_pty_cols)
+  assert_eq(moved.project.terminal_target_rows, opened.project.terminal_target_rows)
+  assert_eq(moved.project.terminal_target_cols, opened.project.terminal_target_cols)
+  // Resizing ends by recomputing the grid from the new box and telling the PTY.
+  let resized = update(moved, FloatResizeDrag(Started, 0.0, 0.0))
+  let resized = update(resized, FloatResizeDrag(Changed, -200.0, -100.0))
+  assert_eq(resized.float.width, 704.0)
+  assert_eq(resized.float.height, 520.0)
+  let (ended, commands) = update_full(
+    resized,
+    FloatResizeDrag(Ended, -200.0, -100.0),
+  )
+  assert_false(ended.float.resizing)
+  assert_true(
+    ended.project.terminal_target_rows != opened.project.terminal_target_rows,
+  )
+  assert_true(
+    ended.project.terminal_target_cols != opened.project.terminal_target_cols,
+  )
+  assert_eq(
+    ended.project.terminal_emulator.screen().rows(),
+    ended.project.terminal_target_rows,
+  )
+  assert_eq(
+    ended.project.terminal_emulator.screen().cols(),
+    ended.project.terminal_target_cols,
+  )
+  match commands {
+    [ProjectTerminalResize(id, rows, cols)] => {
+      assert_eq(id, "sess_float")
+      assert_eq(rows, ended.project.terminal_target_rows)
+      assert_eq(cols, ended.project.terminal_target_cols)
+    }
+    _ => fail("expected one PTY resize command once the resize ends")
+  }
 }
 
 ///|

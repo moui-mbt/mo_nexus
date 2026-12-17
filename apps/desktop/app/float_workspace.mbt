@@ -20,12 +20,6 @@ pub const FLOAT_WORKSPACE_NOTES_DIR : String = "notes"
 pub const FLOAT_NOTE_DEBOUNCE_MS : Int = 300
 
 ///|
-let float_min_x : Double = 240.0
-
-///|
-let float_min_y : Double = 56.0
-
-///|
 let float_min_width : Double = 480.0
 
 ///|
@@ -38,10 +32,22 @@ let float_min_height : Double = 340.0
 let float_max_height : Double = 736.0
 
 ///|
-let float_window_right : Double = 1272.0
+/// The island floats in window coordinates, not in the main content column, so
+/// its position may cover the 224pt sidebar island and the top bar. Bounds
+/// follow the live viewport instead of a fixed reference window: the whole
+/// island stays inside the window when it fits, and when the window is smaller
+/// than the island one edge stays on the window edge so the title bar and its
+/// close control remain reachable. Window resizes pull the island back into
+/// view through these same bounds.
+fn float_clamped_x(width : Double, x : Double) -> Double {
+  let slack = ui_window_width.val - width
+  x.clamp(min=slack.min(0.0), max=slack.max(0.0))
+}
 
 ///|
-let float_window_bottom : Double = 792.0
+fn float_clamped_y(height : Double, y : Double) -> Double {
+  y.clamp(min=0.0, max=(ui_window_height.val - height).max(0.0))
+}
 
 ///|
 #derive(Eq)
@@ -224,12 +230,10 @@ pub fn float_workspace_clamped(workspace : FloatWorkspace) -> FloatWorkspace {
     min=float_min_height,
     max=float_max_height,
   )
-  let max_x = (float_window_right - width).max(float_min_x)
-  let max_y = (float_window_bottom - height).max(float_min_y)
   {
     ..workspace,
-    x: workspace.x.clamp(min=float_min_x, max=max_x),
-    y: workspace.y.clamp(min=float_min_y, max=max_y),
+    x: float_clamped_x(width, workspace.x),
+    y: float_clamped_y(height, workspace.y),
     width,
     height,
   }
