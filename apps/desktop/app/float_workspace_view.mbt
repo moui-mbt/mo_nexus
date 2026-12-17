@@ -1311,8 +1311,8 @@ fn float_note_pane(
     visible_viewport_height=editor_height,
     key=Some("float-note-editor:" + note.id),
   ).accessibility_label(tr(model.lang, "Note content", "笔记正文"))
-  // The editor is placed first so the island's focus trap hands it the
-  // keyboard when the note opens; the title and toolbar paint above it.
+  // The editor is placed first so the title row and toolbar paint above it.
+  // The island is not a modal and does not move focus on open.
   let placed : Array[@views.Placed[Msg]] = [
     @views.place(
       editor,
@@ -2154,8 +2154,8 @@ fn float_workspace_overlay(model : Model) -> @moui.View[Msg] {
   let body_y = float_band_height + float_hairline
   let body_height = (height - body_y - float_hairline).max(0.0)
   let placed : Array[@views.Placed[Msg]] = [
-    // The pane comes first in the stage so the focus trap hands the keyboard
-    // to its editor/canvas/composer; the band paints above it.
+    // The pane comes first in the stage so the band paints above it; the
+    // overlay never traps focus, so the shell and Chat stay usable while open.
     @views.place(
       float_body(model, width - float_hairline * 2.0, body_height),
       x=float_hairline,
@@ -2288,7 +2288,6 @@ fn float_workspace_overlay(model : Model) -> @moui.View[Msg] {
     padding=0.0,
   )
   .shadow(app_theme().shadow_scale.lg, radius=float_frame_radius)
-  .focus_trap()
   .theme(app_theme())
 }
 

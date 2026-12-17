@@ -184,13 +184,6 @@ test "the island opens 760x560 centred and clamps legacy saves" {
 }
 
 ///|
-test "opening the island focuses the note editor" {
-  let model = update(float_test_base_model(), ToggleFloatWorkspace)
-  let harness = float_test_harness(model)
-  assert_true(harness.runtime().focus_key("float-note-editor:n1"))
-}
-
-///|
 test "closing the overlay keeps tabs, notes and geometry" {
   let model = update(float_test_base_model(), ToggleFloatWorkspace)
   let model = update(model, FloatNoteContentDraft("local note body"))

@@ -484,8 +484,12 @@ top-level navigation entry.
   glass, glow, gradients, oversized cards, chat bubbles or emoji decoration.
   There is no dimming backdrop and no outside-click dismissal: only the band
   `×` closes the island, so a click on the workspace behind leaves it open.
-  Opening the island moves keyboard focus into the active tab's content
-  (the note editor or terminal), and the bottom-right 28×28 grip with three
+  The island is an overlay, not a modal: it contains no focus trap and does
+  not move focus on open, so Chat, the shell and a focused terminal stay
+  usable beside it. (The app layer has no non-modal focus request; MoUI's
+  view-level focus control is only the modal trap, so autofocus is
+  deliberately skipped rather than trapping the keyboard.)
+  The bottom-right 28×28 grip with three
   diagonal lines and an NWSE cursor resizes it. Focus, labels,
   selected-tab semantics and keyboard activation are kept on tabs, close
   controls, menu rows and the note editor.
