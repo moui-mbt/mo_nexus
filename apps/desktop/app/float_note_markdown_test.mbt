@@ -232,22 +232,30 @@ test "note toolbar formats the selection and toggles source without data loss" {
     ),
   )
   let (harness, cell) = float_test_captured_harness(model)
-  for label in ["H1", "H2", "H3", "B", "I", "•", "1.", "Q", "`", "{}", "Link", "Markdown"] {
+  for label in ["H ▾", "• ▾", "B", "I", "Source"] {
     assert_true(harness.has_text(label))
   }
+  // The Q / ` / {} debug-pad buttons are gone; formatting that previously
+  // lived there sits behind the two dropdowns and the compact icons.
+  assert_false(harness.has_text("Q"))
+  assert_false(harness.has_text("{}"))
   harness.tap_text("B")
   let bold = float_test_active_note(cell.val)
   assert_eq(bold.content, "# 标题\n\n**正文**")
-  harness.tap_text("Markdown")
+  harness.tap_text("H ▾")
+  harness.tap_text("H2")
+  let heading = float_test_active_note(cell.val)
+  assert_true(heading.content.contains("## "))
+  harness.tap_text("Source")
   let source = float_test_active_note(cell.val)
   assert_true(source.source_mode)
-  assert_eq(source.content, bold.content)
-  assert_eq(source.revision, bold.revision)
-  harness.tap_text("Markdown")
+  assert_eq(source.content, heading.content)
+  assert_eq(source.revision, heading.revision)
+  harness.tap_text("Source")
   let formatted = float_test_active_note(cell.val)
   assert_false(formatted.source_mode)
-  assert_eq(formatted.content, bold.content)
-  assert_eq(formatted.revision, bold.revision)
+  assert_eq(formatted.content, heading.content)
+  assert_eq(formatted.revision, heading.revision)
 }
 
 ///|

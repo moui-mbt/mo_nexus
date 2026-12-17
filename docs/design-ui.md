@@ -382,15 +382,36 @@ route; the overlay state stays in the model, so active tab, notes, open tabs,
 size and position are retained. There is one overlay instance and no
 top-level navigation entry.
 
-- Default geometry is 904×620 at `(248, 64)` in the 1280×800 reference window.
-  Dragging is clamped to `x ≥ 240`, `y ≥ 56`; resizing is clamped to 480–1024
-  wide and 340–736 high, with the bottom-right edge kept inside the window.
-  The closed overlay never covers the sidebar's Chat rows.
+- Geometry: the island opens at 760×560 centred in the live viewport
+  (260×120 at the 1280×800 reference; 120×70 at 1000×700), so Chat or the
+  surrounding workroom stays visible and New Bot is never covered. Dragging
+  moves it in window coordinates over the sidebar and top bar; it stays fully
+  inside when it fits, and keeps one edge on a window edge when the window is
+  smaller than the island. Resizing is clamped to 560–1024 wide and 360–736
+  high, and geometry persisted by older saves is clamped to the same range on
+  restore. The only resize affordance is a 28×28 hit area inset 8pt from the
+  bottom-right corner, drawn as three diagonal grip lines with an NWSE cursor;
+  there is no maximize control. Clicking outside the island no longer closes
+  it — only the band's `×` does.
+- One 44pt band, aligned with the shell topbar, replaces the old 42pt header
+  card plus 32pt tab strip. Left to right: a 20×44 grip that drags, flat tabs,
+  `+` immediately after the last tab, a flexible blank, and `×` at the far
+  right. The product name, "beside Chat" subtitle and header-right active-tab
+  label are gone; the active tab is named once, on the tab. Inactive tabs are
+  12/500 `muted`; the active tab is 13/600 `ink` with a 2pt ink bottom underline
+  and a 16px Lucide kind icon. Tabs have no per-tab container, border or fill.
+  The `+`, `⋯` and `×` controls are 28×28 ghosts that gain a wash only on
+  hover; the blank band and the grip are the only drag handles, and tabs and
+  controls never start a window drag.
+- Tabs stay on one line. Up to five keep a slot; past five, four are shown plus
+  the active tab and a `⋯` trigger opens a Tabs menu where every tab can be
+  switched to or closed. A tab's `×` appears only for the active or hovered
+  tab. The same tab can be closed without a mouse by focusing it and pressing
+  Backspace/Delete, or from the Tabs menu.
 - Tabs are typed kinds: Note, Agent, Terminal. Note tabs can be multiple and
   created from the `+` menu; Agent and Terminal each reuse a single existing
-  tab when opened again. Every tab has an explicit close control. Closing the
-  last tab leaves an honest empty state with note, Agent and terminal actions,
-  rather than inventing a page or tab.
+  tab when opened again. Closing the last tab leaves an honest empty state
+  with note, Agent and terminal actions, rather than inventing a page or tab.
 - The Agent tab paints the selected P1 Chat's `chat.messages`, live
   `chat.read` tail and the current Bot identity through the existing
   composer. It sends with `chat.send` via `ComposerSend`, starts with
@@ -401,23 +422,39 @@ top-level navigation entry.
 - The Terminal tab paints the selected project's existing focused PTY
   transcript and controls. It opens or reconnects through the existing
   terminal commands and shows the existing no-project/closed states; no new
-  terminal backend is introduced.
+  terminal backend is introduced. For a live PTY the pane has no header and
+  no footer: one 32pt status row sits above the canvas with the shell name at
+  12/600, a run dot and a 12pt status word using the theme accent/info colors
+  (not moss).
+  `Stop` appears only while the session is running and inline `Open` only
+  while it is closed; `Clear`, `Close`, `Open` and `Reconnect` are also
+  reachable from a `⋯` overflow menu. There is no persistent `shared PTY`,
+  session id or other protocol chrome. The canvas is full-bleed
+  (no inner border or radius) on `code_bg`, with 12.5–13pt monospace text
+  inset 16pt; the PTY box is computed from that canvas so the grid follows it.
 - The `+` menu offers new note, new Agent conversation, new terminal, and a
   disabled `浏览器 · 即将支持 / Later` Browser row. The Browser row has no
   message, cannot open or create a tab, and is explicitly marked later-only
   for this slice.
-- Notes open in a formatted Markdown editor with a visible title and local
-  path. Headings, emphasis, strikethrough, inline code, links, lists, quotes,
-  fenced code and horizontal rules render in place while remaining directly
-  editable. A compact formatting strip provides H1/H2/H3, bold, italic,
-  unordered and ordered lists, quote, inline code, code block and link
-  actions. `Cmd/Ctrl+B` and `Cmd/Ctrl+I` format the current selection without
-  taking focus away from the note. The `Markdown` control switches the same
-  note between the formatted and source views; both views edit one canonical
-  Markdown document, so switching never drops content or unsupported syntax.
+- Notes are de-chromed: a borderless editable title at 18/650 with the
+  transient `Saving… / Saved / Save failed` state at 12pt `muted` on its
+  right, no file-name meta row and no absolute path at the bottom. The file
+  identity is the tab name. Below the title, a 28pt borderless icon row holds
+  heading and list dropdowns, `B`, `I`, quote, code and link controls as
+  26×26 targets, plus a right-aligned `源码 / Source` toggle with a pressed
+  state. The former `Q`, backtick and `{}` main-row buttons are gone; quote,
+  inline code, code block and the other commands remain available through
+  the compact controls, shortcuts and Markdown block prefixes. Tooltips and
+  `Cmd/Ctrl` shortcuts are kept. Headings, emphasis, strikethrough, inline
+  code, links, lists, quotes, fenced code and horizontal rules render in
+  place while remaining directly editable. Both views edit one canonical
+  Markdown document, so toggling never drops content or unsupported syntax.
   Typing Markdown block prefixes (`# `, `## `, `- `, `1. `, `> `) converts the
   current block, and the editor suspends rendering updates while an IME
-  composition is in progress so Chinese composition does not lose text.
+  composition is in progress so Chinese composition does not lose text. The
+  editor itself has no border or radius and sits directly on the island
+  surface at 13/400 with 1.7 line height and 16pt padding; the note body
+  starts about 130pt from the top of the island.
 - Note edits autosave through a 300ms debounce and show
   `Saving… / Saved / Save failed`. One file per note lives at
   `<config>/floating/notes/note-<safe-id>.md`; the small tab/geometry index is
@@ -438,9 +475,18 @@ top-level navigation entry.
   note and switching views do not rewrite unsupported HTML, footnote or table
   syntax.
 - The overlay uses the same paper/ink/stone tokens, 1px hairlines, 8pt
-  spacing, 3–6px control radii (10px for the overlay shell), and one
-  restrained elevation shadow. It does not use glass, glow, gradients,
-  oversized cards, chat bubbles or emoji decoration. Focus, labels,
+  spacing, 3–6px control radii (10px for the overlay shell), and exactly one
+  restrained elevation layer, `shadow_scale.lg`. Dark mode adds a 1px top
+  bright edge (warm off-white at low alpha) instead of brightening the panel,
+  so the frame separates from the dark shell without a gray slab. No text is
+  smaller than 12pt; 13pt is the body size; `dim` is reserved for icons and
+  dividers, while status, path and hint text use `muted`. It does not use
+  glass, glow, gradients, oversized cards, chat bubbles or emoji decoration.
+  There is no dimming backdrop and no outside-click dismissal: only the band
+  `×` closes the island, so a click on the workspace behind leaves it open.
+  Opening the island moves keyboard focus into the active tab's content
+  (the note editor or terminal), and the bottom-right 28×28 grip with three
+  diagonal lines and an NWSE cursor resizes it. Focus, labels,
   selected-tab semantics and keyboard activation are kept on tabs, close
   controls, menu rows and the note editor.
 

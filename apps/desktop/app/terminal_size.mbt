@@ -65,7 +65,7 @@ fn terminal_cell_width_from_text_system(
 ) -> Double {
   let measured = text_system.measure_text({
     text: "M",
-    font: mono_font(11.5, 400),
+    font: mono_font(12.5, 400),
     max_width: None,
     direction: @core.LeftToRight,
   })
@@ -83,17 +83,21 @@ pub fn configure_terminal_text_system(text_system : @core.TextSystem) -> Unit {
 fn terminal_cell_width() -> Double {
   match terminal_cell_width_override.val {
     Some(width) => width
-    None => mono_font(11.5, 400).size * terminal_mono_nominal_advance_ratio
+    None => mono_font(12.5, 400).size * terminal_mono_nominal_advance_ratio
   }
 }
 
 ///|
-fn terminal_pty_size_from_box(
+fn terminal_pty_size_insets(
   width : Double,
   height : Double,
+  left : Double,
+  top : Double,
+  right : Double,
+  bottom : Double,
 ) -> (Int32, Int32) {
-  let usable_width = (width - terminal_text_padding_x).max(1.0)
-  let usable_height = (height - terminal_text_padding_y).max(1.0)
+  let usable_width = (width - left - right).max(1.0)
+  let usable_height = (height - top - bottom).max(1.0)
   let cols = (usable_width / terminal_cell_width())
     .to_int()
     .clamp(min=@contracts.TERMINAL_MIN_SIZE, max=@contracts.TERMINAL_MAX_SIZE)
@@ -101,6 +105,29 @@ fn terminal_pty_size_from_box(
     .to_int()
     .clamp(min=@contracts.TERMINAL_MIN_SIZE, max=@contracts.TERMINAL_MAX_SIZE)
   (rows, cols)
+}
+
+///|
+fn terminal_pty_size_padded(
+  width : Double,
+  height : Double,
+  pad_x : Double,
+  pad_y : Double,
+) -> (Int32, Int32) {
+  terminal_pty_size_insets(width, height, pad_x, pad_y, pad_x, pad_y)
+}
+
+///|
+fn terminal_pty_size_from_box(
+  width : Double,
+  height : Double,
+) -> (Int32, Int32) {
+  terminal_pty_size_padded(
+    width,
+    height,
+    terminal_text_padding_x / 2.0,
+    terminal_text_padding_y / 2.0,
+  )
 }
 
 ///|
@@ -112,36 +139,23 @@ fn terminal_focused_pty_size() -> (Int32, Int32) {
 }
 
 ///|
-fn terminal_float_extra_height(model : Model) -> Double {
-  if model.project.terminal_error != "" {
-    22.0
-  } else {
-    0.0
-  }
+/// The floating terminal is full-bleed: the canvas spans the frame between its
+/// two 1pt side borders, sits below the 44pt band (plus its hairline) and the
+/// 32pt status row, and insets its text by 16pt on every edge. There is no
+/// body padding, so the PTY box is computed from the canvas rectangle alone.
+fn terminal_float_canvas_box(model : Model) -> (Double, Double) {
+  let canvas_width = (model.float.width - float_hairline * 2.0).max(0.0)
+  let body_height = (model.float.height - float_band_height -
+    float_hairline * 2.0).max(0.0)
+  (canvas_width, body_height)
 }
 
 ///|
-fn terminal_float_transcript_height(
-  model : Model,
-  inner_height : Double,
-) -> Double {
-  (inner_height - 115.0 - terminal_float_extra_height(model)).max(36.0)
-}
-
-///|
+/// The status row covers the first 32pt of the full-bleed canvas, so the grid
+/// starts 16pt below it; the bottom keeps a plain 16pt inset.
 fn terminal_float_pty_size(model : Model) -> (Int32, Int32) {
-  let width = model.float.width
-  let height = model.float.height
-  let inner_width = (width - float_body_padding * 2.0).max(0.0)
-  let tabs_height = float_tabs_height(model.float, (width - 24.0).max(0.0))
-  let body_height = (height - (float_header_height + 1.0 + tabs_height)).max(
-    0.0,
-  )
-  let inner_height = (body_height - float_body_padding * 2.0).max(0.0)
-  terminal_pty_size_from_box(
-    inner_width,
-    terminal_float_transcript_height(model, inner_height),
-  )
+  let (width, height) = terminal_float_canvas_box(model)
+  terminal_pty_size_insets(width, height, 16.0, 48.0, 16.0, 16.0)
 }
 
 ///|
