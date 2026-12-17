@@ -220,6 +220,13 @@ fn ui_dim() -> @core.Color {
 }
 
 ///|
+/// True while the dark palette is active. The floating island uses this to add
+/// its 1pt top bright edge; the panel itself keeps its surface.
+fn ui_is_dark() -> Bool {
+  palette_state.val.is_dark
+}
+
+///|
 fn ui_border() -> @core.Color {
   palette_state.val.border
 }
@@ -295,6 +302,22 @@ fn ui_family() -> @core.FontFamilyStack {
 /// UI face: Inter with system fallbacks, the same stack Orca uses.
 fn ui_font(size : Double, weight : Int32) -> @core.FontSpec {
   @core.FontSpec::new(families=ui_family(), size~, weight~)
+}
+
+///|
+/// UI face with an explicit absolute line box, for long-form reading surfaces
+/// such as the floating note body.
+fn ui_font_lh(
+  size : Double,
+  weight : Int32,
+  line_height : Double,
+) -> @core.FontSpec {
+  @core.FontSpec::new(
+    families=ui_family(),
+    size~,
+    weight~,
+    line_height~,
+  )
 }
 
 ///|
@@ -443,49 +466,39 @@ fn float_note_toolbar_theme() -> @core.Theme {
     },
     typography: {
       ..typography,
-      control: ui_font(11.0, 500),
+      control: ui_font(12.0, 500),
     },
   }
 }
 
 ///|
-/// Formatting-strip button. Inactive controls are hairlines; the active
-/// source-mode control carries a quiet accent wash so the current view is
-/// visible without adding a second filled button to the pane.
+/// Formatting-strip control: borderless at rest, a quiet wash on hover and a
+/// selected wash for the format at the caret. The strip keeps no boxes.
 fn float_note_toolbar_button_style(active : Bool) -> @views.ButtonStyle {
-  let edge_color = if active { ui_accent() } else { ui_border() }
-  let edge = @core.BorderStyle::new(
-    brush=@core.Brush::solid(edge_color),
-    width=1.0,
-  )
   let idle = if active {
-    @core.Brush::solid(ui_accent_soft())
+    @core.Brush::solid(ui_selected())
   } else {
     transparent_brush()
   }
   let normal = @views.new_control_state_style(
-    foreground=if active { ui_text_color() } else { ui_muted() },
+    foreground=if active { ui_ink() } else { ui_muted() },
     background=idle,
-    border=edge,
-    radius=3.0,
+    radius=4.0,
   )
   let hovered = @views.new_control_state_style(
-    foreground=ui_text_color(),
+    foreground=ui_ink(),
     background=@core.Brush::solid(ui_hover()),
-    border=edge,
-    radius=3.0,
+    radius=4.0,
   )
   let pressed = @views.new_control_state_style(
-    foreground=ui_text_color(),
-    background=@core.Brush::solid(ui_surface_alt()),
-    border=edge,
-    radius=3.0,
+    foreground=ui_ink(),
+    background=@core.Brush::solid(ui_selected()),
+    radius=4.0,
   )
   let disabled = @views.new_control_state_style(
     foreground=ui_dim(),
     background=idle,
-    border=edge,
-    radius=3.0,
+    radius=4.0,
   )
   @views.ButtonStyle::new(normal~, hovered~, pressed~, disabled~)
 }

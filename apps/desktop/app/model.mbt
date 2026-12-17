@@ -2053,6 +2053,9 @@ pub(all) enum Msg {
   FloatNewAgent
   FloatNewTerminal
   FloatMenu(Bool)
+  FloatTabsMenu(Bool)
+  FloatNoteMenu(String)
+  FloatTerminalMenu(Bool)
   FloatNoteTitleDraft(String)
   FloatNoteContentDraft(String)
   FloatNoteEdit(String, @richtext.MarkdownEditTransaction)
@@ -10241,10 +10244,21 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
       )
     ToggleFloatWorkspace => {
       let opening = !model.float.open
+      // First open without restored geometry: centre a 760x560 island in the
+      // live viewport, then keep the user's geometry from then on.
+      let base = if opening && !model.float.geometry_placed {
+        let (x, y, width, height) = float_default_geometry()
+        { ..model.float, x, y, width, height, geometry_placed: true }
+      } else {
+        model.float
+      }
       let float = float_workspace_clamped({
-        ..model.float,
+        ..base,
         open: opening,
         menu_open: false,
+        tabs_menu_open: false,
+        note_menu: "",
+        terminal_menu_open: false,
         dragging: false,
         resizing: false,
       })
@@ -10284,6 +10298,9 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
             ..model.float,
             open: false,
             menu_open: false,
+            tabs_menu_open: false,
+            note_menu: "",
+            terminal_menu_open: false,
             dragging: false,
             resizing: false,
           },
@@ -10315,7 +10332,14 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           (
             {
               ..model,
-              float: { ..model.float, active_tab: tab_id, menu_open: false, },
+              float: {
+                ..model.float,
+                active_tab: tab_id,
+                menu_open: false,
+                tabs_menu_open: false,
+                note_menu: "",
+                terminal_menu_open: false,
+              },
               project,
             },
             commands,
@@ -10410,7 +10434,61 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
       ({ ..model, float, project, }, commands)
     }
     FloatMenu(open) =>
-      ({ ..model, float: { ..model.float, menu_open: open, }, }, none)
+      (
+        {
+          ..model,
+          float: {
+            ..model.float,
+            menu_open: open,
+            tabs_menu_open: false,
+            note_menu: "",
+            terminal_menu_open: false,
+          },
+        },
+        none,
+      )
+    FloatTabsMenu(open) =>
+      (
+        {
+          ..model,
+          float: {
+            ..model.float,
+            tabs_menu_open: open,
+            menu_open: false,
+            note_menu: "",
+            terminal_menu_open: false,
+          },
+        },
+        none,
+      )
+    FloatNoteMenu(menu) =>
+      (
+        {
+          ..model,
+          float: {
+            ..model.float,
+            note_menu: menu,
+            menu_open: false,
+            tabs_menu_open: false,
+            terminal_menu_open: false,
+          },
+        },
+        none,
+      )
+    FloatTerminalMenu(open) =>
+      (
+        {
+          ..model,
+          float: {
+            ..model.float,
+            terminal_menu_open: open,
+            menu_open: false,
+            tabs_menu_open: false,
+            note_menu: "",
+          },
+        },
+        none,
+      )
     FloatNoteTitleDraft(value) =>
       match float_active_note(model.float) {
         Some(note) =>
@@ -10491,20 +10569,23 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
       match float_note_by_id(model.float, note_id) {
         Some(note) => {
           let next = float_note_apply_command(note, command)
+          // Picking a format always shuts its dropdown.
+          let close_menu = { ..model.float, note_menu: "" }
           if next.content == note.content && next.selection == note.selection {
-            (model, none)
+            ({ ..model, float: close_menu }, none)
           } else {
             let float = float_note_updated(model.float, note_id, fn(_current) {
               next
             })
+            let with_message = if next.content != note.content {
+              { ..float, message: "", }
+            } else {
+              float
+            }
             (
               {
                 ..model,
-                float: if next.content != note.content {
-                  { ..float, message: "", }
-                } else {
-                  float
-                },
+                float: { ..with_message, note_menu: "" },
               },
               none,
             )
@@ -10517,14 +10598,17 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
         Some(note) => {
           let next = float_note_set_source_mode(note, source_mode)
           if next.source_mode == note.source_mode {
-            (model, none)
+            ({ ..model, float: { ..model.float, note_menu: "" } }, none)
           } else {
             (
               {
                 ..model,
-                float: float_note_updated(model.float, note_id, fn(_current) {
-                  next
-                }),
+                float: {
+                  ..float_note_updated(model.float, note_id, fn(_current) {
+                    next
+                  }),
+                  note_menu: "",
+                },
               },
               none,
             )
@@ -10564,7 +10648,11 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           notes: restore.notes,
           next_id: restore.next_id,
           loaded: true,
+          geometry_placed: true,
           menu_open: false,
+          tabs_menu_open: false,
+          note_menu: "",
+          terminal_menu_open: false,
           message: restore.message,
         }
         ({ ..model, float: float_workspace_clamped(float), }, none)
@@ -10590,6 +10678,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
               float: {
                 ..current,
                 dragging: true,
+                geometry_placed: true,
                 drag_origin_x: current.x,
                 drag_origin_y: current.y,
               },
@@ -10622,6 +10711,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
               float: {
                 ..current,
                 resizing: true,
+                geometry_placed: true,
                 resize_origin_width: current.width,
                 resize_origin_height: current.height,
               },

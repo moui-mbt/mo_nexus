@@ -243,7 +243,7 @@ fn terminal_paint_row(
             width=span_width,
             height=cell_height,
           ),
-          font=mono_font(11.5, if span.bold { 620 } else { 400 }),
+          font=mono_font(12.5, if span.bold { 620 } else { 400 }),
           color=span.fg,
           align=@core.TextAlign::TextStart,
         ),
@@ -277,6 +277,14 @@ pub struct TerminalCanvasNode {
   cell_height : Double
   width : Double
   height : Double
+  /// Text inset inside the canvas box. The focused Projects surface uses half
+  /// of `terminal_text_padding_*`; the floating island asks for a roomier 16pt
+  /// inset on every edge.
+  pad_x : Double
+  pad_y : Double
+  /// Filled background corner radius. The floating canvas rounds its bottom
+  /// corners to sit inside the island frame without square notches.
+  corner_radius : Double
 }
 
 ///|
@@ -287,6 +295,9 @@ fn TerminalCanvasNode::new(
   cell_height~ : Double,
   width~ : Double,
   height~ : Double,
+  pad_x~ : Double,
+  pad_y~ : Double,
+  corner_radius~ : Double,
 ) -> TerminalCanvasNode {
   {
     emulator,
@@ -295,6 +306,9 @@ fn TerminalCanvasNode::new(
     cell_height: cell_height.max(1.0),
     width,
     height,
+    pad_x,
+    pad_y,
+    corner_radius,
   }
 }
 
@@ -322,14 +336,22 @@ impl @core.ViewNode for TerminalCanvasNode with fn paint(self, context) {
     width=context.frame.size.width,
     height=context.frame.size.height,
   )
-  @views.fill_rect(ctx, frame, ui_code_bg())
+  if self.corner_radius > 0.0 {
+    @views.fill_rounded_rect(
+      ctx,
+      @core.RoundedRect::{ rect: frame, radius: self.corner_radius },
+      @core.Brush::solid(ui_code_bg()),
+    )
+  } else {
+    @views.fill_rect(ctx, frame, ui_code_bg())
+  }
   @views.push_clip(ctx, frame)
   let emulator = self.emulator
   let screen = emulator.screen()
   let rows = screen.rows()
   let cols = screen.cols()
-  let pad_x = terminal_text_padding_x / 2.0
-  let pad_y = terminal_text_padding_y / 2.0
+  let pad_x = self.pad_x
+  let pad_y = self.pad_y
   let first_visible = screen.total_lines() - rows - emulator.scroll_offset()
   let selection = emulator.selection()
   for row_on_screen in 0..<rows {
@@ -379,7 +401,7 @@ impl @core.ViewNode for TerminalCanvasNode with fn paint(self, context) {
               width=cursor_width,
               height=self.cell_height,
             ),
-            font=mono_font(11.5, 400),
+            font=mono_font(12.5, 400),
             color=ui_code_bg(),
             align=@core.TextAlign::TextStart,
           ),
@@ -422,18 +444,18 @@ impl @core.ViewNode for TerminalCanvasNode with fn paint(self, context) {
   }
   let scroll_offset = emulator.scroll_offset()
   if scroll_offset > 0 {
-    let badge_width = 76.0
+    let badge_width = 96.0
     @views.draw_text(
       ctx,
       @core.TextRun::new(
         text="↑ " + scroll_offset.to_string() + " lines",
         frame=@core.Rect::new(
           x=frame.size.width - badge_width - 8.0,
-          y=frame.size.height - 22.0,
+          y=frame.size.height - 24.0,
           width=badge_width,
-          height=18.0,
+          height=20.0,
         ),
-        font=mono_font(9.5, 600),
+        font=mono_font(12.0, 600),
         color=ui_muted(),
         align=@core.TextAlign::TextEnd,
       ),
@@ -471,8 +493,8 @@ impl @core.ViewNode for TerminalCanvasNode with fn text_input_state(
   let screen = self.emulator.screen()
   let row = screen.cursor_row().clamp(min=0, max=screen.rows() - 1)
   let col = screen.cursor_col().clamp(min=0, max=screen.cols() - 1)
-  let pad_x = terminal_text_padding_x / 2.0
-  let pad_y = terminal_text_padding_y / 2.0
+  let pad_x = self.pad_x
+  let pad_y = self.pad_y
   let caret = @core.Rect::new(
     x=context.frame.origin.x + pad_x + col.to_double() * self.cell_width,
     y=context.frame.origin.y + pad_y + row.to_double() * self.cell_height,
@@ -498,8 +520,8 @@ fn terminal_canvas_cell_at(
   frame : @core.Rect,
 ) -> (Int32, Int32) {
   let screen = node.emulator.screen()
-  let pad_x = terminal_text_padding_x / 2.0
-  let pad_y = terminal_text_padding_y / 2.0
+  let pad_x = node.pad_x
+  let pad_y = node.pad_y
   let x = position.x - frame.origin.x - pad_x
   let y = position.y - frame.origin.y - pad_y
   let row_on_screen = (y / node.cell_height).floor().to_int()
@@ -851,6 +873,9 @@ fn terminal_canvas_view(
   width~ : Double,
   height~ : Double,
   label? : String,
+  pad_x? : Double,
+  pad_y? : Double,
+  corner_radius? : Double,
 ) -> @moui.View[Msg] {
   let node = TerminalCanvasNode::new(
     emulator=model.project.terminal_emulator,
@@ -859,6 +884,9 @@ fn terminal_canvas_view(
     cell_height=terminal_line_height,
     width~,
     height~,
+    pad_x=pad_x.unwrap_or(terminal_text_padding_x / 2.0),
+    pad_y=pad_y.unwrap_or(terminal_text_padding_y / 2.0),
+    corner_radius=corner_radius.unwrap_or(0.0),
   )
   @core.View::from_node(
     node,
@@ -870,9 +898,10 @@ fn terminal_canvas_view(
 }
 
 ///|
-/// A framed terminal surface shared by the focused Projects view and the
-/// floating workspace. The border makes keyboard ownership visible even when
-/// the shell has not produced output yet.
+/// A framed terminal surface shared by the focused Projects view. The border
+/// makes keyboard ownership visible even when the shell has not produced output
+/// yet. The floating island paints its own frame and uses
+/// `terminal_canvas_full_bleed` instead.
 fn terminal_canvas_surface(
   model : Model,
   width~ : Double,
@@ -888,5 +917,30 @@ fn terminal_canvas_surface(
     corner_radius=6.0,
     border=Some(ui_edge(ui_border())),
     padding=0.0,
+  )
+}
+
+///|
+/// Full-bleed terminal canvas for the floating island: no border, an inner
+/// 16pt text inset and the island's own corner radius baked into the node's
+/// background fill, so the code surface reaches the frame edge without square
+/// notches.
+fn terminal_canvas_full_bleed(
+  model : Model,
+  width~ : Double,
+  height~ : Double,
+  corner_radius~ : Double,
+  label? : String,
+) -> @moui.View[Msg] {
+  terminal_canvas_view(
+    model,
+    width~,
+    height~,
+    label?,
+    pad_x=16.0,
+    // The status row overlays the top 32pt of the canvas; the grid starts
+    // 16pt below it.
+    pad_y=48.0,
+    corner_radius~,
   )
 }

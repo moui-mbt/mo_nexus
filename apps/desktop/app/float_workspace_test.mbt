@@ -41,6 +41,39 @@ fn float_test_captured_harness(
 }
 
 ///|
+/// Wrapped paragraphs are painted as one `DrawText` per line, so long notices
+/// need a substring search rather than the exact-label `has_text` helper.
+fn float_test_has_contains(
+  harness : @test_support.WidgetHarness,
+  text : String,
+) -> Bool {
+  harness.commands().any(fn(command) {
+    command is @core.DrawCommand::DrawText({ text: value, .. }) &&
+    value.contains(text)
+  })
+}
+
+///|
+/// First drawn frame for `text` above `band_bottom`. The pane headers repeat
+/// tab words lower in the island, so the band needs its own lookup.
+fn float_test_band_frame(
+  harness : @test_support.WidgetHarness,
+  text : String,
+  band_bottom : Double,
+) -> @core.Rect? {
+  for command in harness.commands() {
+    match command {
+      @core.DrawCommand::DrawText({ text: value, frame, .. }) =>
+        if value == text && frame.origin.y < band_bottom {
+          return Some(frame)
+        }
+      _ => ()
+    }
+  }
+  None
+}
+
+///|
 /// Dispatch a full drag through the runtime: Down, then two Moves (the first
 /// crosses the runtime's 3pt drag slop and starts the gesture, the second is a
 /// `Changed` sample carrying the final translation) and Up. Positions are
@@ -98,17 +131,17 @@ test "the Tools row toggles one overlay without changing the route" {
   let harness = float_test_harness(model)
   assert_true(harness.has_text("Workspace"))
   assert_true(harness.has_text("Connection"))
-  assert_false(harness.has_text("Floating workspace"))
+  assert_false(harness.has_text("Note 1"))
   harness.tap_text("Workspace")
-  assert_true(harness.has_text("Floating workspace"))
+  assert_true(harness.has_text("Note 1"))
   assert_true(harness.has_text("Connection"))
   let sidebar = match harness.text_frame("Workspace") {
     Some(frame) => frame
     None => fail("expected the sidebar Workspace row")
   }
-  let title = match harness.text_frame("Floating workspace") {
+  let title = match harness.text_frame("Note 1") {
     Some(frame) => frame
-    None => fail("expected the overlay title")
+    None => fail("expected the note tab or title")
   }
   assert_true(sidebar.origin.x + sidebar.size.width < 240.0)
   assert_true(title.origin.x >= 248.0)
@@ -116,8 +149,38 @@ test "the Tools row toggles one overlay without changing the route" {
   assert_true(title.origin.y >= 56.0)
   assert_true(title.origin.y + title.size.height <= 800.0)
   harness.tap_text("Workspace")
-  assert_false(harness.has_text("Floating workspace"))
+  assert_false(harness.has_text("Note 1"))
   assert_true(harness.has_text("Connection"))
+}
+
+///|
+test "the island opens 760x560 centred and clamps legacy saves" {
+  let base = float_test_base_model()
+  // Pin the shell metrics to 1280x800 before opening, as the other geometry
+  // tests do.
+  ignore(float_test_harness(update(base, ToggleFloatWorkspace)))
+  let opened = update(base, ToggleFloatWorkspace)
+  assert_eq(opened.float.width, 760.0)
+  assert_eq(opened.float.height, 560.0)
+  assert_eq(opened.float.x, 260.0)
+  assert_eq(opened.float.y, 120.0)
+  // A pre-redesign save (240x56) clamps to the 560x360 floor on restore.
+  let workspace = float_workspace_new(English)
+  let legacy = FloatWorkspaceRestore::{
+    has_state: true,
+    x: 0.0,
+    y: 0.0,
+    width: 240.0,
+    height: 56.0,
+    active_tab: workspace.active_tab,
+    tabs: workspace.tabs,
+    notes: workspace.notes,
+    next_id: workspace.next_id,
+    message: "",
+  }
+  let restored = update(base, FloatWorkspaceRestored(legacy))
+  assert_eq(restored.float.width, 560.0)
+  assert_eq(restored.float.height, 360.0)
 }
 
 ///|
@@ -335,24 +398,24 @@ test "drag and resize stay inside the live window" {
   ignore(float_test_harness(model))
   let dragged = update(model, FloatHeaderDrag(Started, 0.0, 0.0))
   let dragged = update(dragged, FloatHeaderDrag(Changed, 5000.0, 5000.0))
-  // The old fixed-window clamp stopped at (368, 172); the island now parks on
+  // The default island is 760x560 centred at (260, 120); dragging parks it on
   // the window's bottom-right edge, keeping the whole island inside.
-  assert_eq(dragged.float.x, 376.0)
-  assert_eq(dragged.float.y, 180.0)
+  assert_eq(dragged.float.x, 520.0)
+  assert_eq(dragged.float.y, 240.0)
   let dragged = update(dragged, FloatHeaderDrag(Ended, 5000.0, 5000.0))
   assert_false(dragged.float.dragging)
   let resized = update(model, FloatResizeDrag(Started, 0.0, 0.0))
   let resized = update(resized, FloatResizeDrag(Changed, 5000.0, 5000.0))
   assert_eq(resized.float.width, 1024.0)
   assert_eq(resized.float.height, 736.0)
-  assert_eq(resized.float.x, 248.0)
+  assert_eq(resized.float.x, 256.0)
   assert_eq(resized.float.y, 64.0)
   let resized = update(resized, FloatResizeDrag(Ended, 5000.0, 5000.0))
   assert_false(resized.float.resizing)
   let shrunk = update(model, FloatResizeDrag(Started, 0.0, 0.0))
   let shrunk = update(shrunk, FloatResizeDrag(Changed, -5000.0, -5000.0))
-  assert_eq(shrunk.float.width, 480.0)
-  assert_eq(shrunk.float.height, 340.0)
+  assert_eq(shrunk.float.width, 560.0)
+  assert_eq(shrunk.float.height, 360.0)
 }
 
 ///|
@@ -364,36 +427,24 @@ test "a smaller window pulls the island into view before the drag continues" {
   ignore(float_test_harness(model))
   let dragged = update(model, FloatHeaderDrag(Started, 0.0, 0.0))
   let dragged = update(dragged, FloatHeaderDrag(Changed, 5000.0, 5000.0))
-  assert_eq(dragged.float.x, 376.0)
-  assert_eq(dragged.float.y, 180.0)
+  assert_eq(dragged.float.x, 520.0)
+  assert_eq(dragged.float.y, 240.0)
   let (harness, cell) = float_test_captured_harness(
     dragged,
     width=960.0,
     height=640.0,
   )
-  let title = match harness.text_frame("Floating workspace") {
-    Some(frame) => frame
-    None => fail("expected the overlay title")
-  }
-  // Drawn inside the smaller window, over the sidebar; a drag from there is
-  // re-clamped to the new bounds before the translation applies.
-  assert_true(title.origin.x < 240.0)
-  let from = @core.Point::new(
-    x=title.origin.x + title.size.width * 0.5,
-    y=title.origin.y + title.size.height * 0.5,
-  )
-  let to = @core.Point::new(x=940.0, y=from.y)
+  // Drawn inside the smaller window, the model position is re-clamped to
+  // x <= 200 / y <= 80; a drag from the blank band re-clamps before it
+  // applies the translation.
+  assert_eq(cell.val.float.x, 520.0)
+  assert_true(harness.has_text("Note 1"))
+  let from = @core.Point::new(x=900.0, y=102.0)
+  let to = @core.Point::new(x=740.0, y=102.0)
   float_test_drag(harness, from, to)
-  assert_eq(cell.val.float.x, 56.0)
-  let title = match harness.text_frame("Floating workspace") {
-    Some(frame) => frame
-    None => fail("expected the overlay title after the first drag")
-  }
-  let from = @core.Point::new(
-    x=title.origin.x + title.size.width * 0.5,
-    y=title.origin.y + title.size.height * 0.5,
-  )
-  let to = @core.Point::new(x=2.0, y=from.y)
+  assert_eq(cell.val.float.x, 40.0)
+  let from = @core.Point::new(x=700.0, y=102.0)
+  let to = @core.Point::new(x=2.0, y=102.0)
   float_test_drag(harness, from, to)
   assert_eq(cell.val.float.x, 0.0)
 }
@@ -411,18 +462,11 @@ test "an island wider than the window keeps one edge on the window edge" {
     width=960.0,
     height=640.0,
   )
-  let title = match harness.text_frame("Floating workspace") {
-    Some(frame) => frame
-    None => fail("expected the overlay title")
-  }
-  let from = @core.Point::new(
-    x=title.origin.x + title.size.width * 0.5,
-    y=title.origin.y + title.size.height * 0.5,
-  )
-  let to = @core.Point::new(x=2.0, y=from.y)
+  let from = @core.Point::new(x=636.0, y=22.0)
+  let to = @core.Point::new(x=2.0, y=22.0)
   float_test_drag(harness, from, to)
   // The island cannot fit: the right edge stays on the window edge so the
-  // header's close control remains reachable.
+  // band's close control remains reachable.
   assert_eq(cell.val.float.x, -64.0)
   assert_eq(cell.val.float.x + cell.val.float.width, 960.0)
 }
@@ -432,24 +476,17 @@ test "the header drags the island over the left island" {
   let (harness, cell) = float_test_captured_harness(float_test_base_model())
   harness.tap_text("Workspace")
   assert_true(cell.val.float.open)
-  let title = match harness.text_frame("Floating workspace") {
-    Some(frame) => frame
-    None => fail("expected the overlay title")
-  }
-  let from = @core.Point::new(
-    x=title.origin.x + title.size.width * 0.5,
-    y=title.origin.y + title.size.height * 0.5,
-  )
-  let to = @core.Point::new(x=8.0, y=from.y)
+  let from = @core.Point::new(x=700.0, y=142.0)
+  let to = @core.Point::new(x=8.0, y=142.0)
   float_test_drag(harness, from, to)
   assert_eq(cell.val.float.x, 0.0)
   assert_true(cell.val.float.open)
-  let moved = match harness.text_frame("Floating workspace") {
+  let moved = match harness.text_frame("Note 1") {
     Some(frame) => frame
-    None => fail("expected the overlay title after the drag")
+    None => fail("expected the note tab after the drag")
   }
   assert_true(moved.origin.x >= 0.0)
-  assert_true(moved.origin.x < 240.0)
+  assert_true(moved.origin.x < 260.0)
 }
 
 ///|
@@ -459,10 +496,10 @@ test "the empty tab strip is a drag handle and does not dismiss" {
   assert_true(cell.val.float.open)
   // Empty strip right of the single tab: a plain tap must not fall through to
   // the dismiss backdrop underneath the island.
-  harness.tap_at(x=720.0, y=123.0)
+  harness.tap_at(x=700.0, y=142.0)
   assert_true(cell.val.float.open)
-  let from = @core.Point::new(x=720.0, y=123.0)
-  let to = @core.Point::new(x=120.0, y=123.0)
+  let from = @core.Point::new(x=700.0, y=142.0)
+  let to = @core.Point::new(x=120.0, y=142.0)
   float_test_drag(harness, from, to)
   assert_eq(cell.val.float.x, 0.0)
   assert_true(cell.val.float.open)
@@ -472,7 +509,7 @@ test "the empty tab strip is a drag handle and does not dismiss" {
 test "tab items keep their click behavior inside the drag strip" {
   let (harness, cell) = float_test_captured_harness(float_test_base_model())
   harness.tap_text("Workspace")
-  harness.tap_text("+")
+  harness.tap_at(x=472.0, y=142.0)
   harness.tap_text("New note")
   assert_eq(cell.val.float.active_tab, "tab-n2")
   let x_before = cell.val.float.x
@@ -497,7 +534,7 @@ test "moving the island keeps the terminal grid and resize end refits it" {
     FloatHeaderDrag(Ended, -400.0, -100.0),
   )
   assert_eq(moved.float.x, 0.0)
-  assert_eq(moved.float.y, 0.0)
+  assert_eq(moved.float.y, 20.0)
   assert_true(move_commands.is_empty())
   assert_eq(moved.project.terminal_pty_rows, opened.project.terminal_pty_rows)
   assert_eq(moved.project.terminal_pty_cols, opened.project.terminal_pty_cols)
@@ -506,8 +543,8 @@ test "moving the island keeps the terminal grid and resize end refits it" {
   // Resizing ends by recomputing the grid from the new box and telling the PTY.
   let resized = update(moved, FloatResizeDrag(Started, 0.0, 0.0))
   let resized = update(resized, FloatResizeDrag(Changed, -200.0, -100.0))
-  assert_eq(resized.float.width, 704.0)
-  assert_eq(resized.float.height, 520.0)
+  assert_eq(resized.float.width, 560.0)
+  assert_eq(resized.float.height, 460.0)
   let (ended, commands) = update_full(
     resized,
     FloatResizeDrag(Ended, -200.0, -100.0),
@@ -612,14 +649,16 @@ async test "a missing index falls back to safe note filenames without collision"
 }
 
 ///|
-test "clicking outside the floating island dismisses it" {
+test "clicking outside the floating island leaves it open" {
   let (harness, cell) = float_test_captured_harness(float_test_base_model())
   harness.tap_text("Workspace")
   assert_true(cell.val.float.open)
-  assert_true(harness.has_text("Floating workspace"))
+  assert_true(harness.has_text("Note 1"))
+  // Only the band's × closes the island; a click on the window outside the
+  // frame must not dismiss it.
   harness.tap_at(x=60.0, y=400.0)
-  assert_false(cell.val.float.open)
-  assert_false(harness.has_text("Floating workspace"))
+  assert_true(cell.val.float.open)
+  assert_true(harness.has_text("Note 1"))
 }
 
 ///|
@@ -629,7 +668,7 @@ test "the Browser menu row is disabled and creates no tab" {
   harness.tap_text("Workspace")
   assert_true(cell.val.float.open)
   let tabs_before = cell.val.float.tabs.length()
-  harness.tap_text("+")
+  harness.tap_at(x=472.0, y=142.0)
   assert_true(cell.val.float.menu_open)
   assert_true(harness.has_text("Browser · Later"))
   assert_true(harness.has_text("New note"))
@@ -645,7 +684,7 @@ test "the + menu creates tabs and tab close buttons remain interactive" {
   let (harness, cell) = float_test_captured_harness(float_test_base_model())
   harness.tap_text("Workspace")
   let note_count = cell.val.float.tabs.length()
-  harness.tap_text("+")
+  harness.tap_at(x=472.0, y=142.0)
   harness.tap_text("New note")
   assert_eq(cell.val.float.tabs.length(), note_count + 1)
   let active = match float_active_tab(cell.val.float) {
@@ -653,14 +692,14 @@ test "the + menu creates tabs and tab close buttons remain interactive" {
     None => fail("expected the new note to become active")
   }
   assert_true(active.kind == FloatNote)
-  harness.tap_text("+")
+  harness.tap_at(x=650.0, y=142.0)
   harness.tap_text("New Agent conversation")
   let agent_tab = match float_active_tab(cell.val.float) {
     Some(tab) => tab
     None => fail("expected the Agent tab to become active")
   }
   assert_true(agent_tab.kind == FloatAgent)
-  harness.tap_text("+")
+  harness.tap_at(x=828.0, y=142.0)
   harness.tap_text("New terminal")
   let terminal_tab = match float_active_tab(cell.val.float) {
     Some(tab) => tab
@@ -668,8 +707,57 @@ test "the + menu creates tabs and tab close buttons remain interactive" {
   }
   assert_true(terminal_tab.kind == FloatTerminal)
   let tabs_before_close = cell.val.float.tabs.length()
-  harness.tap_text("×")
+  // The active (fourth) tab shows its close control. Find the band's own
+  // "Terminal" label — the pane header below the band draws the same word —
+  // then place the 22pt close one 6pt gap past it.
+  let label = match float_test_band_frame(
+    harness,
+    "Terminal",
+    cell.val.float.y + 44.0,
+  ) {
+    Some(frame) => frame
+    None => fail("expected the terminal tab label in the band")
+  }
+  harness.tap_at(
+    x=label.origin.x + label.size.width + 17.0,
+    y=label.origin.y + label.size.height / 2.0,
+  )
   assert_eq(cell.val.float.tabs.length(), tabs_before_close - 1)
+  assert_true(cell.val.float.open)
+}
+
+///|
+test "six tabs stay one line and switch or close from the overflow menu" {
+  // Pin the 1280x800 metrics, then open five more notes so the band holds
+  // more tabs than it shows.
+  let base = float_test_base_model()
+  ignore(float_test_harness(update(base, ToggleFloatWorkspace)))
+  let mut model = update(base, ToggleFloatWorkspace)
+  for _ in 0..<5 {
+    model = update(model, FloatNewNote)
+  }
+  assert_eq(model.float.tabs.length(), 6)
+  let (harness, cell) = float_test_captured_harness(model)
+  // Five slots: the first four tabs plus the active sixth; the fifth note is
+  // reachable only through the overflow trigger.
+  assert_true(float_test_band_frame(harness, "Note 5", 164.0) is None)
+  assert_false(harness.has_text("Note 5"))
+  // The 28pt trigger sits between the last visible tab and +.
+  harness.tap_at(x=928.0, y=142.0)
+  assert_true(cell.val.float.tabs_menu_open)
+  assert_true(harness.has_text("Note 5"))
+  harness.tap_text("Note 5")
+  assert_true(!cell.val.float.tabs_menu_open)
+  let switched = match float_active_note(cell.val.float) {
+    Some(note) => note
+    None => fail("expected an active note after the menu switch")
+  }
+  assert_eq(switched.title, "Note 5")
+  // Reopen the menu and close the now-active fifth tab from its row.
+  harness.tap_at(x=928.0, y=142.0)
+  assert_true(cell.val.float.tabs_menu_open)
+  harness.tap_at(x=974.0, y=322.0)
+  assert_eq(cell.val.float.tabs.length(), 5)
   assert_true(cell.val.float.open)
 }
 
@@ -679,22 +767,29 @@ test "Agent and Terminal tabs expose honest empty states" {
   let agent_model = update(model, FloatNewAgent)
   let agent_harness = float_test_harness(agent_model)
   assert_true(
-    agent_harness.has_text(
-      "No active Agent session. This tab reuses the current Bot and composer; send below to start the existing Agent path.",
-    ),
+    float_test_has_contains(agent_harness, "No active Agent session."),
   )
+  assert_true(float_test_has_contains(agent_harness, "existing Agent path."))
   assert_true(agent_harness.has_text("Start Chat"))
   assert_true(
-    agent_harness.has_text(
-      "Reply in this Agent conversation. Sending uses the current Bot.",
+    float_test_has_contains(
+      agent_harness,
+      "Reply in this Agent conversation.",
     ),
   )
   let terminal_model = update(agent_model, FloatNewTerminal)
   let terminal_harness = float_test_harness(terminal_model)
   assert_true(terminal_harness.has_text("no project"))
   assert_true(
-    terminal_harness.has_text(
-      "Open a project first, then open its terminal. This tab does not invent a second terminal backend.",
+    float_test_has_contains(
+      terminal_harness,
+      "Open a project first, then open its terminal.",
+    ),
+  )
+  assert_true(
+    float_test_has_contains(
+      terminal_harness,
+      "does not invent a second terminal backend.",
     ),
   )
 }
@@ -712,10 +807,15 @@ test "the overlay terminal reuses the focused PTY and stops polling when closed"
   assert_eq(opened.project.terminal_id, "sess_float")
   assert_true(terminal_should_poll(opened))
   let harness = float_test_harness(opened)
-  assert_true(harness.has_text("shared PTY"))
+  assert_false(harness.has_text("shared PTY"))
   assert_true(harness.has_text("float-demo"))
   assert_true(harness.has_text("Stop"))
-  assert_true(harness.has_text("Clear"))
+  assert_false(harness.has_text("Clear"))
+  let menu_harness = float_test_harness(
+    update(opened, FloatTerminalMenu(true)),
+  )
+  assert_true(menu_harness.has_text("Clear"))
+  assert_true(menu_harness.has_text("Close"))
   let closed = update(opened, CloseFloatWorkspace)
   assert_false(float_terminal_visible(closed))
   assert_false(closed.project.terminal_focus)

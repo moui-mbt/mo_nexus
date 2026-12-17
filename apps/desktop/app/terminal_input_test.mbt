@@ -95,11 +95,10 @@ fn focus_terminal_canvas(harness : @test_support.WidgetHarness) -> Unit raise {
 fn focus_floating_terminal_canvas(
   harness : @test_support.WidgetHarness,
 ) -> Unit raise {
-  let frame = match harness.text_frame("shared PTY") {
-    Some(frame) => frame
-    None => fail("expected the floating terminal header")
-  }
-  harness.tap_at(x=frame.origin.x + 80.0, y=frame.origin.y + 120.0)
+  // The island opens centred at (260, 120) with a 44pt band; a point well
+  // inside the full-bleed canvas focuses the terminal without depending on
+  // any chrome text.
+  harness.tap_at(x=420.0, y=300.0)
   assert_true(harness.runtime().focused_text_input().focused)
 }
 

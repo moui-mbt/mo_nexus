@@ -20,16 +20,36 @@ pub const FLOAT_WORKSPACE_NOTES_DIR : String = "notes"
 pub const FLOAT_NOTE_DEBOUNCE_MS : Int = 300
 
 ///|
-let float_min_width : Double = 480.0
+let float_min_width : Double = 560.0
 
 ///|
 let float_max_width : Double = 1024.0
 
 ///|
-let float_min_height : Double = 340.0
+let float_min_height : Double = 360.0
 
 ///|
 let float_max_height : Double = 736.0
+
+///|
+/// First-open size. The island opens centred in the live viewport so it reads
+/// as a floating panel with the workroom visible around it, not as a column
+/// pinned to the left island.
+let float_default_width : Double = 760.0
+
+///|
+let float_default_height : Double = 560.0
+
+///|
+/// Centred default geometry for the live viewport, clamped so a small window
+/// still keeps the whole island reachable.
+fn float_default_geometry() -> (Double, Double, Double, Double) {
+  let width = float_default_width
+  let height = float_default_height
+  let x = float_clamped_x(width, (ui_window_width.val - width) / 2.0)
+  let y = float_clamped_y(height, (ui_window_height.val - height) / 2.0)
+  (x, y, width, height)
+}
 
 ///|
 /// The island floats in window coordinates, not in the main content column, so
@@ -138,6 +158,14 @@ pub(all) struct FloatWorkspace {
   notes : Array[FloatNote]
   next_id : Int
   menu_open : Bool
+  /// Transient presentation state for the band and pane menus. Never written
+  /// to `workspace.json`: a restored island always opens with its menus shut.
+  tabs_menu_open : Bool
+  note_menu : String
+  terminal_menu_open : Bool
+  /// True once the geometry belongs to the user (restored from disk or first
+  /// opened). A fresh island centres itself in the live viewport on open.
+  geometry_placed : Bool
   loaded : Bool
   dragging : Bool
   drag_origin_x : Double
@@ -196,24 +224,29 @@ pub fn float_workspace_new(lang : Lang) -> FloatWorkspace {
     0,
   )
   let tab = { id: "tab-n1", kind: FloatNote, note_id: "n1" }
+  let (x, y, width, height) = float_default_geometry()
   {
     open: false,
-    x: 248.0,
-    y: 64.0,
-    width: 904.0,
-    height: 620.0,
+    x,
+    y,
+    width,
+    height,
     active_tab: tab.id,
     tabs: [tab],
     notes: [note],
     next_id: 2,
     menu_open: false,
+    tabs_menu_open: false,
+    note_menu: "",
+    terminal_menu_open: false,
+    geometry_placed: false,
     loaded: false,
     dragging: false,
     drag_origin_x: 0.0,
     drag_origin_y: 0.0,
     resizing: false,
-    resize_origin_width: 904.0,
-    resize_origin_height: 620.0,
+    resize_origin_width: width,
+    resize_origin_height: height,
     message: "",
   }
 }
@@ -433,6 +466,9 @@ pub fn float_new_note(workspace : FloatWorkspace, lang : Lang) -> FloatWorkspace
     active_tab: tab.id,
     next_id: sequence + 1,
     menu_open: false,
+    tabs_menu_open: false,
+    note_menu: "",
+    terminal_menu_open: false,
     message: "",
   }
 }
@@ -460,6 +496,9 @@ pub fn float_new_kind_tab(
       ..workspace,
       active_tab: tab.id,
       menu_open: false,
+      tabs_menu_open: false,
+      note_menu: "",
+      terminal_menu_open: false,
       message: "",
     }
     None => {
@@ -475,6 +514,9 @@ pub fn float_new_kind_tab(
         tabs,
         active_tab: tab.id,
         menu_open: false,
+        tabs_menu_open: false,
+        note_menu: "",
+        terminal_menu_open: false,
         message: "",
       }
     }
@@ -512,7 +554,15 @@ pub fn float_close_tab(
   } else {
     tabs[tabs.length() - 1].id
   }
-  { ..workspace, tabs, active_tab }
+  {
+    ..workspace,
+    tabs,
+    active_tab,
+    menu_open: false,
+    tabs_menu_open: false,
+    note_menu: "",
+    terminal_menu_open: false,
+  }
 }
 
 ///|
@@ -674,12 +724,14 @@ pub fn decode_float_workspace(
     None => ""
   }
   let next_id = @contracts.int_field_or(object, "next_id", 2).max(2)
+  let (default_x, default_y, default_width, default_height) =
+    float_default_geometry()
   Some({
     has_state: true,
-    x: float_json_double(object, "x", 248.0),
-    y: float_json_double(object, "y", 64.0),
-    width: float_json_double(object, "width", 904.0),
-    height: float_json_double(object, "height", 620.0),
+    x: float_json_double(object, "x", default_x),
+    y: float_json_double(object, "y", default_y),
+    width: float_json_double(object, "width", default_width),
+    height: float_json_double(object, "height", default_height),
     active_tab,
     tabs,
     notes,
@@ -814,12 +866,14 @@ pub async fn read_float_restore_in(
           }
         }
       }
+      let (default_x, default_y, default_width, default_height) =
+        float_default_geometry()
       {
         has_state: state_exists || !notes.is_empty(),
-        x: 248.0,
-        y: 64.0,
-        width: 904.0,
-        height: 620.0,
+        x: default_x,
+        y: default_y,
+        width: default_width,
+        height: default_height,
         active_tab: if tabs.is_empty() { "" } else { tabs[0].id },
         tabs,
         notes,

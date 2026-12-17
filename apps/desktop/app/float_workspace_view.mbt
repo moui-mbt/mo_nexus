@@ -2,30 +2,72 @@
 /// Floating workspace presentation. The overlay is a sibling of the shell, not
 /// a page: it never changes the route, reuses the workroom's Agent model and
 /// the focused terminal's PTY view, and owns only local note presentation.
+///
+/// Layout: one 44pt band (drag handle, flat tabs, +, close) over a hairline,
+/// then the pane. Note and terminal panes sit directly on the island surface;
+/// the island itself carries the one elevation shadow of the shell.
 
 ///|
-let float_header_height : Double = 42.0
+let float_band_height : Double = 44.0
 
 ///|
-let float_tab_row_height : Double = 32.0
+let float_hairline : Double = 1.0
 
 ///|
-let float_tab_gap : Double = 4.0
+let float_terminal_status_height : Double = 32.0
 
 ///|
-let float_tab_min_width : Double = 88.0
+let float_note_padding : Double = 16.0
 
 ///|
-let float_tab_max_width : Double = 150.0
+let float_frame_radius : Double = 10.0
 
 ///|
-let float_body_padding : Double = 14.0
+let float_tab_gap : Double = 2.0
+
+///|
+let float_tab_width_max : Double = 176.0
+
+///|
+/// Five tabs fit the band; beyond that the first four (plus the active tab
+/// when it is further right) collapse the rest into the overflow menu.
+let float_tab_max_visible : Int = 5
+
+///|
+let float_band_handle_width : Double = 20.0
+
+///|
+let float_band_edge_inset : Double = 12.0
+
+///|
+let float_control : Double = 28.0
+
+///|
+let float_band_gap_before_close : Double = 8.0
+
+///|
+let float_band_gap_before_plus : Double = 2.0
 
 ///|
 let float_menu_width : Double = 214.0
 
 ///|
-let float_menu_height : Double = 176.0
+let float_menu_height : Double = 184.0
+
+///|
+let float_tabs_menu_width : Double = 224.0
+
+///|
+let float_note_menu_width : Double = 156.0
+
+///|
+let float_terminal_menu_width : Double = 172.0
+
+///|
+let float_resize_hit : Double = 28.0
+
+///|
+let float_resize_inset : Double = 8.0
 
 ///|
 fn float_compact_theme() -> @core.Theme {
@@ -33,34 +75,45 @@ fn float_compact_theme() -> @core.Theme {
   base
   .with_layout_scale({
     ..base.layout_scale,
-    control_height: 24.0,
-    control_padding_x: 6.0,
+    control_height: 26.0,
+    control_padding_x: 8.0,
   })
-  .with_typography({ ..base.typography, control: ui_font(11.0, 500), })
+  .with_typography({ ..base.typography, control: ui_font(12.0, 500), })
+}
+
+///|
+fn float_tab_theme(active : Bool) -> @core.Theme {
+  let base = float_compact_theme()
+  base.with_typography({
+    ..base.typography,
+    control: ui_font(if active { 13.0 } else { 12.0 }, if active { 600 } else {
+      500
+    }),
+  })
 }
 
 ///|
 fn float_tab_button_style(active : Bool) -> @views.ButtonStyle {
   let transparent = transparent_brush()
   let normal = @views.new_control_state_style(
-    foreground=if active { ui_text_color() } else { ui_muted() },
+    foreground=if active { ui_ink() } else { ui_muted() },
     background=transparent,
-    radius=4.0,
+    radius=3.0,
   )
   let hovered = @views.new_control_state_style(
     foreground=ui_text_color(),
     background=@core.Brush::solid(ui_hover()),
-    radius=4.0,
+    radius=3.0,
   )
   let pressed = @views.new_control_state_style(
     foreground=ui_text_color(),
     background=@core.Brush::solid(ui_selected()),
-    radius=4.0,
+    radius=3.0,
   )
   let disabled = @views.new_control_state_style(
     foreground=ui_dim(),
     background=transparent,
-    radius=4.0,
+    radius=3.0,
   )
   @views.ButtonStyle::new(normal~, hovered~, pressed~, disabled~)
 }
@@ -69,24 +122,24 @@ fn float_tab_button_style(active : Bool) -> @views.ButtonStyle {
 fn float_close_tab_button_style() -> @views.ButtonStyle {
   let transparent = transparent_brush()
   let normal = @views.new_control_state_style(
-    foreground=ui_dim(),
+    foreground=ui_muted(),
     background=transparent,
-    radius=4.0,
+    radius=3.0,
   )
   let hovered = @views.new_control_state_style(
     foreground=ui_danger(),
     background=@core.Brush::solid(ui_danger().multiply_alpha(0.08)),
-    radius=4.0,
+    radius=3.0,
   )
   let pressed = @views.new_control_state_style(
     foreground=ui_danger(),
     background=@core.Brush::solid(ui_danger().multiply_alpha(0.14)),
-    radius=4.0,
+    radius=3.0,
   )
   let disabled = @views.new_control_state_style(
     foreground=ui_dim(),
     background=transparent,
-    radius=4.0,
+    radius=3.0,
   )
   @views.ButtonStyle::new(normal~, hovered~, pressed~, disabled~)
 }
@@ -97,22 +150,22 @@ fn float_header_button_style() -> @views.ButtonStyle {
   let normal = @views.new_control_state_style(
     foreground=ui_muted(),
     background=transparent,
-    radius=4.0,
+    radius=3.0,
   )
   let hovered = @views.new_control_state_style(
     foreground=ui_text_color(),
     background=@core.Brush::solid(ui_hover()),
-    radius=4.0,
+    radius=3.0,
   )
   let pressed = @views.new_control_state_style(
     foreground=ui_text_color(),
     background=@core.Brush::solid(ui_selected()),
-    radius=4.0,
+    radius=3.0,
   )
   let disabled = @views.new_control_state_style(
     foreground=ui_dim(),
     background=transparent,
-    radius=4.0,
+    radius=3.0,
   )
   @views.ButtonStyle::new(normal~, hovered~, pressed~, disabled~)
 }
@@ -127,22 +180,22 @@ fn float_plus_button_style(active : Bool) -> @views.ButtonStyle {
     } else {
       transparent
     },
-    radius=4.0,
+    radius=3.0,
   )
   let hovered = @views.new_control_state_style(
     foreground=ui_ink(),
     background=@core.Brush::solid(ui_hover()),
-    radius=4.0,
+    radius=3.0,
   )
   let pressed = @views.new_control_state_style(
     foreground=ui_ink(),
     background=@core.Brush::solid(ui_selected()),
-    radius=4.0,
+    radius=3.0,
   )
   let disabled = @views.new_control_state_style(
     foreground=ui_dim(),
     background=transparent,
-    radius=4.0,
+    radius=3.0,
   )
   @views.ButtonStyle::new(normal~, hovered~, pressed~, disabled~)
 }
@@ -278,189 +331,251 @@ fn float_tab_label(
 }
 
 ///|
-fn float_tab_icon(tab : FloatTab) -> @style.IconName {
-  match tab.kind {
-    FloatNote => @style.IconName::FileMarkdown
-    FloatAgent => @style.IconName::Chat
-    FloatTerminal => @style.IconName::CodeInline
+/// Tabs that keep a slot in the band. Up to five fit; with more, four are
+/// shown plus the active tab when it sits past the fourth slot.
+fn float_visible_tabs(workspace : FloatWorkspace) -> Array[FloatTab] {
+  let tabs = workspace.tabs
+  let count = tabs.length()
+  if count <= float_tab_max_visible {
+    return tabs.copy()
   }
+  let mut active_index = -1
+  let mut index = 0
+  for tab in tabs {
+    if tab.id == workspace.active_tab {
+      active_index = index
+    }
+    index = index + 1
+  }
+  let visible : Array[FloatTab] = []
+  let mut cursor = 0
+  while cursor < float_tab_max_visible - 1 && cursor < count {
+    visible.push(tabs[cursor])
+    cursor = cursor + 1
+  }
+  if active_index >= float_tab_max_visible - 1 && active_index < count {
+    visible.push(tabs[active_index])
+  }
+  visible
 }
 
 ///|
+fn float_tab_overflow(workspace : FloatWorkspace) -> Bool {
+  workspace.tabs.length() > float_tab_max_visible
+}
+
+///|
+/// Width of one band tab: the band is shared between the handle, the tabs, the
+/// overflow trigger, + and the close control, so tabs shrink with the island
+/// instead of wrapping.
+fn float_tab_metric_width(
+  workspace : FloatWorkspace,
+  width : Double,
+) -> Double {
+  let count = float_visible_tabs(workspace).length()
+  if count == 0 {
+    return 0.0
+  }
+  let overflow = if float_tab_overflow(workspace) {
+    float_control + float_tab_gap
+  } else {
+    0.0
+  }
+  // Handle + tabs + overflow trigger + + + close + the fixed gaps. The tab
+  // gaps are subtracted before the split so the rounded-off slack never pushes
+  // + into the close control.
+  let fixed = float_band_handle_width +
+    float_band_edge_inset +
+    float_control +
+    float_band_gap_before_close +
+    float_control +
+    float_band_gap_before_plus +
+    overflow
+  let area = (width - fixed - float_tab_gap * (count - 1).to_double()).max(
+    0.0,
+  )
+  (area / count.to_double()).clamp(min=64.0, max=float_tab_width_max)
+}
+
+///|
+fn float_tabs_total_width(
+  workspace : FloatWorkspace,
+  width : Double,
+) -> Double {
+  let count = float_visible_tabs(workspace).length()
+  if count == 0 {
+    return 0.0
+  }
+  count.to_double() * float_tab_metric_width(workspace, width) +
+  float_tab_gap * (count - 1).to_double()
+}
+
+///|
+fn float_band_overflow_x(workspace : FloatWorkspace, width : Double) -> Double {
+  float_band_handle_width + float_tabs_total_width(workspace, width) +
+  float_tab_gap
+}
+
+///|
+fn float_band_plus_x(workspace : FloatWorkspace, width : Double) -> Double {
+  let base = float_band_handle_width + float_tabs_total_width(workspace, width)
+  let overflow = if float_tab_overflow(workspace) {
+    float_control + float_tab_gap
+  } else {
+    0.0
+  }
+  base + overflow + float_band_gap_before_plus
+}
+
+///|
+fn float_band_close_x(width : Double) -> Double {
+  width - float_band_edge_inset - float_control
+}
+
+///|
+/// One flat tab: icon and label on the band, a 2pt ink underline when active,
+/// and a close control that appears for the active or hovered tab only.
 fn float_tab_view(
   model : Model,
   tab : FloatTab,
   tab_width : Double,
 ) -> @moui.View[Msg] {
   let active = model.float.active_tab == tab.id
+  let hovered = model.hover_row == "float-tab:" + tab.id
   let label = float_tab_label(model.float, tab, model.lang)
-  let compact = float_compact_theme()
-  let select_width = (tab_width - 30.0).max(44.0)
-  let select = @views.button(
+  let text_width = (tab_width - 66.0).max(24.0)
+  let parts : Array[@moui.View[Msg]] = [
+    lucide_icon(
+      float_tab_lucide(tab),
+      size=14.0,
+      color=if active { ui_ink() } else { ui_muted() },
+    ),
+    @views.text(
       label,
-      on_click=FloatSelectTab(tab.id),
-      style=float_tab_button_style(active),
-      icon=Some(float_tab_icon(tab)),
-      width=select_width,
-      height=24.0,
+      width=text_width,
+      align=@core.TextAlign::TextStart,
+      ellipsis=true,
     )
-    .theme(compact)
-    .semantics_role(@core.SemanticsRole::Tab)
-    .semantics_selected(selected=active)
-    .accessibility_label(tr(model.lang, "Open tab ", "打开标签 ") + label)
-  let close = @views.button(
-      "×",
-      on_click=FloatCloseTab(tab.id),
-      style=float_close_tab_button_style(),
-      width=20.0,
-      height=22.0,
+    .font(ui_font(if active { 13.0 } else { 12.0 }, if active { 600 } else {
+      500
+    }))
+    .foreground(if active { ui_ink() } else { ui_muted() }),
+  ]
+  if active || hovered {
+    parts.push(
+      @views.button(
+        "",
+        on_click=FloatCloseTab(tab.id),
+        style=float_close_tab_button_style(),
+        icon=Some(@style.IconName::Close),
+        width=22.0,
+        height=22.0,
+      )
+      .theme(float_compact_theme())
+      .accessibility_label(tr(model.lang, "Close tab ", "关闭标签 ") + label),
     )
-    .theme(compact)
-    .accessibility_label(tr(model.lang, "Close tab ", "关闭标签 ") + label)
-  let border = if active { Some(ui_edge(ui_border())) } else { None }
-  @views.container(
-    @views.row([select, close], spacing=0.0, align=@style.CrossAlign::Center),
-    width=tab_width,
-    height=30.0,
-    background=if active { ui_selected() } else { clear_color() },
-    corner_radius=4.0,
-    border~,
-    padding=0.0,
+  }
+  let row = @views.row(parts, spacing=6.0, align=@style.CrossAlign::Center)
+  let placed : Array[@views.Placed[Msg]] = []
+  if hovered {
+    placed.push(
+      @views.place(
+        container(
+          @views.empty(),
+          width=(tab_width - 4.0).max(0.0),
+          height=36.0,
+          background=ui_hover(),
+          corner_radius=3.0,
+          padding=0.0,
+        ),
+        x=2.0,
+        y=4.0,
+        width=(tab_width - 4.0).max(0.0),
+        height=36.0,
+      ),
+    )
+  }
+  placed.push(
+    @views.place(
+      @views.padding_xy(row, horizontal=8.0),
+      x=0.0,
+      y=0.0,
+      width=tab_width,
+      height=float_band_height,
+    ),
   )
-  .on_tap(FloatSelectTab(tab.id))
+  if active {
+    placed.push(
+      @views.place(
+        container(
+          @views.empty(),
+          width=(tab_width - 24.0).max(0.0),
+          height=2.0,
+          background=ui_ink(),
+          corner_radius=1.0,
+          padding=0.0,
+        ),
+        x=12.0,
+        y=(float_band_height - 2.0).max(0.0),
+        width=(tab_width - 24.0).max(0.0),
+        height=2.0,
+      ),
+    )
+  }
+  @views.stage(width=tab_width, height=float_band_height, placed)
+  // The tab is one click target: its right-edge close zone wins over select.
+  // A plain `.on_tap` would swallow clicks aimed at the nested close control,
+  // so the hit point decides which action runs.
+  .on_tap_with_frame(fn(position, frame) {
+    let local_x = position.x - frame.origin.x
+    if (active || hovered) && local_x >= tab_width - 34.0 {
+      FloatCloseTab(tab.id)
+    } else {
+      FloatSelectTab(tab.id)
+    }
+  })
+  .on_hover(fn(over) { HoverRow("float-tab:" + tab.id, over) })
+  .focusable()
+  .on_key(fn(event) {
+    if float_key_activates(event) {
+      FloatSelectTab(tab.id)
+    } else if event.pressed &&
+      (event.key == "Backspace" || event.key == "Delete") {
+      // Keyboard close: focus a tab and delete it, without a permanent ×.
+      FloatCloseTab(tab.id)
+    } else {
+      FloatNoop
+    }
+  })
+  .semantics_role(@core.SemanticsRole::Tab)
+  .semantics_selected(selected=active)
+  .accessibility_label(tr(model.lang, "Open tab ", "打开标签 ") + label)
   .cursor(@core.CursorStyle::Icon(@core.CursorIcon::CursorPointer))
 }
 
 ///|
-fn float_tabs_per_row(inner_width : Double) -> Int32 {
-  let count = ((inner_width + float_tab_gap) /
-  (float_tab_min_width + float_tab_gap)).to_int()
-  if count < 1 {
-    1
-  } else {
-    count
+/// One Lucide mark per tab kind, drawn at the band's hairline weight.
+fn float_tab_lucide(tab : FloatTab) -> String {
+  match tab.kind {
+    FloatNote => "file-text"
+    FloatAgent => "message-circle"
+    FloatTerminal => "terminal"
   }
 }
 
 ///|
-fn float_tab_rows(workspace : FloatWorkspace, inner_width : Double) -> Int32 {
-  let count = workspace.tabs.length()
-  if count == 0 {
-    return 0
-  }
-  let per_row = float_tabs_per_row(inner_width)
-  let rows = (count + per_row - 1) / per_row
-  rows
-}
-
-///|
-fn float_tabs_height(
-  workspace : FloatWorkspace,
-  inner_width : Double,
-) -> Double {
-  float_tab_rows(workspace, inner_width).to_double() * float_tab_row_height
-}
-
-///|
-fn float_tabs_view(model : Model, inner_width : Double) -> @moui.View[Msg] {
-  let per_row = float_tabs_per_row(inner_width)
-  let rows : Array[@moui.View[Msg]] = []
-  let count = model.float.tabs.length()
-  let mut index = 0
-  while index < count {
-    let row_tabs : Array[@moui.View[Msg]] = []
-    let end = (index + per_row).min(count)
-    let slots = end - index
-    let width = if slots > 1 {
-      ((inner_width - float_tab_gap * (slots - 1).to_double()) /
-      slots.to_double()).clamp(min=float_tab_min_width, max=float_tab_max_width)
-    } else {
-      float_tab_max_width
-    }
-    let mut cursor = index
-    while cursor < end {
-      row_tabs.push(float_tab_view(model, model.float.tabs[cursor], width))
-      cursor = cursor + 1
-    }
-    rows.push(
-      @views.row(
-        row_tabs,
-        spacing=float_tab_gap,
-        align=@style.CrossAlign::Start,
-      ).frame(width=inner_width, height=float_tab_row_height),
-    )
-    index = end
-  }
-  @views.column(rows, spacing=0.0).frame(
-    width=inner_width,
-    height=float_tabs_height(model.float, inner_width),
-  )
-}
-
-///|
-fn float_header(model : Model, width : Double) -> @moui.View[Msg] {
-  let compact = float_compact_theme()
-  let active_label = match float_active_tab(model.float) {
-    Some(tab) => float_tab_label(model.float, tab, model.lang)
-    None => tr(model.lang, "No open tab", "尚无标签")
-  }
-  let plus = @views.button(
-      "+",
-      on_click=FloatMenu(!model.float.menu_open),
-      style=float_plus_button_style(model.float.menu_open),
-      width=26.0,
-      height=24.0,
-    )
-    .theme(compact)
-    .accessibility_label(tr(model.lang, "New tab", "新建标签"))
-  let close = @views.button(
-      "",
-      on_click=CloseFloatWorkspace,
-      style=float_header_button_style(),
-      icon=Some(@style.IconName::Close),
-      width=24.0,
-      height=24.0,
-    )
-    .theme(compact)
-    .accessibility_label(
-      tr(model.lang, "Close floating workspace", "关闭浮岛工作区"),
-    )
-  let content = @views.row(
-    [
-      lucide_icon("panel-right", size=14.0, color=ui_muted()),
-      @views.text(
-        tr(model.lang, "Floating workspace", "浮岛工作区"),
-        align=@core.TextAlign::TextStart,
-      )
-      .font(ui_font(13.0, 600))
-      .foreground(ui_text_color()),
-      @views.text(
-        tr(model.lang, "beside Chat", "在对话旁"),
-        align=@core.TextAlign::TextStart,
-      )
-      .font(ui_font(9.0, 400))
-      .foreground(ui_dim()),
-      @views.spacer(weight=1.0),
-      @views.text(
-        active_label,
-        width=160.0,
-        align=@core.TextAlign::TextEnd,
-        wrap=false,
-      )
-      .font(ui_font(9.0, 500))
-      .foreground(ui_muted()),
-      plus,
-      close,
-    ],
-    spacing=8.0,
-    align=@style.CrossAlign::Center,
-  ).frame(width=(width - 24.0).max(0.0), height=float_header_height)
-  @views.container(
-    @views.padding_xy(content, horizontal=12.0),
-    width~,
-    height=float_header_height,
-    background=ui_surface_alt(),
-    corner_radius=10.0,
+/// The single 44pt band. The handle and the blank stretch drag the island;
+/// tabs, +, » and × never start a drag. Every control is a 28pt ghost that
+/// only gains a wash on hover.
+fn float_band(model : Model, width : Double) -> @moui.View[Msg] {
+  let workspace = model.float
+  let plus_x = float_band_plus_x(workspace, width)
+  let close_x = float_band_close_x(width)
+  let handle = @views.container(
+    lucide_icon("more-vertical", size=14.0, color=ui_dim()),
+    width=float_band_handle_width,
+    height=float_band_height,
+    background=clear_color(),
     padding=0.0,
   )
   .on_drag(fn(event) {
@@ -476,12 +591,128 @@ fn float_header(model : Model, width : Double) -> @moui.View[Msg] {
     ),
   )
   .accessibility_label(
-    tr(
-      model.lang,
-      "Drag floating workspace header",
-      "拖动浮岛工作区标题栏",
+    tr(model.lang, "Drag floating workspace", "拖动浮岛工作区"),
+  )
+  let placed : Array[@views.Placed[Msg]] = [
+    @views.place(
+      handle,
+      x=0.0,
+      y=0.0,
+      width=float_band_handle_width,
+      height=float_band_height,
+    ),
+  ]
+  let tabs = float_visible_tabs(workspace)
+  let tab_width = float_tab_metric_width(workspace, width)
+  let mut tab_index = 0
+  for tab in tabs {
+    placed.push(
+      @views.place(
+        float_tab_view(model, tab, tab_width),
+        x=float_band_handle_width +
+        tab_index.to_double() * (tab_width + float_tab_gap),
+        y=0.0,
+        width=tab_width,
+        height=float_band_height,
+      ),
+    )
+    tab_index = tab_index + 1
+  }
+  if float_tab_overflow(workspace) {
+    let overflow = @views.button(
+      "",
+      on_click=FloatTabsMenu(!workspace.tabs_menu_open),
+      style=float_plus_button_style(workspace.tabs_menu_open),
+      icon=Some(@style.IconName::Ellipsis),
+      width=float_control,
+      height=float_control,
+    )
+    .theme(float_compact_theme())
+    .accessibility_label(tr(model.lang, "More tabs", "更多标签"))
+    placed.push(
+      @views.place(
+        overflow,
+        x=float_band_overflow_x(workspace, width),
+        y=(float_band_height - float_control) / 2.0,
+        width=float_control,
+        height=float_control,
+      ),
+    )
+  }
+  let plus = @views.button(
+      "",
+      on_click=FloatMenu(!workspace.menu_open),
+      style=float_plus_button_style(workspace.menu_open),
+      icon=Some(@style.IconName::Plus),
+      width=float_control,
+      height=float_control,
+    )
+    .theme(float_compact_theme())
+    .accessibility_label(tr(model.lang, "New tab", "新建标签"))
+  placed.push(
+    @views.place(
+      plus,
+      x=plus_x,
+      y=(float_band_height - float_control) / 2.0,
+      width=float_control,
+      height=float_control,
     ),
   )
+  let drag_start = (plus_x + float_control + float_band_gap_before_plus).min(
+    close_x - 4.0,
+  )
+  let drag_width = (close_x - float_band_gap_before_close - drag_start).max(0.0)
+  if drag_width > 0.0 {
+    placed.push(
+      @views.place(
+        @views.container(
+          @views.empty(),
+          width=drag_width,
+          height=float_band_height,
+          background=clear_color(),
+          padding=0.0,
+        )
+        .on_drag(fn(event) {
+          FloatHeaderDrag(event.phase, event.translation.x, event.translation.y)
+        })
+        .cursor(
+          @core.CursorStyle::Icon(
+            if model.float.dragging {
+              @core.CursorIcon::CursorGrabbing
+            } else {
+              @core.CursorIcon::CursorGrab
+            },
+          ),
+        ),
+        x=drag_start,
+        y=0.0,
+        width=drag_width,
+        height=float_band_height,
+      ),
+    )
+  }
+  let close = @views.button(
+      "",
+      on_click=CloseFloatWorkspace,
+      style=float_header_button_style(),
+      icon=Some(@style.IconName::Close),
+      width=float_control,
+      height=float_control,
+    )
+    .theme(float_compact_theme())
+    .accessibility_label(
+      tr(model.lang, "Close floating workspace", "关闭浮岛工作区"),
+    )
+  placed.push(
+    @views.place(
+      close,
+      x=close_x,
+      y=(float_band_height - float_control) / 2.0,
+      width=float_control,
+      height=float_control,
+    ),
+  )
+  @views.stage(width~, height=float_band_height, placed)
 }
 
 ///|
@@ -494,9 +725,10 @@ fn float_menu_button(
     label,
     on_click=msg,
     style=float_menu_button_style(),
+    theme=float_compact_theme(),
     icon=Some(icon),
     width=float_menu_width - 20.0,
-    height=30.0,
+    height=28.0,
     label_align=@core.TextAlign::TextStart,
   ).semantics_role(@core.SemanticsRole::MenuItem)
 }
@@ -504,11 +736,12 @@ fn float_menu_button(
 ///|
 fn float_menu(model : Model) -> @moui.View[Msg] {
   let browser = @views.button(
-      tr(model.lang, "Browser · Later", "浏览器 · 即将支持 / Later"),
+      tr(model.lang, "Browser · Later", "浏览器 · 即将支持"),
       style=float_menu_disabled_style(),
+      theme=float_compact_theme(),
       icon=Some(@style.IconName::Eye),
       width=float_menu_width - 20.0,
-      height=30.0,
+      height=28.0,
       label_align=@core.TextAlign::TextStart,
     )
     .disabled(disabled=true)
@@ -531,8 +764,8 @@ fn float_menu(model : Model) -> @moui.View[Msg] {
             tr(model.lang, "New", "新建"),
             align=@core.TextAlign::TextStart,
           )
-          .font(ui_font(9.0, 600))
-          .foreground(ui_dim()),
+          .font(ui_font(12.0, 600))
+          .foreground(ui_muted()),
           float_menu_button(
             tr(model.lang, "New note", "新建笔记"),
             @style.IconName::FileNew,
@@ -567,6 +800,78 @@ fn float_menu(model : Model) -> @moui.View[Msg] {
 }
 
 ///|
+/// Overflow menu for the tab band: every open tab can be switched to or
+/// closed here, so a crowded band stays one line and keyboard users can still
+/// reach every tab.
+fn float_tabs_menu(model : Model) -> @moui.View[Msg] {
+  let rows : Array[@moui.View[Msg]] = []
+  for tab in model.float.tabs {
+    let active = model.float.active_tab == tab.id
+    let label = float_tab_label(model.float, tab, model.lang)
+    let select = @views.button(
+        label,
+        on_click=FloatSelectTab(tab.id),
+        style=float_tab_button_style(active),
+        theme=float_tab_theme(active),
+        width=float_tabs_menu_width - 56.0,
+        height=26.0,
+        label_align=@core.TextAlign::TextStart,
+        ellipsis=true,
+      )
+      .semantics_role(@core.SemanticsRole::MenuItem)
+      .accessibility_label(tr(model.lang, "Switch to ", "切换到 ") + label)
+    let close = @views.button(
+        "",
+        on_click=FloatCloseTab(tab.id),
+        style=float_close_tab_button_style(),
+        icon=Some(@style.IconName::Close),
+        width=24.0,
+        height=24.0,
+      )
+      .theme(float_compact_theme())
+      .accessibility_label(tr(model.lang, "Close tab ", "关闭标签 ") + label)
+    rows.push(
+      @views.row(
+        [select, close, @views.spacer(weight=1.0)],
+        spacing=2.0,
+        align=@style.CrossAlign::Center,
+      ).frame(width=float_tabs_menu_width - 16.0, height=26.0),
+    )
+  }
+  let height = 8.0 +
+    20.0 +
+    rows.length().to_double() * 26.0 +
+    (rows.length() - 1).to_double() * 2.0 +
+    8.0
+  @views.container(
+    @views.padding(
+      @views.column(
+        [
+          @views.text(
+            tr(model.lang, "Tabs", "标签"),
+            align=@core.TextAlign::TextStart,
+          )
+          .font(ui_font(12.0, 600))
+          .foreground(ui_muted()),
+          @views.column(rows, spacing=2.0, align=@style.CrossAlign::Start),
+        ],
+        spacing=4.0,
+        align=@style.CrossAlign::Start,
+      ),
+      8.0,
+    ),
+    width=float_tabs_menu_width,
+    height=height,
+    background=ui_surface(),
+    corner_radius=5.0,
+    border=Some(ui_edge(ui_border())),
+    padding=0.0,
+  )
+  .semantics_role(@core.SemanticsRole::Menu)
+  .accessibility_label(tr(model.lang, "Tabs menu", "标签菜单"))
+}
+
+///|
 fn float_empty_state(
   model : Model,
   width : Double,
@@ -578,7 +883,7 @@ fn float_empty_state(
         tr(model.lang, "No open tabs", "尚无打开标签"),
         align=@core.TextAlign::TextStart,
       )
-      .font(ui_font(18.0, 600))
+      .font(ui_font(18.0, 650))
       .foreground(ui_text_color()),
       @views.text(
         tr(
@@ -611,13 +916,77 @@ fn float_empty_state(
 ///|
 fn float_note_state(note : FloatNote, lang : Lang) -> (String, @core.Color) {
   match note.state {
-    FloatNoteSaved => (tr(lang, "Saved", "已保存"), ui_dim())
+    FloatNoteSaved => (tr(lang, "Saved", "已保存"), ui_muted())
     FloatNoteSaving => (tr(lang, "Saving…", "正在保存…"), ui_muted())
     FloatNoteFailed(_) => (tr(lang, "Save failed", "保存失败"), ui_danger())
   }
 }
 
 ///|
+/// Borderless title field: the note title is content, not a form input, so it
+/// keeps no box, no edge and no fill.
+fn float_note_title_style() -> @style.TextFieldStyle {
+  let normal = @views.new_control_state_style(
+    foreground=ui_text_color(),
+    background=transparent_brush(),
+    radius=0.0,
+  )
+  let focused = @views.new_control_state_style(
+    foreground=ui_text_color(),
+    background=transparent_brush(),
+    radius=0.0,
+  )
+  let disabled = @views.new_control_state_style(
+    foreground=ui_muted(),
+    background=transparent_brush(),
+    radius=0.0,
+  )
+  @style.TextFieldStyle::new(
+    normal~,
+    focused~,
+    disabled~,
+    placeholder_color=ui_muted(),
+    cursor_color=ui_accent(),
+    font=ui_font(18.0, 650),
+  )
+}
+
+///|
+fn float_note_block_label(note : FloatNote) -> String {
+  @richtext.markdown_editor_active_block_label(
+    note.session.source(),
+    note.selection,
+  )
+}
+
+///|
+fn float_note_inline_active(note : FloatNote, marker : String) -> Bool {
+  @richtext.markdown_editor_inline_marker_pair_at_caret(
+    note.session.source(),
+    note.selection.caret,
+    marker,
+  ) is Some(_)
+}
+
+///|
+fn float_note_heading_short(label : String) -> String {
+  match label {
+    "Heading 1" => "H1"
+    "Heading 2" => "H2"
+    "Heading 3" => "H3"
+    _ => "H"
+  }
+}
+
+///|
+fn float_note_list_short(label : String) -> String {
+  match label {
+    "Bullet list" => "•"
+    "Ordered list" => "1."
+    "Task list" => "☑"
+    _ => "•"
+  }
+}
 
 ///|
 fn float_note_toolbar_control(
@@ -638,6 +1007,25 @@ fn float_note_toolbar_control(
 }
 
 ///|
+fn float_note_toolbar_icon_control(
+  icon : @style.IconName,
+  accessibility : String,
+  msg : Msg,
+  width : Double,
+  active : Bool,
+) -> @moui.View[Msg] {
+  @views.button(
+    "",
+    on_click=msg,
+    style=float_note_toolbar_button_style(active),
+    theme=float_note_toolbar_theme(),
+    icon=Some(icon),
+    width~,
+    height=26.0,
+  ).accessibility_label(accessibility)
+}
+
+///|
 fn float_note_toolbar(
   model : Model,
   note : FloatNote,
@@ -645,113 +1033,196 @@ fn float_note_toolbar(
 ) -> @moui.View[Msg] {
   let lang = model.lang
   let format = command => FloatNoteCommand(note.id, command)
-  let heading_1 = float_note_toolbar_control(
-    "H1",
-    tr(lang, "Heading 1", "一级标题"),
-    format(@richtext.MarkdownEditorCommand::Heading(1)),
-    28.0,
-    false,
+  let block = float_note_block_label(note)
+  let heading_active = block == "Heading 1" ||
+    block == "Heading 2" ||
+    block == "Heading 3"
+  let list_active = block == "Bullet list" ||
+    block == "Ordered list" ||
+    block == "Task list"
+  let heading = float_note_toolbar_control(
+    float_note_heading_short(block) + " ▾",
+    tr(lang, "Paragraph style", "段落样式"),
+    FloatNoteMenu(if model.float.note_menu == "heading" { "" } else { "heading" }),
+    44.0,
+    heading_active,
   )
-  let heading_2 = float_note_toolbar_control(
-    "H2",
-    tr(lang, "Heading 2", "二级标题"),
-    format(@richtext.MarkdownEditorCommand::Heading(2)),
-    28.0,
-    false,
-  )
-  let heading_3 = float_note_toolbar_control(
-    "H3",
-    tr(lang, "Heading 3", "三级标题"),
-    format(@richtext.MarkdownEditorCommand::Heading(3)),
-    28.0,
-    false,
+  let list = float_note_toolbar_control(
+    float_note_list_short(block) + " ▾",
+    tr(lang, "List style", "列表样式"),
+    FloatNoteMenu(if model.float.note_menu == "list" { "" } else { "list" }),
+    40.0,
+    list_active,
   )
   let bold = float_note_toolbar_control(
     "B",
     tr(lang, "Bold, Cmd or Ctrl+B", "粗体，Cmd 或 Ctrl+B"),
     format(@richtext.MarkdownEditorCommand::Bold),
-    26.0,
-    false,
+    24.0,
+    float_note_inline_active(note, "**"),
   )
   let italic = float_note_toolbar_control(
     "I",
     tr(lang, "Italic, Cmd or Ctrl+I", "斜体，Cmd 或 Ctrl+I"),
     format(@richtext.MarkdownEditorCommand::Italic),
-    26.0,
-    false,
+    24.0,
+    float_note_inline_active(note, "*"),
   )
-  let bullet = float_note_toolbar_control(
-    "•",
-    tr(lang, "Unordered list", "无序列表"),
-    format(@richtext.MarkdownEditorCommand::BulletList),
-    26.0,
-    false,
-  )
-  let ordered = float_note_toolbar_control(
-    "1.",
-    tr(lang, "Ordered list", "有序列表"),
-    format(@richtext.MarkdownEditorCommand::OrderedList),
-    30.0,
-    false,
-  )
-  let quote = float_note_toolbar_control(
-    "Q",
+  let quote = float_note_toolbar_icon_control(
+    @style.IconName::Quote,
     tr(lang, "Quote", "引用"),
     format(@richtext.MarkdownEditorCommand::Quote),
     26.0,
-    false,
+    block == "Quote",
   )
-  let code = float_note_toolbar_control(
-    "`",
+  let code = float_note_toolbar_icon_control(
+    @style.IconName::CodeInline,
     tr(lang, "Inline code", "行内代码"),
     format(@richtext.MarkdownEditorCommand::Code),
     26.0,
-    false,
+    float_note_inline_active(note, "`"),
   )
-  let code_block = float_note_toolbar_control(
-    "{}",
-    tr(lang, "Code block", "代码块"),
-    format(@richtext.MarkdownEditorCommand::CodeBlock),
-    30.0,
-    false,
-  )
-  let link = float_note_toolbar_control(
-    tr(lang, "Link", "链接"),
+  let link = float_note_toolbar_icon_control(
+    @style.IconName::Link,
     tr(lang, "Insert link", "插入链接"),
     format(@richtext.MarkdownEditorCommand::Link),
-    40.0,
-    false,
+    26.0,
+    @richtext.markdown_editor_link_context(
+      note.session.source(),
+      note.selection,
+    ) is Some(_),
   )
   let source = float_note_toolbar_control(
-    tr(lang, "Markdown", "Markdown"),
+    tr(lang, "Source", "源码"),
     if note.source_mode {
       tr(lang, "Show formatted notes", "显示排版笔记")
     } else {
       tr(lang, "Show Markdown source", "显示 Markdown 源码")
     },
     FloatNoteSourceMode(note.id, !note.source_mode),
-    72.0,
+    50.0,
     note.source_mode,
   )
   @views.row(
     [
-      heading_1,
-      heading_2,
-      heading_3,
+      heading,
+      list,
       bold,
       italic,
-      bullet,
-      ordered,
       quote,
       code,
-      code_block,
       link,
       @views.spacer(weight=1.0),
       source,
     ],
-    spacing=3.0,
+    spacing=4.0,
     align=@style.CrossAlign::Center,
   ).frame(width~, height=28.0)
+}
+
+///|
+fn float_note_menu_item(
+  label : String,
+  msg : Msg,
+  active : Bool,
+) -> @moui.View[Msg] {
+  @views.button(
+    label,
+    on_click=msg,
+    style=float_note_toolbar_button_style(active),
+    theme=float_note_toolbar_theme(),
+    width=float_note_menu_width - 16.0,
+    height=26.0,
+    label_align=@core.TextAlign::TextStart,
+  ).semantics_role(@core.SemanticsRole::MenuItem)
+}
+
+///|
+fn float_note_heading_menu(model : Model, note : FloatNote) -> @moui.View[Msg] {
+  let lang = model.lang
+  let block = float_note_block_label(note)
+  let paragraph = float_note_menu_item(
+    tr(lang, "Paragraph", "正文"),
+    FloatNoteCommand(note.id, @richtext.MarkdownEditorCommand::Paragraph),
+    block == "Paragraph",
+  )
+  let rows : Array[@moui.View[Msg]] = [paragraph]
+  let mut level = 1
+  while level <= 3 {
+    rows.push(
+      float_note_menu_item(
+        "H" + level.to_string(),
+        FloatNoteCommand(
+          note.id,
+          @richtext.MarkdownEditorCommand::Heading(level),
+        ),
+        block == "Heading " + level.to_string(),
+      ),
+    )
+    level = level + 1
+  }
+  @views.container(
+    @views.padding(
+      @views.column(rows, spacing=2.0, align=@style.CrossAlign::Start),
+      6.0,
+    ),
+    width=float_note_menu_width,
+    height=124.0,
+    background=ui_surface(),
+    corner_radius=5.0,
+    border=Some(ui_edge(ui_border())),
+    padding=0.0,
+  )
+  .semantics_role(@core.SemanticsRole::Menu)
+  .accessibility_label(tr(model.lang, "Paragraph style menu", "段落样式菜单"))
+}
+
+///|
+fn float_note_list_menu(model : Model, note : FloatNote) -> @moui.View[Msg] {
+  let lang = model.lang
+  let block = float_note_block_label(note)
+  let items = [
+    (
+      tr(lang, "Bullet list", "无序列表"),
+      @richtext.MarkdownEditorCommand::BulletList,
+      "Bullet list",
+    ),
+    (
+      tr(lang, "Ordered list", "有序列表"),
+      @richtext.MarkdownEditorCommand::OrderedList,
+      "Ordered list",
+    ),
+    (
+      tr(lang, "Task list", "任务列表"),
+      @richtext.MarkdownEditorCommand::TaskList,
+      "Task list",
+    ),
+  ]
+  let rows : Array[@moui.View[Msg]] = []
+  for item in items {
+    let (label, command, kind) = item
+    rows.push(
+      float_note_menu_item(
+        label,
+        FloatNoteCommand(note.id, command),
+        block == kind,
+      ),
+    )
+  }
+  @views.container(
+    @views.padding(
+      @views.column(rows, spacing=2.0, align=@style.CrossAlign::Start),
+      6.0,
+    ),
+    width=float_note_menu_width,
+    height=96.0,
+    background=ui_surface(),
+    corner_radius=5.0,
+    border=Some(ui_edge(ui_border())),
+    padding=0.0,
+  )
+  .semantics_role(@core.SemanticsRole::Menu)
+  .accessibility_label(tr(model.lang, "List style menu", "列表样式菜单"))
 }
 
 ///|
@@ -761,58 +1232,51 @@ fn float_note_pane(
   width : Double,
   height : Double,
 ) -> @moui.View[Msg] {
-  let (state_label, state_tone) = float_note_state(note, model.lang)
-  let title_width = (width - 160.0).max(180.0)
+  let lang = model.lang
+  let (state_label, state_tone) = float_note_state(note, lang)
+  let inner_width = (width - float_note_padding * 2.0).max(0.0)
+  let title_width = (inner_width - 88.0).max(80.0)
   let title_row = @views.row(
     [
-      lucide_icon("file-text", size=13.0, color=ui_dim()),
       @views.text_field(
         note.title,
         on_input=fn(value) { FloatNoteTitleDraft(value) },
-        placeholder=tr(model.lang, "Note title", "笔记标题"),
-        style=ui_field_style(),
+        placeholder=tr(model.lang, "Untitled note", "未命名笔记"),
+        style=float_note_title_style(),
         width=title_width,
-        height=30.0,
-      ).accessibility_label(tr(model.lang, "Note title", "笔记标题")),
+        height=32.0,
+      )
+      .accessibility_label(
+        tr(model.lang, "Note title", "笔记标题") +
+        " · " +
+        note.file_name,
+      ),
       @views.spacer(weight=1.0),
       @views.text(
         state_label,
-        width=90.0,
+        width=76.0,
         align=@core.TextAlign::TextEnd,
         wrap=false,
       )
-      .font(ui_font(9.0, 500))
+      .font(ui_font(12.0, 500))
       .foreground(state_tone),
     ],
     spacing=8.0,
     align=@style.CrossAlign::Center,
-  ).frame(width~, height=30.0)
-  let meta_row = @views.row(
-    [
-      ui_mono(note.file_name, 9.5),
-      @views.spacer(weight=1.0),
-      @views.text(
-        tr(
-          model.lang,
-          "local · one file per note",
-          "本地 · 每条笔记一个文件",
-        ),
-        align=@core.TextAlign::TextEnd,
-      )
-      .font(ui_font(9.0, 400))
-      .foreground(ui_dim()),
-    ],
-    spacing=8.0,
-    align=@style.CrossAlign::Center,
-  ).frame(width~, height=14.0)
-  let message_extra = if model.float.message != "" { 18.0 } else { 0.0 }
-  let toolbar = float_note_toolbar(model, note, width)
-  let reserve = 30.0 + 14.0 + 28.0 + 16.0 + 24.0 + message_extra
-  let editor_height = (height - reserve).max(80.0)
-  let editor_font = if note.source_mode {
-    mono_font(11.5, 400)
+  ).frame(width=inner_width, height=32.0)
+  let toolbar = float_note_toolbar(model, note, inner_width)
+  let has_message = model.float.message != ""
+  let message_y = 32.0 + 6.0 + 28.0 + 8.0
+  let editor_y = if has_message {
+    message_y + 18.0 + 8.0
   } else {
-    ui_font(13.0, 400)
+    message_y
+  }
+  let editor_height = (height - editor_y).max(80.0)
+  let editor_font = if note.source_mode {
+    mono_font_lh(12.5, 400, 20.0)
+  } else {
+    ui_font_lh(13.0, 400, 22.0)
   }
   let editor = @richtext.controlled_markdown_session_editor(
     session=note.session,
@@ -831,15 +1295,15 @@ fn float_note_pane(
         "用 Markdown 书写，排版即时呈现。",
       )
     },
-    size=@core.Size::new(width~, height=editor_height),
+    size=@core.Size::new(width=inner_width, height=editor_height),
     font=editor_font,
     foreground=ui_text_color(),
-    placeholder_color=ui_dim(),
-    background=@core.Brush::solid(ui_surface_alt()),
-    border=Some(ui_edge(ui_border())),
-    focused_border=Some(ui_edge(ui_accent())),
+    placeholder_color=ui_muted(),
+    background=transparent_brush(),
+    border=None,
+    focused_border=None,
     cursor_color=ui_accent(),
-    corner_radius=4.0,
+    corner_radius=0.0,
     source_mode=note.source_mode,
     on_selection_change=Some(fn(caret, selection) {
       FloatNoteSelection(note.id, caret, selection)
@@ -847,33 +1311,51 @@ fn float_note_pane(
     visible_viewport_height=editor_height,
     key=Some("float-note-editor:" + note.id),
   ).accessibility_label(tr(model.lang, "Note content", "笔记正文"))
-  let path = match float_note_path_in(float_notes_dir(), note.file_name) {
-    Some(value) => value
-    None => note.file_name
-  }
-  let children : Array[@moui.View[Msg]] = [title_row, meta_row, toolbar]
-  if model.float.message != "" {
-    children.push(
-      @views.text(
-        model.float.message,
-        width~,
-        align=@core.TextAlign::TextStart,
-        wrap=false,
-      )
-      .font(ui_font(9.0, 400))
-      .foreground(ui_danger()),
+  // The editor is placed first so the title row and toolbar paint above it.
+  // The island is not a modal and does not move focus on open.
+  let placed : Array[@views.Placed[Msg]] = [
+    @views.place(
+      editor,
+      x=float_note_padding,
+      y=editor_y,
+      width=inner_width,
+      height=editor_height,
+    ),
+    @views.place(
+      title_row,
+      x=float_note_padding,
+      y=0.0,
+      width=inner_width,
+      height=32.0,
+    ),
+    @views.place(
+      toolbar,
+      x=float_note_padding,
+      y=32.0 + 6.0,
+      width=inner_width,
+      height=28.0,
+    ),
+  ]
+  if has_message {
+    placed.push(
+      @views.place(
+        @views.text(
+          model.float.message,
+          width=inner_width,
+          align=@core.TextAlign::TextStart,
+          wrap=false,
+          ellipsis=true,
+        )
+        .font(ui_font(12.0, 400))
+        .foreground(ui_danger()),
+        x=float_note_padding,
+        y=message_y,
+        width=inner_width,
+        height=18.0,
+      ),
     )
   }
-  children.push(editor)
-  children.push(
-    @views.text(path, width~, align=@core.TextAlign::TextStart, wrap=false)
-    .font(mono_font(8.5, 400))
-    .foreground(ui_dim()),
-  )
-  @views.column(children, spacing=8.0, align=@style.CrossAlign::Start).frame(
-    width~,
-    height~,
-  )
+  @views.stage(width~, height~, placed)
 }
 
 ///|
@@ -914,7 +1396,7 @@ fn float_agent_status(model : Model) -> (String, @core.Color) {
           } else {
             (record.state, ui_success())
           }
-        None => (tr(model.lang, "no session", "无会话"), ui_dim())
+        None => (tr(model.lang, "no session", "无会话"), ui_muted())
       }
   }
 }
@@ -952,14 +1434,13 @@ fn float_agent_message_entry(
   width : Double,
 ) -> @moui.View[Msg] {
   let when = workroom_clock(message.created_at)
-  let (label, role, tone, body_tone, font_size) = if message.role ==
+  let (label, role, tone, body_tone) = if message.role ==
     @contracts.CHAT_MESSAGE_ROLE_USER {
     (
       tr(model.lang, "You", "你"),
       tr(model.lang, "started the work", "发起工作"),
       ui_text_color(),
       ui_text_color(),
-      11.5,
     )
   } else if message.role == @contracts.CHAT_MESSAGE_ROLE_ASSISTANT {
     (
@@ -967,10 +1448,9 @@ fn float_agent_message_entry(
       tr(model.lang, "agent", "智能体"),
       ui_text_color(),
       ui_text_color(),
-      11.5,
     )
   } else {
-    (tr(model.lang, "System", "系统"), "", ui_dim(), ui_muted(), 9.5)
+    (tr(model.lang, "System", "系统"), "", ui_muted(), ui_muted())
   }
   let body = if message.role == @contracts.CHAT_MESSAGE_ROLE_ASSISTANT {
     chat_visible_body(model, message.id, message.body)
@@ -982,16 +1462,18 @@ fn float_agent_message_entry(
       @views.row(
         [
           @views.text(label, align=@core.TextAlign::TextStart)
-          .font(ui_font(9.5, 620))
+          .font(ui_font(12.0, 620))
           .foreground(tone),
           @views.text(role, align=@core.TextAlign::TextStart)
-          .font(ui_font(8.5, 400))
-          .foreground(ui_dim()),
+          .font(ui_font(12.0, 400))
+          .foreground(ui_muted()),
           @views.spacer(weight=1.0),
           if when == "" {
-            ui_meta("")
+            @views.empty()
           } else {
-            ui_mono(when, 8.0)
+            @views.text(when, align=@core.TextAlign::TextEnd)
+            .font(mono_font(12.0, 400))
+            .foreground(ui_muted())
           },
         ],
         spacing=6.0,
@@ -1003,7 +1485,7 @@ fn float_agent_message_entry(
         align=@core.TextAlign::TextStart,
         wrap=true,
       )
-      .font(ui_font(font_size, 400))
+      .font(ui_font(13.0, 400))
       .foreground(body_tone),
     ],
     spacing=4.0,
@@ -1027,32 +1509,38 @@ fn float_agent_pane(
   }
   let header = @views.row(
     [
-      lucide_icon("message-circle", size=13.0, color=ui_muted()),
+      lucide_icon("message-circle", size=14.0, color=ui_muted()),
       @views.text(bot.name, align=@core.TextAlign::TextStart)
-      .font(ui_font(11.0, 620))
+      .font(ui_font(12.0, 600))
       .foreground(ui_text_color()),
       @views.text(
         title,
         width=(width - 250.0).max(80.0),
         align=@core.TextAlign::TextStart,
         wrap=false,
+        ellipsis=true,
       )
-      .font(ui_font(9.0, 400))
-      .foreground(ui_dim()),
+      .font(ui_font(12.0, 400))
+      .foreground(ui_muted()),
       @views.spacer(weight=1.0),
-      ui_state_pill(status, status_tone),
-      ui_mono(session_label, 8.5),
+      ui_dot(status_tone),
+      @views.text(status, align=@core.TextAlign::TextEnd)
+      .font(ui_font(12.0, 500))
+      .foreground(status_tone),
+      @views.text(session_label, align=@core.TextAlign::TextEnd)
+      .font(mono_font(12.0, 400))
+      .foreground(ui_muted()),
     ],
     spacing=8.0,
     align=@style.CrossAlign::Center,
-  ).frame(width~, height=24.0)
+  ).frame(width~, height=28.0)
   let session_active = float_agent_session_active(model)
   let needs_session = !session_active
   let notice_height = if needs_session { 58.0 } else { 0.0 }
   // Reserve the header, two hairlines, the composer and action row, the
   // optional empty-session notice, and every 8pt column gap. Reserving only
   // the controls themselves lets the action row spill past the overlay edge.
-  let fixed_height = if needs_session { 198.0 } else { 132.0 }
+  let fixed_height = if needs_session { 216.0 } else { 150.0 }
   let transcript_height = (height - fixed_height).max(36.0)
   let transcript_children : Array[@moui.View[Msg]] = []
   match chat {
@@ -1077,8 +1565,8 @@ fn float_agent_pane(
             align=@core.TextAlign::TextStart,
             wrap=true,
           )
-          .font(ui_font(11.0, 400))
-          .foreground(ui_dim()),
+          .font(ui_font(12.0, 400))
+          .foreground(ui_muted()),
         )
       } else {
         for message in model.chat_messages {
@@ -1091,13 +1579,12 @@ fn float_agent_pane(
       }
       if model.chat_loading_older && !model.chat_messages.is_empty() {
         transcript_children.push(
-          ui_meta(
-            tr(
-              model.lang,
-              "Loading more messages...",
-              "正在加载更多消息...",
-            ),
-          ),
+          @views.text(
+            tr(model.lang, "Loading more messages...", "正在加载更多消息..."),
+            align=@core.TextAlign::TextStart,
+          )
+          .font(ui_font(12.0, 400))
+          .foreground(ui_muted()),
         )
       }
       if chat_turn_is_streaming(model) {
@@ -1109,15 +1596,16 @@ fn float_agent_pane(
                   tr(model.lang, "Thought", "思考"),
                   align=@core.TextAlign::TextStart,
                 )
-                .font(ui_font(9.0, 570))
-                .foreground(ui_dim()),
+                .font(ui_font(12.0, 570))
+                .foreground(ui_muted()),
                 @views.text(
                   ui_truncate(model.chat_live_thinking, width, 10.0),
                   width~,
                   align=@core.TextAlign::TextStart,
                   wrap=false,
+                  ellipsis=true,
                 )
-                .font(ui_font(10.0, 400))
+                .font(ui_font(12.0, 400))
                 .foreground(ui_muted()),
               ],
               spacing=3.0,
@@ -1127,7 +1615,12 @@ fn float_agent_pane(
         } else if model.chat_live_answer == "" &&
           chat_session_active(model.chat_session_state) {
           transcript_children.push(
-            ui_meta(tr(model.lang, "Thinking...", "思考中...")),
+            @views.text(
+              tr(model.lang, "Thinking...", "思考中..."),
+              align=@core.TextAlign::TextStart,
+            )
+            .font(ui_font(12.0, 400))
+            .foreground(ui_muted()),
           )
         }
         if model.chat_live_answer != "" {
@@ -1143,7 +1636,7 @@ fn float_agent_pane(
                   bot.name + tr(model.lang, " · live", " · 实时"),
                   align=@core.TextAlign::TextStart,
                 )
-                .font(ui_font(9.5, 620))
+                .font(ui_font(12.0, 620))
                 .foreground(ui_text_color()),
                 @views.text(
                   visible_answer,
@@ -1151,7 +1644,7 @@ fn float_agent_pane(
                   align=@core.TextAlign::TextStart,
                   wrap=true,
                 )
-                .font(ui_font(11.5, 400))
+                .font(ui_font(13.0, 400))
                 .foreground(ui_text_color()),
               ],
               spacing=4.0,
@@ -1172,7 +1665,7 @@ fn float_agent_pane(
             align=@core.TextAlign::TextStart,
             wrap=true,
           )
-          .font(ui_font(9.5, 400))
+          .font(ui_font(12.0, 400))
           .foreground(ui_warning()),
         )
       }
@@ -1188,7 +1681,7 @@ fn float_agent_pane(
             align=@core.TextAlign::TextStart,
             wrap=true,
           )
-          .font(ui_font(10.0, 400))
+          .font(ui_font(12.0, 400))
           .foreground(ui_muted()),
         )
       }
@@ -1200,7 +1693,7 @@ fn float_agent_pane(
             align=@core.TextAlign::TextStart,
             wrap=true,
           )
-          .font(ui_font(10.0, 400))
+          .font(ui_font(12.0, 400))
           .foreground(ui_muted()),
         )
       }
@@ -1217,7 +1710,7 @@ fn float_agent_pane(
             wrap=true,
           )
           .font(ui_font(12.0, 400))
-          .foreground(ui_dim()),
+          .foreground(ui_muted()),
         )
       } else {
         transcript_children.push(
@@ -1227,7 +1720,7 @@ fn float_agent_pane(
             align=@core.TextAlign::TextStart,
             wrap=true,
           )
-          .font(ui_font(12.0, 400))
+          .font(ui_font(13.0, 400))
           .foreground(ui_text_color()),
         )
       }
@@ -1276,8 +1769,8 @@ fn float_agent_pane(
       tr(model.lang, "↵ send · same session", "↵ 发送 · 同一会话"),
       align=@core.TextAlign::TextStart,
     )
-    .font(ui_font(9.0, 400))
-    .foreground(ui_dim()),
+    .font(ui_font(12.0, 400))
+    .foreground(ui_muted()),
   )
   composer_actions.push(@views.spacer(weight=1.0))
   let children : Array[@moui.View[Msg]] = [header, ui_divider_soft()]
@@ -1316,7 +1809,7 @@ fn float_agent_pane(
                 align=@core.TextAlign::TextStart,
                 wrap=true,
               )
-              .font(ui_font(9.5, 400))
+              .font(ui_font(12.0, 400))
               .foreground(ui_muted()),
               @views.spacer(weight=1.0),
               notice_action,
@@ -1349,6 +1842,20 @@ fn float_agent_pane(
 }
 
 ///|
+fn float_terminal_tone(state : TerminalState) -> @core.Color {
+  match state {
+    TerminalClosed => ui_dim()
+    TerminalOpening => ui_warning()
+    TerminalRunning => ui_accent()
+    TerminalEnded => ui_warning()
+    TerminalFailed => ui_danger()
+  }
+}
+
+///|
+/// Terminal pane: one 32pt status row on top of a full-bleed canvas. Stop is
+/// only present while the PTY runs; Clear, Close, Open and Reconnect live in
+/// the ⋯ menu. The shared-PTY note and session id are gone from the chrome.
 fn float_terminal_pane(
   model : Model,
   width : Double,
@@ -1360,19 +1867,24 @@ fn float_terminal_pane(
         [
           @views.row(
             [
-              lucide_icon("terminal", size=13.0, color=ui_dim()),
+              lucide_icon("terminal", size=14.0, color=ui_muted()),
               @views.text(
                 tr(model.lang, "Terminal", "终端"),
                 align=@core.TextAlign::TextStart,
               )
-              .font(ui_font(11.0, 620))
+              .font(ui_font(12.0, 600))
               .foreground(ui_text_color()),
               @views.spacer(weight=1.0),
-              ui_state_pill(tr(model.lang, "no project", "无项目"), ui_dim()),
+              @views.text(
+                tr(model.lang, "no project", "无项目"),
+                align=@core.TextAlign::TextEnd,
+              )
+              .font(ui_font(12.0, 500))
+              .foreground(ui_muted()),
             ],
             spacing=8.0,
             align=@style.CrossAlign::Center,
-          ).frame(width~, height=24.0),
+          ).frame(width~, height=28.0),
           ui_divider_soft(),
           @views.text(
             tr(
@@ -1384,7 +1896,7 @@ fn float_terminal_pane(
             align=@core.TextAlign::TextStart,
             wrap=true,
           )
-          .font(ui_font(12.0, 400))
+          .font(ui_font(13.0, 400))
           .foreground(ui_muted()),
           if model.float.message == "" {
             @views.empty()
@@ -1395,7 +1907,7 @@ fn float_terminal_pane(
               align=@core.TextAlign::TextStart,
               wrap=true,
             )
-            .font(ui_font(10.0, 400))
+            .font(ui_font(12.0, 400))
             .foreground(ui_warning())
           },
         ],
@@ -1403,122 +1915,178 @@ fn float_terminal_pane(
         align=@style.CrossAlign::Start,
       ).frame(width~, height~)
     Some(record) => {
-      let (status, state_tone) = (
-        terminal_state_label(model.project.terminal_state, model.lang),
-        terminal_state_tone(model.project.terminal_state),
-      )
-      let session_label = if model.project.terminal_id == "" {
-        tr(model.lang, "(none)", "（无）")
+      let running = model.project.terminal_state == TerminalRunning
+      let tone = float_terminal_tone(model.project.terminal_state)
+      let status = if model.project.terminal_error != "" {
+        model.project.terminal_error
       } else {
-        terminal_session_label(model.project.terminal_id)
+        terminal_state_label(model.project.terminal_state, model.lang)
       }
-      let header = @views.row(
-        [
-          lucide_icon("terminal", size=13.0, color=ui_muted()),
-          @views.text(record.name, align=@core.TextAlign::TextStart)
-          .font(ui_font(11.0, 620))
-          .foreground(ui_text_color()),
-          @views.text(
-            tr(model.lang, "shared PTY", "共享 PTY"),
-            align=@core.TextAlign::TextStart,
-          )
-          .font(ui_font(9.0, 400))
-          .foreground(ui_dim()),
-          @views.spacer(weight=1.0),
-          ui_state_pill(status, state_tone),
-          ui_mono(session_label, 8.5),
-        ],
-        spacing=8.0,
-        align=@style.CrossAlign::Center,
-      ).frame(width~, height=24.0)
-      let children : Array[@moui.View[Msg]] = [header, ui_divider_soft()]
-      let transcript_height = terminal_float_transcript_height(model, height)
-      children.push(
-        terminal_canvas_surface(
-          model,
-          width~,
-          height=transcript_height,
-          label=tr(model.lang, "Floating terminal", "浮窗终端"),
-        ),
-      )
-      if model.project.terminal_error != "" {
-        children.push(
-          @views.text(
-            model.project.terminal_error,
-            width~,
-            align=@core.TextAlign::TextStart,
-            wrap=true,
-          )
-          .font(ui_font(9.5, 400))
-          .foreground(ui_danger()),
+      let actions : Array[@moui.View[Msg]] = []
+      if running {
+        actions.push(
+          @views.button(
+            tr(model.lang, "Stop", "停止"),
+            on_click=ProjectTerminalStop,
+            style=danger_button_style(),
+            width=52.0,
+            height=26.0,
+          ).theme(float_compact_theme()),
+        )
+      } else if model.project.terminal_state == TerminalClosed {
+        actions.push(
+          @views.button(
+            tr(model.lang, "Open", "打开"),
+            on_click=FloatOpenTerminal,
+            style=primary_button_style(ui_ink()),
+            width=52.0,
+            height=26.0,
+          ).theme(float_compact_theme()),
         )
       }
-      let controls : Array[@moui.View[Msg]] = []
-      match model.project.terminal_state {
-        TerminalClosed =>
-          controls.push(
-            ui_primary(
-              tr(model.lang, "Open terminal", "打开终端"),
-              FloatOpenTerminal,
-            ),
-          )
-        TerminalOpening =>
-          controls.push(
-            @views.text(
-              tr(model.lang, "Opening…", "正在打开…"),
-              align=@core.TextAlign::TextStart,
-            )
-            .font(ui_font(9.5, 500))
-            .foreground(ui_warning()),
-          )
-        TerminalRunning =>
-          controls.push(
-            ui_danger_ghost(
-              tr(model.lang, "Stop", "停止"),
-              ProjectTerminalStop,
-            ),
-          )
-        TerminalEnded | TerminalFailed =>
-          controls.push(
-            ui_danger_ghost(
-              tr(model.lang, "Reconnect", "重新连接"),
-              FloatTerminalReconnect,
-            ),
-          )
-      }
-      controls.push(
-        ui_ghost_small(tr(model.lang, "Clear", "清空"), ProjectTerminalClear),
-      )
-      controls.push(
-        ui_ghost_small(tr(model.lang, "Close", "关闭"), ProjectTerminalClose),
-      )
-      controls.push(@views.spacer(weight=1.0))
-      children.push(
-        @views.row(controls, spacing=6.0, align=@style.CrossAlign::Center).frame(
-          width~,
-          height=28.0,
+      actions.push(
+        @views.button(
+          "",
+          on_click=FloatTerminalMenu(!model.float.terminal_menu_open),
+          style=float_plus_button_style(model.float.terminal_menu_open),
+          icon=Some(@style.IconName::Ellipsis),
+          width=float_control,
+          height=float_control,
+        )
+        .theme(float_compact_theme())
+        .accessibility_label(
+          tr(model.lang, "Terminal actions", "终端操作"),
         ),
       )
-      children.push(
+      let status_children : Array[@moui.View[Msg]] = [
+        @views.text(record.name, align=@core.TextAlign::TextStart)
+        .font(ui_font(12.0, 600))
+        .foreground(ui_text_color()),
+        ui_dot(tone),
         @views.text(
-          tr(
-            model.lang,
-            "Click to focus · type directly · Ctrl+C interrupts · Cmd+C copies · wheel/Shift+PageUp/PageDown scrolls history",
-            "点击聚焦 · 直接输入 · Ctrl+C 中断 · Cmd+C 复制 · 滚轮/Shift+PageUp/PageDown 浏览历史",
-          ),
-          width~,
+          status,
+          width=(width - 290.0).max(80.0),
           align=@core.TextAlign::TextStart,
-          wrap=true,
+          wrap=false,
+          ellipsis=true,
         )
-        .font(ui_font(9.0, 400))
-        .foreground(ui_dim()),
+        .font(ui_font(12.0, 500))
+        .foreground(
+          if model.project.terminal_error != "" {
+            ui_danger()
+          } else {
+            tone
+          },
+        ),
+        @views.spacer(weight=1.0),
+      ]
+      for action in actions {
+        status_children.push(action)
+      }
+      let status_row = @views.padding_xy(
+        @views.row(
+          status_children,
+          spacing=8.0,
+          align=@style.CrossAlign::Center,
+        ).frame(width=(width - 24.0).max(0.0), height=float_terminal_status_height),
+        horizontal=12.0,
       )
-      @views.column(children, spacing=8.0, align=@style.CrossAlign::Start).frame(
+      let canvas = terminal_canvas_full_bleed(
+        model,
         width~,
         height~,
+        corner_radius=float_frame_radius,
+        label=tr(model.lang, "Floating terminal", "浮窗终端"),
       )
+      @views.stage(width~, height~, [
+        @views.place(canvas, x=0.0, y=0.0, width~, height~),
+        @views.place(
+          status_row,
+          x=0.0,
+          y=0.0,
+          width~,
+          height=float_terminal_status_height,
+        ),
+      ])
     }
   }
+}
+
+///|
+fn float_terminal_menu_item(label : String, msg : Msg) -> @moui.View[Msg] {
+  @views.button(
+    label,
+    on_click=msg,
+    style=float_menu_button_style(),
+    theme=float_compact_theme(),
+    width=float_terminal_menu_width - 16.0,
+    height=28.0,
+    label_align=@core.TextAlign::TextStart,
+  ).semantics_role(@core.SemanticsRole::MenuItem)
+}
+
+///|
+fn float_terminal_menu_items(model : Model) -> Int {
+  let base = 2
+  match model.project.terminal_state {
+    TerminalClosed | TerminalEnded | TerminalFailed => base + 1
+    _ => base
+  }
+}
+
+///|
+fn float_terminal_menu_height(model : Model) -> Double {
+  12.0 + float_terminal_menu_items(model).to_double() * 30.0
+}
+
+///|
+fn float_terminal_menu(model : Model) -> @moui.View[Msg] {
+  let items : Array[@moui.View[Msg]] = []
+  match model.project.terminal_state {
+    TerminalClosed =>
+      items.push(
+        float_terminal_menu_item(
+          tr(model.lang, "Open terminal", "打开终端"),
+          FloatOpenTerminal,
+        ),
+      )
+    TerminalEnded | TerminalFailed =>
+      items.push(
+        float_terminal_menu_item(
+          tr(model.lang, "Reconnect", "重新连接"),
+          FloatTerminalReconnect,
+        ),
+      )
+    _ => ()
+  }
+  items.push(
+    float_terminal_menu_item(
+      tr(model.lang, "Clear", "清空"),
+      ProjectTerminalClear,
+    ),
+  )
+  items.push(
+    float_terminal_menu_item(
+      tr(model.lang, "Close", "关闭"),
+      ProjectTerminalClose,
+    ),
+  )
+  @views.container(
+    @views.padding(
+      @views.column(items, spacing=2.0, align=@style.CrossAlign::Start),
+      6.0,
+    ),
+    width=float_terminal_menu_width,
+    height=float_terminal_menu_height(model),
+    background=ui_surface(),
+    corner_radius=5.0,
+    border=Some(ui_edge(ui_border())),
+    padding=0.0,
+  )
+  .semantics_role(@core.SemanticsRole::Menu)
+  .accessibility_label(
+    tr(model.lang, "Terminal actions menu", "终端操作菜单"),
+  )
 }
 
 ///|
@@ -1527,37 +2095,45 @@ fn float_body(
   width : Double,
   height : Double,
 ) -> @moui.View[Msg] {
-  let inner_width = (width - float_body_padding * 2.0).max(0.0)
-  let inner_height = (height - float_body_padding * 2.0).max(0.0)
-  let body = match float_active_tab(model.float) {
+  let inner_width = (width - float_note_padding * 2.0).max(0.0)
+  let inner_height = (height - float_note_padding * 2.0).max(0.0)
+  match float_active_tab(model.float) {
     Some(tab) =>
       match tab.kind {
         FloatNote =>
           match float_note_by_id(model.float, tab.note_id) {
-            Some(note) =>
-              float_note_pane(model, note, inner_width, inner_height)
-            None => float_empty_state(model, inner_width, inner_height)
+            Some(note) => float_note_pane(model, note, width, height)
+            None =>
+              @views.padding(
+                float_empty_state(model, inner_width, inner_height),
+                float_note_padding,
+              )
           }
-        FloatAgent => float_agent_pane(model, inner_width, inner_height)
-        FloatTerminal => float_terminal_pane(model, inner_width, inner_height)
+        FloatAgent =>
+          @views.padding(
+            float_agent_pane(model, inner_width, inner_height),
+            float_note_padding,
+          )
+        FloatTerminal => float_terminal_pane(model, width, height)
       }
-    None => float_empty_state(model, inner_width, inner_height)
+    None =>
+      @views.padding(
+        float_empty_state(model, inner_width, inner_height),
+        float_note_padding,
+      )
   }
-  @views.container(
-    @views.padding(body, float_body_padding),
-    width~,
-    height~,
-    background=clear_color(),
-    padding=0.0,
-  )
 }
 
 ///|
 fn float_resize_corner(model : Model) -> @moui.View[Msg] {
   @views.container(
-    lucide_icon("maximize", size=10.0, color=ui_dim()),
-    width=18.0,
-    height=18.0,
+    @views.icon_svg(
+      "<svg viewBox=\"0 0 24 24\"><path d=\"M19 5 L5 19 M19 11 L11 19 M19 17 L17 19\"/></svg>",
+      size=14.0,
+      color=ui_dim(),
+    ),
+    width=float_resize_hit,
+    height=float_resize_hit,
     background=clear_color(),
     corner_radius=3.0,
     padding=0.0,
@@ -1575,81 +2151,131 @@ fn float_resize_corner(model : Model) -> @moui.View[Msg] {
 fn float_workspace_overlay(model : Model) -> @moui.View[Msg] {
   let width = model.float.width
   let height = model.float.height
-  let inner_width = (width - 24.0).max(0.0)
-  let tabs_height = float_tabs_height(model.float, inner_width)
-  let body_y = float_header_height + 1.0 + tabs_height
-  let body_height = (height - body_y).max(0.0)
+  let body_y = float_band_height + float_hairline
+  let body_height = (height - body_y - float_hairline).max(0.0)
   let placed : Array[@views.Placed[Msg]] = [
+    // The pane comes first in the stage so the band paints above it; the
+    // overlay never traps focus, so the shell and Chat stay usable while open.
     @views.place(
-      float_header(model, width),
+      float_body(model, width - float_hairline * 2.0, body_height),
+      x=float_hairline,
+      y=body_y,
+      width=(width - float_hairline * 2.0).max(0.0),
+      height=body_height,
+    ),
+    @views.place(
+      float_band(model, width),
       x=0.0,
       y=0.0,
       width~,
-      height=float_header_height,
+      height=float_band_height,
     ),
-    @views.place(ui_divider(), x=0.0, y=float_header_height, width~, height=1.0),
+    @views.place(
+      ui_divider_soft(),
+      x=0.0,
+      y=float_band_height,
+      width~,
+      height=float_hairline,
+    ),
   ]
-  if tabs_height > 0.0 {
-    // The whole tab band is a drag handle beside the header: pressing its
-    // empty area moves the island, while the tabs keep their own click and
-    // close behavior. This also keeps a press on the strip from falling
-    // through to the dismiss backdrop below the island.
-    let strip = @views.padding_xy(
-      float_tabs_view(model, inner_width),
-      horizontal=12.0,
-    )
-    .on_drag(fn(event) {
-      FloatHeaderDrag(event.phase, event.translation.x, event.translation.y)
-    })
-    .cursor(
-      @core.CursorStyle::Icon(
-        if model.float.dragging {
-          @core.CursorIcon::CursorGrabbing
-        } else {
-          @core.CursorIcon::CursorGrab
-        },
-      ),
-    )
+  if ui_is_dark() {
+    // Dark surface sits only 1.09:1 from paper, so the frame gains a 1pt
+    // bright top edge instead of a brighter panel.
     placed.push(
       @views.place(
-        strip,
-        x=0.0,
-        y=float_header_height + 1.0,
-        width~,
-        height=tabs_height,
+        container(
+          @views.empty(),
+          width=(width - 20.0).max(0.0),
+          height=float_hairline,
+          background=@core.Color::rgba(
+            r=236.0 / 255.0,
+            g=231.0 / 255.0,
+            b=220.0 / 255.0,
+            a=0.14,
+          ),
+          corner_radius=0.5,
+          padding=0.0,
+        ),
+        x=10.0,
+        y=0.0,
+        width=(width - 20.0).max(0.0),
+        height=float_hairline,
       ),
     )
   }
-  placed.push(
-    @views.place(
-      float_body(model, width, body_height),
-      x=0.0,
-      y=body_y,
-      width~,
-      height=body_height,
-    ),
-  )
   if model.float.menu_open {
-    // Anchor the menu to the "+" that opened it: right edge on the plus,
-    // dropping just below the header instead of into the tab strip.
-    let plus_right = width - 12.0 - 24.0 - 8.0
+    let plus_x = float_band_plus_x(model.float, width)
     placed.push(
       @views.place(
         float_menu(model),
-        x=(plus_right - float_menu_width).max(12.0),
-        y=float_header_height + 6.0,
+        x=(plus_x).min(width - float_menu_width - 12.0).max(12.0),
+        y=body_y,
         width=float_menu_width,
         height=float_menu_height,
+      ),
+    )
+  }
+  if model.float.tabs_menu_open {
+    let overflow_x = float_band_overflow_x(model.float, width)
+    placed.push(
+      @views.place(
+        float_tabs_menu(model),
+        x=(overflow_x).min(width - float_tabs_menu_width - 12.0).max(12.0),
+        y=body_y,
+        width=float_tabs_menu_width,
+        height=(
+          12.0 +
+          20.0 +
+          model.float.tabs.length().to_double() * 28.0
+        ),
+      ),
+    )
+  }
+  match float_active_note(model.float) {
+    Some(note) =>
+      match model.float.note_menu {
+        "heading" =>
+          placed.push(
+            @views.place(
+              float_note_heading_menu(model, note),
+              x=float_hairline + float_note_padding,
+              y=body_y + 32.0 + 6.0 + 28.0 + 4.0,
+              width=float_note_menu_width,
+              height=124.0,
+            ),
+          )
+        "list" =>
+          placed.push(
+            @views.place(
+              float_note_list_menu(model, note),
+              x=float_hairline + float_note_padding + 44.0 + 4.0,
+              y=body_y + 32.0 + 6.0 + 28.0 + 4.0,
+              width=float_note_menu_width,
+              height=96.0,
+            ),
+          )
+        _ => ()
+      }
+    None => ()
+  }
+  if model.float.terminal_menu_open {
+    placed.push(
+      @views.place(
+        float_terminal_menu(model),
+        x=(width - float_terminal_menu_width - 12.0).max(12.0),
+        y=body_y + float_terminal_status_height,
+        width=float_terminal_menu_width,
+        height=float_terminal_menu_height(model),
       ),
     )
   }
   placed.push(
     @views.place(
       float_resize_corner(model),
-      x=(width - 22.0).max(0.0),
-      y=(height - 22.0).max(0.0),
-      width=18.0,
-      height=18.0,
+      x=(width - float_resize_inset - float_resize_hit).max(0.0),
+      y=(height - float_resize_inset - float_resize_hit).max(0.0),
+      width=float_resize_hit,
+      height=float_resize_hit,
     ),
   )
   @views.container(
@@ -1657,15 +2283,18 @@ fn float_workspace_overlay(model : Model) -> @moui.View[Msg] {
     width~,
     height~,
     background=ui_surface(),
-    corner_radius=10.0,
+    corner_radius=float_frame_radius,
     border=Some(ui_edge(ui_border())),
     padding=0.0,
-  ).theme(app_theme())
+  )
+  .shadow(app_theme().shadow_scale.lg, radius=float_frame_radius)
+  .theme(app_theme())
 }
 
 ///|
 /// The floating workspace above the shell. `float_window_layer` in
-/// `bot_setup_view.mbt` wraps this for both shells.
+/// `bot_setup_view.mbt` wraps this for both shells. Clicking outside the
+/// island does nothing: only the band's × closes it.
 fn float_window_stage(
   model : Model,
   shell : @moui.View[Msg],
@@ -1679,26 +2308,9 @@ fn float_window_stage(
   // stay parked outside the new window until the next float update.
   let x = float_clamped_x(model.float.width, model.float.x)
   let y = float_clamped_y(model.float.height, model.float.y)
-  // A transparent backdrop catches taps outside the island and dismisses it.
-  // It sits above the shell but below the island, so the island keeps its own
-  // drag, resize and click handling.
-  let backdrop = @views.container(
-    @views.empty(),
-    width=ui_window_width.val,
-    height=ui_window_height.val,
-    background=clear_color(),
-    padding=0.0,
-  ).on_tap(CloseFloatWorkspace)
   @views.stage(width=ui_window_width.val, height=ui_window_height.val, [
     @views.place(
       shell,
-      x=0.0,
-      y=0.0,
-      width=ui_window_width.val,
-      height=ui_window_height.val,
-    ),
-    @views.place(
-      backdrop,
       x=0.0,
       y=0.0,
       width=ui_window_width.val,
