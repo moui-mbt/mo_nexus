@@ -3,7 +3,7 @@
 - 状态：提案（Proposed），未实施
 - 日期：2026-12-16
 - 范围：`apps/desktop/app` 的 TEA 状态与 reducer
-- 非目标：不改视觉、不改 RPC 契约、不改页面路由；MoUI 已升级到 0.11.0（见 ADR-0007 修订）
+- 非目标：不改视觉、不改 RPC 契约、不改页面路由；MoUI 已升级到 0.11.2（见 ADR-0007 修订）
 - 依据：[`model.mbt`](../apps/desktop/app/model.mbt)、[`view.mbt`](../apps/desktop/app/view.mbt)、[`program.mbt`](../apps/desktop/app/program.mbt)、[`design-ui.md`](design-ui.md)
 
 ## 0. 结论

@@ -3,7 +3,7 @@
   "id": "monexus_desktop",
   "title": "MoNexus",
   "module": "monexus/desktop",
-  "mouiVersion": "0.11.0",
+  "mouiVersion": "0.11.2",
   "platforms": [
     "linux",
     "macos"
