@@ -1,7 +1,7 @@
 ///|
-/// Append-only event envelope (architecture §5, ADR 0005). M1 uses an
-/// in-memory ring in the host; the envelope shape is already the one later
-/// durable storage will write.
+/// Append-only event envelope (architecture §5, ADR 0005). The host persists
+/// every envelope in the SQLite event log and replays it to subscribers on
+/// connect, so this shape is the durable storage record, not a transient one.
 pub(all) struct EventEnvelope {
   id : String
   org_id : String

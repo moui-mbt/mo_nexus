@@ -2,7 +2,7 @@
 
 [English](#english) · [简体中文](#简体中文)
 
-[![CI](https://github.com/moui-mbt/mo_nexus/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/moui-mbt/mo_nexus/actions/workflows/ci.yml)
+[![CI](https://github.com/wzzc-dev/MoNexus/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/wzzc-dev/MoNexus/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 ## English
