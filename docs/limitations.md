@@ -1,9 +1,10 @@
 # Known limitations (V0.1)
 
 - Packaging is verified for Linux x86_64 and macOS aarch64. The launcher is a
-  POSIX shell script; there is no Windows build, installer, auto-update or
-  code signing. macOS x86_64 is buildable by the same scripts but was not
-  separately exercised.
+  POSIX shell script; there is no Windows build, installer or auto-update.
+  There is no Developer ID signing or notarization; the stage-1 macOS `.app`
+  is arm64-only, ad-hoc signed, and has no icon. macOS x86_64 is buildable by
+  the same scripts but was not separately exercised.
 - Remote machine verification covers a real **Debian 13 x86_64** machine
   (machine add/probe online, remote workspace read/write/git/terminal,
   parallel local + remote Runs `2/2` with evidence verified). Ubuntu 24.04

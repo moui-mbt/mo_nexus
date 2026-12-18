@@ -104,3 +104,32 @@ M1–M6 已经提供 host、桌面、机器/Workspace、Agent 与 Task/Run/恢�
   `scripts/acceptance.sh` 的 loopback sshd + `xvfb-run` 路径仍只适用于
   Linux。
 - 打包仍不含 auto-update、签名或公证（notarization）。
+
+## 范围更新（2026-12-18）：macOS `.app` 阶段 1
+
+本段只扩展交付形态，不推翻前述决策；决策 1 的 launcher、keepAlive、
+单实例锁与 `host.json` 契约保持不变。
+
+- **新增产物**：`scripts/package_macos_app.sh` 在 `scripts/package.sh` 之后
+  复用同一 native release，构建 arm64、**未做 Developer ID 签名、未公证**
+  的 `MoNexus.app`，并输出
+  `dist/monexus-<version>-macos-arm64.app.zip`。bundle 内包含
+  `Contents/MacOS/macos_skia` 与 `Contents/MacOS/monexus-host`；只做
+  ad-hoc 签名（`codesign --sign -`），`codesign --verify --deep --strict`
+  必须通过。
+- **桌面端自启动 host**：`apps/desktop/macos_skia/main.mbt` 在 Finder 双击
+  场景下解析状态目录，优先复用在线 host，否则按
+  `MONEXUS_HOST_BIN` → bundle → `PATH` 查找 host，分离启动并等待
+  `host.json`；超时或失败只让窗口保持离线，不阻止窗口打开。`host.lock`
+  仍是单实例权威，`host.pid`/日志布局与 launcher 一致。这是对决策 1
+  “host-first 启动器”的补充路径，不是把 host 生命周期改回桌面托管：桌面
+  退出后 host 仍继续运行，headless 入口仍由 launcher 提供。
+- **CI 验证**：`test-macos` 安装 moui CLI 0.11.1，运行上述脚本并校验
+  `Info.plist`、两个 Mach-O 的 codesign 覆盖与 ad-hoc 签名、zip 内容，上传
+  `monexus-macos-app` artifact；不使用签名/公证密钥，也不启动 GUI。
+  moui 0.11.1 的构建产物路径预测与 workspace module 路径不一致，脚本用
+  仅在缺失时创建、退出即删除的临时 symlink 兼容，并在注释中记录上游函数
+  与移除 TODO。
+- **边界不变**：没有 Developer ID 签名、公证、Release、图标、Intel 或
+  universal 构建；真实 Finder/Gatekeeper 交互与 GUI 启动不在 CI 覆盖范围，
+  需要登录的 macOS GUI 会话人工验证。现有 tar.gz 打包行为不变。

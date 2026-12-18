@@ -38,6 +38,16 @@ monexus --help
   box, `xvfb-run -a monexus` runs the real window against a virtual X server.
   On macOS the window needs a logged-in GUI session (AppKit/WindowServer);
   over SSH, use `monexus start --headless`.
+- The stage-1 macOS `MoNexus.app` can be double-clicked from Finder without the
+  launcher. It probes `host.status`, reuses an online host, or starts the
+  bundled `Contents/MacOS/monexus-host` detached and waits about 12 s for
+  `host.json`. The window opens even when the wait expires; it stays offline
+  and the host-link worker keeps retrying. `host.pid` uses the launcher layout,
+  so `monexus stop` still stops that host. Set `MONEXUS_HOST_BOOTSTRAP=0` to
+  skip the automatic start, or `MONEXUS_HOST_BIN` to point at another binary.
+  Finder provides no shell profile: the child gets `/opt/homebrew/bin`,
+  `/usr/local/bin` and `SHELL=/bin/zsh` defaults, but tmux, Node and ACP
+  adapters must already be installed in a discoverable location.
 
 `monexus status` prints the RPC status plus the discovery file:
 
