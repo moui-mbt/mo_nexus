@@ -9096,83 +9096,8 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
         TaskRefresh(model.task.event_seq),
       ],
     )
-    InboxRefresh => (model, [DecisionList(""), TeamList])
-    InboxDecisions(records) => {
-      let mut needs = 0
-      let mut waiting = 0
-      let mut handled = 0
-      for record in records {
-        let bucket = inbox_bucket_of(record)
-        if bucket == @contracts.INBOX_NEEDS_YOU {
-          needs = needs + 1
-        } else if bucket == @contracts.INBOX_WAITING {
-          waiting = waiting + 1
-        } else {
-          handled = handled + 1
-        }
-      }
-      (
-        {
-          ..model,
-          inbox: {
-            ..model.inbox,
-            decisions: records,
-            message: tr(model.lang, "needs you: ", "需要你：") +
-            needs.to_string() +
-            tr(model.lang, " · waiting: ", " · 等待中：") +
-            waiting.to_string() +
-            tr(model.lang, " · handled: ", " · 已处理：") +
-            handled.to_string(),
-          },
-        },
-        none,
-      )
-    }
-    InboxText(value) =>
-      ({ ..model, inbox: { ..model.inbox, text: value, }, }, none)
-    InboxAnswer(decision_id, option_id) =>
-      (
-        {
-          ..model,
-          inbox: {
-            ..model.inbox,
-            message: tr(model.lang, "answering...", "正在回答..."),
-          },
-        },
-        [
-          DecisionRespond(decision_id, option_id, model.inbox.text, "owner"),
-          DecisionList(""),
-        ],
-      )
-    InboxSubmitText(decision_id) =>
-      (
-        {
-          ..model,
-          inbox: {
-            ..model.inbox,
-            message: tr(
-              model.lang,
-              "answering with text...",
-              "正在用文本回答...",
-            ),
-          },
-        },
-        [
-          DecisionRespond(decision_id, "", model.inbox.text, "owner"),
-          DecisionList(""),
-        ],
-      )
-    WorkAnswer(decision_id, option_id) =>
-      (
-        {
-          ..model,
-          inbox: {
-            ..model.inbox,
-            message: tr(model.lang, "answering...", "正在回答..."),
-          },
-        },
-        [DecisionRespond(decision_id, option_id, "", "owner"), DecisionList("")],
-      )
+    InboxRefresh | InboxDecisions(_) | InboxText(_) | InboxAnswer(_, _) |
+    InboxSubmitText(_) | WorkAnswer(_, _) => update_inbox(model, msg)
     TaskTitle(value) =>
       ({ ..model, task: { ..model.task, title: value, }, }, none)
     TaskGoal(value) =>
@@ -11140,55 +11065,8 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
     }
     FloatNoop => (model, none)
     UiNoop => (model, none)
-    SearchQuery(value) =>
-      ({ ..model, search: { ..model.search, query: value, }, }, none)
-    SearchSubmit => {
-      let query = model.search.query.trim().to_owned()
-      if query == "" {
-        (
-          {
-            ..model,
-            search: {
-              ..model.search,
-              message: tr(
-                model.lang,
-                "type a query first",
-                "请先输入查询内容",
-              ),
-            },
-          },
-          none,
-        )
-      } else {
-        (
-          {
-            ..model,
-            search: {
-              ..model.search,
-              message: tr(model.lang, "searching for ", "正在搜索 ") +
-              query +
-              "...",
-            },
-          },
-          [SearchSessions(query)],
-        )
-      }
-    }
-    SearchLoaded(hits, backend) =>
-      (
-        {
-          ..model,
-          search: {
-            ..model.search,
-            hits,
-            backend,
-            message: "hits: " +
-            hits.length().to_string() +
-            (if backend == "" { "" } else { " · backend " + backend }),
-          },
-        },
-        none,
-      )
+    SearchQuery(_) | SearchSubmit | SearchLoaded(_, _) =>
+      update_search(model, msg)
   }
   bot_setup_advance(msg, next, commands)
 }

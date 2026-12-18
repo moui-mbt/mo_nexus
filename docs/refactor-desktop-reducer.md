@@ -1,51 +1,60 @@
 # MoNexus 桌面端 Reducer 拆分方案
 
-- 状态：提案（Proposed），未实施
-- 日期：2026-12-16
+- 状态：提案（Proposed），第一阶段已起步（`update_search.mbt`、`update_inbox.mbt` 已拆出并接线，其余 9 组未实施）
+- 日期：2026-12-16（2026-12-18 复核：指标按当前 `main` 重测，结论与阶段划分不变；同日拆出两组 reducer，见 §1.1）
 - 范围：`apps/desktop/app` 的 TEA 状态与 reducer
 - 非目标：不改视觉、不改 RPC 契约、不改页面路由；MoUI 已升级到 0.11.2（见 ADR-0007 修订）
 - 依据：[`model.mbt`](../apps/desktop/app/model.mbt)、[`view.mbt`](../apps/desktop/app/view.mbt)、[`program.mbt`](../apps/desktop/app/program.mbt)、[`design-ui.md`](design-ui.md)
 
 ## 0. 结论
 
-`apps/desktop/app/model.mbt` 有 **10,890 行**，其中 `update_full` 单函数 **6,764 行**（4121–10884），包含 **308 个顶层 match 分支**；`Msg` 有 **322 个变体**，`Model` 有 **91 个字段**。`view.mbt` 另有 4,592 行。
+`apps/desktop/app/model.mbt` 有 **11,078 行**，其中 `update_full` 单函数 **6,865 行**（4208–11072），包含 **304 个顶层 match 分支**；`Msg` 有 **325 个变体**，`Model` 有 **94 个字段**。`view.mbt` 另有 4,593 行。
 
 这不是"代码风格"问题，而是三个具体成本：
 
-1. **review 不可能**：任何 UI 改动都落在一个 6,764 行的 diff 上下文里，reviewer 无法判断影响面。
+1. **review 不可能**：任何 UI 改动都落在一个 6,865 行的 diff 上下文里，reviewer 无法判断影响面。
 2. **合并冲突**：两个并行 slice 几乎必然在同一函数里冲突。
-3. **测试定位慢**：270 个 desktop 测试里，失败信息只能指向 `update_full`，无法指向具体 feature。
+3. **测试定位慢**：281 个 desktop 测试里，失败信息只能指向 `update_full`，无法指向具体 feature。
 
-方案：**按 feature 提取 reducer，保持 `Msg`/`Model` 不变；再分阶段拆 `Model`、`Msg`、`view`；最后可选接入 MoUI 0.11 的 `Feature` 组合。** 第一阶段是纯机械移动，270 个测试不需要改一行。
+方案：**按 feature 提取 reducer，保持 `Msg`/`Model` 不变；再分阶段拆 `Model`、`Msg`、`view`；最后可选接入 MoUI 0.11 的 `Feature` 组合。** 第一阶段是纯机械移动，281 个测试不需要改一行。
 
 ## 1. 现状测量
 
 | 指标 | 数值 |
 |---|---:|
-| `model.mbt` 行数 | 10,890 |
-| `update_full` 行数 | 6,764 |
-| `update_full` 顶层分支 | 308 |
-| `Msg` 变体 | 322 |
-| `Model` 字段 | 91 |
-| `view.mbt` 行数 | 4,592 |
-| desktop 测试 | 270 |
+| `model.mbt` 行数 | 11,078 |
+| `update_full` 行数 | 6,865 |
+| `update_full` 顶层分支 | 304 |
+| `Msg` 变体 | 325 |
+| `Model` 字段 | 94 |
+| `view.mbt` 行数 | 4,593 |
+| desktop 测试 | 281 |
 
 ### 1.1 已经拆出的 reducer
 
-仓库里已有四个成功先例，说明拆分可行：
+仓库里已有四个成功先例，说明拆分可行（本轮又按同一形态新增两个，见本节表格之后）：
 
 | 文件 | 行数 | 形态 |
 |---|---:|---|
-| [`bot_setup.mbt`](../apps/desktop/app/bot_setup.mbt) | 830 | `fn bot_setup_update(model, msg) -> (Model, Array[MachineCommand])` |
-| [`team_model.mbt`](../apps/desktop/app/team_model.mbt) | 1,518 | 状态 + 纯函数 |
-| [`float_workspace.mbt`](../apps/desktop/app/float_workspace.mbt) | 1,068 | 状态 + 纯函数 |
-| [`terminal*.mbt`](../apps/desktop/app/terminal.mbt) | ~2,000 | 终端状态机独立 |
+| [`bot_setup.mbt`](../apps/desktop/app/bot_setup.mbt) | 831 | `fn bot_setup_update(model, msg) -> (Model, Array[MachineCommand])` |
+| [`team_model.mbt`](../apps/desktop/app/team_model.mbt) | 1,519 | 状态 + 纯函数 |
+| [`float_workspace.mbt`](../apps/desktop/app/float_workspace.mbt) | 1,127 | 状态 + 纯函数 |
+| [`terminal*.mbt`](../apps/desktop/app/terminal.mbt) | ~1,820（不含测试） | 终端状态机独立 |
 
 `update_full` 里已经有一行 `BotSetupOpen | ... => bot_setup_update(model, msg)`，这就是目标形态的样板。
 
+2026-12-18 复核时按这个样板拆出了两组（`Search` 3 个分支、`Inbox` 6 个分支），`update_full` 里各留一行转发：
+
+| 文件 | 行数 | 形态 |
+|---|---:|---|
+| [`update_search.mbt`](../apps/desktop/app/update_search.mbt) | 63 | `SearchQuery`/`SearchSubmit`/`SearchLoaded` + `_ => (model, none)` |
+| [`update_inbox.mbt`](../apps/desktop/app/update_inbox.mbt) | 91 | `Inbox*`/`WorkAnswer` + `_ => (model, none)` |
+
+之所以只挑这两组：它们是唯一在 `update_full` 里**连续且自足**的分支段，剪切—粘贴后逻辑逐字不变，`moon check` 足够证明 `Msg` 的模式匹配仍然穷尽。剩下 9 组与 shell/task 状态交错，需要 `moon test` 作回归门；在无法运行测试的环境里拆它们只有编译保证、没有行为保证，因此留到测试可执行时再做。
+
 ### 1.2 分支分组
 
-按消息前缀把 308 个分支归到 11 个 feature：
+按消息前缀把 304 个分支归到 11 个 feature（下表各组分支数是 2026-12-16 分组时的快照，合计 308；2026-12-18 拆出 Search、Inbox 两组后实测 304，随功能增长持续漂移）：
 
 | Feature | 分支数 | 代表消息 | 目标文件 |
 |---|---:|---|---|
@@ -56,10 +65,10 @@
 | Project | 49 | `ProjectOpen`、`ProjectFile`、`ProjectTerminal*`、`ProjectWorktree*` | `update_project.mbt` |
 | Machines | 19 | `MachinesLoaded`、`SubmitMachine`、`ProbeMachine` | `update_machines.mbt` |
 | Tasks | 42 | `TaskCreateSubmit`、`RunsLoaded`、`DeskSave`、`ArtifactLoaded` | `update_tasks.mbt` |
-| Inbox | 6 | `InboxDecisions`、`InboxAnswer`、`WorkAnswer` | `update_inbox.mbt` |
+| Inbox | 6 | `InboxDecisions`、`InboxAnswer`、`WorkAnswer` | `update_inbox.mbt`（已拆出） |
 | Team | 40 | `TeamOpenNow`、`TeamPlanApprove`、`TeamReviewApprove` | `update_team.mbt` |
 | Float | 21 | `ToggleFloatWorkspace`、`FloatNote*`、`FloatResizeDrag` | `update_float.mbt` |
-| Search | 3 | `SearchQuery`、`SearchSubmit`、`SearchLoaded` | `update_search.mbt` |
+| Search | 3 | `SearchQuery`、`SearchSubmit`、`SearchLoaded` | `update_search.mbt`（已拆出） |
 | BotSetup | 1 | `BotSetupAgentsPage` | 已在 `bot_setup.mbt` |
 
 ## 2. 目标结构
@@ -95,11 +104,11 @@ fn update_chat(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
 }
 ```
 
-**关键约束**：第一阶段不改 `Msg`、不改 `Model`、不改任何分支逻辑；只做"剪切—粘贴—加 fallback"。270 个测试必须原样通过。
+**关键约束**：第一阶段不改 `Msg`、不改 `Model`、不改任何分支逻辑；只做"剪切—粘贴—加 fallback"。281 个测试必须原样通过。
 
 ### 2.2 第二阶段：`Model` 拆成 feature state
 
-`Model` 从 91 个字段收敛为 1 个 shell 状态 + 11 个 feature 状态：
+`Model` 从 94 个字段收敛为 1 个 shell 状态 + 11 个 feature 状态：
 
 ```moonbit
 pub struct Model {
@@ -156,7 +165,7 @@ match msg {
 
 ### 2.4 第四阶段：`view.mbt` 拆分
 
-`view.mbt` 4,592 行按页面拆：
+`view.mbt` 4,593 行按页面拆：
 
 | 目标文件 | 内容 |
 |---|---|
@@ -187,10 +196,10 @@ MoUI 0.11 的 facade 明确提供 "Feature-based TEA composition"：
 
 | 阶段 | 改动 | 验收 | 回滚 |
 |---|---|---|---|
-| 1 | 提取 11 个 `update_<feature>`，`update_full` 变路由器 | 270 个 desktop 测试原样通过；`moon build` 通过 | 单 commit revert |
-| 2 | `Model` 拆成 feature state | 270 个测试通过；`Model` 字段 ≤ 20 | 单 commit revert |
-| 3 | `Msg` 分层 | 270 个测试通过；路由器 ≤ 20 行 | 单独 PR revert |
-| 4 | `view.mbt` 拆分 | 270 个测试通过；最大 view 文件 ≤ 1,500 行 | 单独 PR revert |
+| 1 | 提取 11 个 `update_<feature>`，`update_full` 变路由器 | 281 个 desktop 测试原样通过；`moon build` 通过 | 单 commit revert |
+| 2 | `Model` 拆成 feature state | 281 个测试通过；`Model` 字段 ≤ 20 | 单 commit revert |
+| 3 | `Msg` 分层 | 281 个测试通过；路由器 ≤ 20 行 | 单独 PR revert |
+| 4 | `view.mbt` 拆分 | 281 个测试通过；最大 view 文件 ≤ 1,500 行 | 单独 PR revert |
 | 5 | MoUI `Feature` 组合（可选） | 同上 + 性能对比 | 不合并 |
 
 ### 3.1 新增门禁
@@ -216,7 +225,7 @@ MoUI 0.11 的 facade 明确提供 "Feature-based TEA composition"：
 
 | 风险 | 缓解 |
 |---|---|
-| 机械移动改变行为 | 第一阶段禁止改逻辑；270 个测试作为回归门 |
+| 机械移动改变行为 | 第一阶段禁止改逻辑；281 个测试作为回归门 |
 | `Model` 拆分产生大 diff | 编译器驱动，按 feature 逐个 PR |
 | `Msg` 分层破坏测试 | 放在独立 PR；先加 `Msg` 构造 helper 降低改动量 |
 | 拆分后跨 feature 逻辑无处安放 | 保留 `update_shell` 作为协调层；跨 feature 通过 `MachineCommand` 或后续消息 |
