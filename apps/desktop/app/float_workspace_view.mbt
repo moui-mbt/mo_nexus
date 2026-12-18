@@ -1569,6 +1569,29 @@ fn float_agent_pane(
           .foreground(ui_muted()),
         )
       } else {
+        if model.chat_loading_older {
+          transcript_children.push(
+            @views.text(
+              tr(
+                model.lang,
+                "Loading older messages...",
+                "正在加载更早的消息...",
+              ),
+              align=@core.TextAlign::TextStart,
+            )
+            .font(ui_font(12.0, 400))
+            .foreground(ui_muted()),
+          )
+        } else if model.chat_history_exhausted {
+          transcript_children.push(
+            @views.text(
+              tr(model.lang, "Start of conversation", "对话开头"),
+              align=@core.TextAlign::TextStart,
+            )
+            .font(ui_font(12.0, 400))
+            .foreground(ui_muted()),
+          )
+        }
         for message in model.chat_messages {
           if message.chat_id == record.id {
             transcript_children.push(
@@ -1576,16 +1599,6 @@ fn float_agent_pane(
             )
           }
         }
-      }
-      if model.chat_loading_older && !model.chat_messages.is_empty() {
-        transcript_children.push(
-          @views.text(
-            tr(model.lang, "Loading more messages...", "正在加载更多消息..."),
-            align=@core.TextAlign::TextStart,
-          )
-          .font(ui_font(12.0, 400))
-          .foreground(ui_muted()),
-        )
       }
       if chat_turn_is_streaming(model) {
         if model.chat_live_thinking != "" {

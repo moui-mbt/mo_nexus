@@ -880,8 +880,8 @@ test "floating Agent paints the selected P1 Chat and reuses its composer" {
           "I will draft them.",
         ),
       ],
-      "msg_2",
       false,
+      ChatPageLatest,
     ),
   )
   let read = @contracts.ChatReadResult::new(
@@ -896,8 +896,12 @@ test "floating Agent paints the selected P1 Chat and reuses its composer" {
   let floating = update(update(away, ToggleFloatWorkspace), FloatNewAgent)
   assert_true(float_agent_visible(floating))
   assert_true(chat_should_poll(floating))
-  let (_, poll_commands) = update_full(floating, ChatPoll)
-  assert_eq(poll_commands.length(), 2)
+  // The poll loop runs outside the TEA dispatch loop; its snapshot carries
+  // the Chat it should keep polling while the floating Agent is visible.
+  chat_poll_sync(floating)
+  let (poll_active, poll_chat, _, _) = chat_poll_snapshot()
+  assert_true(poll_active)
+  assert_eq(poll_chat, "chat_a")
   let harness = float_test_harness(floating)
   assert_true(harness.has_text("Plan the release"))
   assert_true(harness.has_text("Draft the release notes"))

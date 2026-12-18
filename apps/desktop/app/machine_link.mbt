@@ -45,8 +45,8 @@ fn machine_notice(command : MachineCommand, detail : String) -> String {
     BotCreate(record) => "bot created: " + record.name
     ChatList(_, _) => "chats loaded"
     ChatGet(_) => "chat loaded"
-    ChatMessages(_, _, _) => "chat messages loaded"
-    ChatRead(_, _) => "chat read"
+    ChatMessages(_, _, _, _, _) => "chat messages loaded"
+    ChatRead(_, _, _) => "chat read"
     ChatCreate(_, title, _, _, _, _, _, _, _) => "chat created: " + title
     ChatAgentSessionStart(_, _, _, _) => "chat agent session started"
     ChatGitStatus(_, _) => "chat git status updated"
@@ -1171,8 +1171,16 @@ async fn execute_machine_command(
           dispatch(ChatError(chat_id, "chat.get: " + message))
       }
     }
-    ChatMessages(chat_id, after, limit) => {
+    ChatMessages(chat_id, after, before, latest, limit) => {
       let id = request_id("cmd")
+      let kind = if latest {
+        ChatPageLatest
+      } else if before != "" {
+        ChatPageOlder
+      } else {
+        ChatPageForward
+      }
+      let routine = kind == ChatPageForward
       match
         client.call_json(
           id,
@@ -1181,28 +1189,47 @@ async fn execute_machine_command(
             id,
             chat_id,
             after=after,
+            before=before,
+            latest=latest,
             limit=limit,
           ),
         ) {
         Ok(json) =>
-          match @contracts.chat_messages_from_result(json) {
-            Ok(records) =>
-              dispatch(
-                ChatMessagesLoaded(
-                  chat_id,
-                  records,
-                  last_chat_message_id(records),
-                  records.length() >= limit.to_int(),
-                ),
-              )
-            Err(message) =>
+          match @contracts.chat_messages_page_from_result(json) {
+            Ok(page) => {
+              if routine {
+                chat_poll_request_done(chat_id)
+              }
+              // A routine poll with no new messages carries nothing to
+              // paint. Dispatching here used to rebuild the whole thread
+              // every 100ms on an idle Chat.
+              if !routine || !page.messages.is_empty() {
+                dispatch(
+                  ChatMessagesLoaded(
+                    chat_id,
+                    page.messages,
+                    page.has_more,
+                    kind,
+                  ),
+                )
+              }
+            }
+            Err(message) => {
+              if routine {
+                chat_poll_request_done(chat_id)
+              }
               dispatch(ChatError(chat_id, "chat.messages: " + message))
+            }
           }
-        Err(message) =>
+        Err(message) => {
+          if routine {
+            chat_poll_request_done(chat_id)
+          }
           dispatch(ChatError(chat_id, "chat.messages: " + message))
+        }
       }
     }
-    ChatRead(chat_id, cursor) => {
+    ChatRead(chat_id, cursor, routine) => {
       let id = request_id("cmd")
       match
         client.call_json(
@@ -1212,7 +1239,15 @@ async fn execute_machine_command(
         ) {
         Ok(json) =>
           match @contracts.chat_read_result_from_json(json) {
-            Some(read) => dispatch(ChatReadLoaded(chat_id, read))
+            Some(read) =>
+              // Routine reads repeat the same cumulative snapshot until the
+              // turn moves; dropping them avoids a no-op rebuild per poll.
+              if routine && chat_poll_read_unchanged(chat_id, read) {
+                ()
+              } else {
+                chat_poll_note_read(chat_id, read)
+                dispatch(ChatReadLoaded(chat_id, read))
+              }
             None => dispatch(ChatError(chat_id, "chat.read: malformed result"))
           }
         Err(message) => dispatch(ChatError(chat_id, "chat.read: " + message))

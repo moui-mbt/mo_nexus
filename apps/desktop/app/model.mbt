@@ -766,6 +766,10 @@ pub struct Model {
   chat_messages_chat : String
   chat_messages_after : String
   chat_messages_loaded : Bool
+  /// True once a `chat.messages` page reported that no older messages remain.
+  /// The transcript shows an explicit "start of conversation" marker instead
+  /// of silently stopping pagination.
+  chat_history_exhausted : Bool
   chat_read_cursor : Int64
   chat_live_text : String
   /// Current-turn reasoning snapshot from `chat.read`; kept out of the final
@@ -802,13 +806,22 @@ pub struct Model {
   chat_git_diff_loading : Bool
   chat_git_review_workspace : String
   chat_git_review_worktree : String
-  chat_poll_in_flight : Bool
+  /// True while the newest page or a forward page chain is being fetched.
   chat_messages_in_flight : Bool
-  /// True only while a `chat.messages` page that reported `has_more` is being
-  /// fetched. Routine 100ms polls also set `chat_messages_in_flight`, but the
-  /// transcript must not flash its "loading more" label on every poll.
+  /// True only while an older page requested by scrolling near the top is in
+  /// flight. Routine polls never set it, so the transcript does not flash its
+  /// "loading more" label on a background poll.
   chat_loading_older : Bool
-  chat_read_in_flight : Bool
+  /// Set when an older page was prepended: after the next layout publishes
+  /// the new content height, the scroll offset is corrected by the exact
+  /// height delta so the reader's viewport stays on the same message.
+  chat_prepend_settle : Bool
+  chat_prepend_base_height : Double
+  chat_prepend_base_offset : Double
+  /// Set when transcript content changed. The poll loop dispatches one
+  /// `ChatViewSettled` after the next layout so a following viewport lands on
+  /// the freshly measured bottom. Empty polls never set it.
+  chat_scroll_settle : Bool
   /// Chat id currently being resolved through `chat.get`; prevents a route
   /// list refresh and a direct open from racing two detail requests.
   chat_get_chat : String
@@ -1281,6 +1294,7 @@ pub fn Model::new_with_preferences(
     chat_messages_chat: "",
     chat_messages_after: "",
     chat_messages_loaded: false,
+    chat_history_exhausted: false,
     chat_read_cursor: 0L,
     chat_live_text: "",
     chat_live_thinking: "",
@@ -1303,10 +1317,12 @@ pub fn Model::new_with_preferences(
     chat_git_diff_loading: false,
     chat_git_review_workspace: "",
     chat_git_review_worktree: "",
-    chat_poll_in_flight: false,
     chat_messages_in_flight: false,
     chat_loading_older: false,
-    chat_read_in_flight: false,
+    chat_prepend_settle: false,
+    chat_prepend_base_height: 0.0,
+    chat_prepend_base_offset: 0.0,
+    chat_scroll_settle: false,
     chat_get_chat: "",
     chat_error: "",
     chat_notice: "",
@@ -1590,7 +1606,10 @@ fn scene_chat_model(model : Model) -> Model {
   let model = update(model, ChatOpened(detail))
   let model = update(model, TasksLoaded([review_task]))
   let model = update(model, AgentWorkspaceSelect(workspace.id))
-  update(model, ChatMessagesLoaded(chat.id, [user, assistant], "", false))
+  update(
+    model,
+    ChatMessagesLoaded(chat.id, [user, assistant], false, ChatPageLatest),
+  )
 }
 
 ///|
@@ -1694,6 +1713,18 @@ pub(all) struct HostStatusSnapshot {
 }
 
 ///|
+/// Which slice of the transcript a `chat.messages` result belongs to.
+/// `Latest` is the entry point (the newest page), `Older` is prepended when
+/// the reader scrolls near the top, and `Forward` drains messages newer than
+/// the cursor without ever walking the whole history.
+#derive(Eq)
+pub(all) enum ChatPageKind {
+  ChatPageLatest
+  ChatPageOlder
+  ChatPageForward
+}
+
+///|
 pub(all) enum Msg {
   SelectPage(Page)
   SelectManageTab(ManageTab)
@@ -1737,12 +1768,20 @@ pub(all) enum Msg {
   BotLoadError(String)
   ChatsLoaded(Array[@contracts.ChatDetail])
   ChatOpened(@contracts.ChatDetail)
-  ChatMessagesLoaded(String, Array[@contracts.ChatMessage], String, Bool)
+  ChatMessagesLoaded(
+    String,
+    Array[@contracts.ChatMessage],
+    Bool,
+    ChatPageKind,
+  )
   ChatReadLoaded(String, @contracts.ChatReadResult)
   ChatSent(@contracts.ChatMessage, @contracts.AgentSession)
   ChatStopped(@contracts.AgentSession, Bool)
   ChatAgentSessionStarted(@contracts.AgentSession)
-  ChatPoll
+  /// Dispatched by the transcript poll loop after a layout published the new
+  /// content height. It lands a following viewport on the bottom or corrects
+  /// a prepend offset exactly; it is never dispatched for an empty poll.
+  ChatViewSettled
   ChatRevealTick
   ChatStartSession
   ChatThinkingToggle
@@ -2110,8 +2149,8 @@ pub(all) enum MachineCommand {
   BotCreate(@contracts.BotRecord)
   ChatList(String, String)
   ChatGet(String)
-  ChatMessages(String, String, Int32)
-  ChatRead(String, Int64)
+  ChatMessages(String, String, String, Bool, Int32)
+  ChatRead(String, Int64, Bool)
   ChatCreate(
     String,
     String,
@@ -3222,6 +3261,36 @@ fn merge_chat_messages(
 }
 
 ///|
+/// Rough height of a page of messages. It only anchors the viewport for the
+/// single frame between prepending an older page and the exact measured
+/// height arriving; `ChatViewSettled` replaces the estimate with the real
+/// delta, so a small error is corrected before the reader sees a jump.
+fn chat_estimated_messages_height(
+  records : Array[@contracts.ChatMessage],
+) -> Double {
+  let width = workroom_message_width().max(160.0)
+  let mut total = 0.0
+  for message in records {
+    let user = message.role == @contracts.CHAT_MESSAGE_ROLE_USER
+    let assistant = message.role == @contracts.CHAT_MESSAGE_ROLE_ASSISTANT
+    let font = if user || assistant { 13.0 } else { 10.0 }
+    let chrome = if user {
+      60.0
+    } else if assistant {
+      42.0
+    } else {
+      38.0
+    }
+    // A conservative average glyph width keeps the estimate on the tall side,
+    // which is the safe direction while the reader is moving towards history.
+    let per_line = (width / (font * 0.52)).max(20.0)
+    let lines = (message.body.char_length().to_double() / per_line).ceil()
+    total = total + lines * font * 1.45 + chrome
+  }
+  total
+}
+
+///|
 fn last_chat_message_id(records : Array[@contracts.ChatMessage]) -> String {
   if records.is_empty() {
     ""
@@ -3229,6 +3298,21 @@ fn last_chat_message_id(records : Array[@contracts.ChatMessage]) -> String {
     records[records.length() - 1].id
   }
 }
+
+///|
+fn first_chat_message_id(records : Array[@contracts.ChatMessage]) -> String {
+  if records.is_empty() {
+    ""
+  } else {
+    records[0].id
+  }
+}
+
+///|
+/// Distance from the top of the transcript that requests the next older page.
+/// Triggering before the absolute top keeps paging feeling continuous while
+/// the reader scrolls towards history.
+let chat_history_trigger_offset : Double = 96.0
 
 ///|
 fn chat_session_active(state : String) -> Bool {
@@ -3327,11 +3411,11 @@ fn advance_chat_reveal(model : Model) -> Model {
   let (_, body) = chat_reveal_target(model)
   let total = body.char_length()
   let remaining = total - model.chat_reveal_count
-  let adaptive = remaining / 6
+  let adaptive = remaining / 8
   let step = if adaptive < 2 {
     2
-  } else if adaptive > 64 {
-    64
+  } else if adaptive > 4096 {
+    4096
   } else {
     adaptive
   }
@@ -3371,8 +3455,8 @@ fn advance_chat_thinking_reveal(model : Model) -> Model {
   let adaptive = remaining / 4
   let step = if adaptive < 2 {
     2
-  } else if adaptive > 128 {
-    128
+  } else if adaptive > 512 {
+    512
   } else {
     adaptive
   }
@@ -4414,6 +4498,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
               chat_messages_chat: chat.id,
               chat_messages_after: "",
               chat_messages_loaded: false,
+              chat_history_exhausted: false,
               chat_read_cursor: 0L,
               chat_live_text: "",
               chat_live_thinking: "",
@@ -4439,10 +4524,12 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
               chat_git_diff_loading: false,
               chat_git_review_workspace: "",
               chat_git_review_worktree: "",
-              chat_poll_in_flight: false,
               chat_messages_in_flight: false,
               chat_loading_older: false,
-              chat_read_in_flight: false,
+              chat_prepend_settle: false,
+              chat_prepend_base_height: 0.0,
+              chat_prepend_base_offset: 0.0,
+              chat_scroll_settle: false,
               chat_get_chat: chat.id,
               chat_error: "",
               chat_notice: "",
@@ -4576,6 +4663,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           chat_messages_chat: "",
           chat_messages_after: "",
           chat_messages_loaded: false,
+          chat_history_exhausted: false,
           chat_read_cursor: 0L,
           chat_live_text: "",
           chat_live_thinking: "",
@@ -4599,10 +4687,12 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           chat_git_review_worktree: "",
           chat_error: "",
           chat_notice: "",
-          chat_poll_in_flight: false,
           chat_messages_in_flight: false,
           chat_loading_older: false,
-          chat_read_in_flight: false,
+          chat_prepend_settle: false,
+          chat_prepend_base_height: 0.0,
+          chat_prepend_base_offset: 0.0,
+          chat_scroll_settle: false,
           chat_get_chat: "",
           bot_comment_note: "",
           desk: DeskState::new(),
@@ -4647,8 +4737,10 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           chat_get_chat: "",
           chat_messages_in_flight: false,
           chat_loading_older: false,
-          chat_read_in_flight: false,
-          chat_poll_in_flight: false,
+          chat_prepend_settle: false,
+          chat_prepend_base_height: 0.0,
+          chat_prepend_base_offset: 0.0,
+          chat_scroll_settle: false,
           route_target: if model.selected_chat == "" {
             RouteWorkroom
           } else {
@@ -5033,9 +5125,14 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
             none,
           )
         }
-        let commands : Array[MachineCommand] = [ChatMessages(chat.id, "", 50)]
+        // Open on the newest page instead of walking the whole history from
+        // the oldest message. Older pages are fetched only when the reader
+        // scrolls near the top.
+        let commands : Array[MachineCommand] = [
+          ChatMessages(chat.id, "", "", true, 50),
+        ]
         if session_id != "" {
-          commands.push(ChatRead(chat.id, 0L))
+          commands.push(ChatRead(chat.id, 0L, false))
         }
         if workspace_id != "" {
           commands.push(ProjectListWorktrees(workspace_id))
@@ -5065,6 +5162,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
             chat_messages_chat: chat.id,
             chat_messages_after: "",
             chat_messages_loaded: false,
+            chat_history_exhausted: false,
             chat_read_cursor: 0L,
             chat_live_text: "",
             chat_live_thinking: "",
@@ -5076,7 +5174,8 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
             chat_thinking_reveal_count: 0,
             // Opening a Chat lands on its newest content. The measured
             // transcript height arrives after the next layout, so the first
-            // follow request becomes effective on the next poll/reveal tick.
+            // follow request is corrected by the `ChatViewSettled` tick that
+            // the poll loop dispatches once the height is published.
             chat_follow_latest: true,
             chat_scroll_offset: 0.0,
             chat_scroll_request_id: (model.chat_scroll_request_id + 1).max(
@@ -5092,10 +5191,12 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
             chat_git_diff_loading: workspace_id != "",
             chat_git_review_workspace: workspace_id,
             chat_git_review_worktree: worktree_id,
-            chat_poll_in_flight: false,
             chat_messages_in_flight: true,
             chat_loading_older: false,
-            chat_read_in_flight: session_id != "",
+            chat_prepend_settle: false,
+            chat_prepend_base_height: 0.0,
+            chat_prepend_base_offset: 0.0,
+            chat_scroll_settle: false,
             chat_get_chat: "",
             chat_error: "",
             chat_pending_prompt: "",
@@ -5118,7 +5219,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           commands,
         )
       }
-    ChatMessagesLoaded(chat_id, records, after, has_more) =>
+    ChatMessagesLoaded(chat_id, records, has_more, kind) =>
       if chat_id != model.chat_messages_chat ||
         (
           model.page == Workroom &&
@@ -5129,6 +5230,36 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
       } else {
         let merged = merge_chat_messages(model.chat_messages, records)
         let page_last = last_chat_message_id(records)
+        let merged_changed = merged.length() != model.chat_messages.length()
+        // Only a forward page may move the cursor forward. The newest page
+        // uses the newest merged id, which also covers an optimistic send
+        // that is newer than the page; an older page never rewinds it, and an
+        // empty page keeps the current cursor.
+        let next_after = match kind {
+          ChatPageOlder => model.chat_messages_after
+          _ => {
+            let merged_last = last_chat_message_id(merged)
+            if merged_last != "" {
+              merged_last
+            } else {
+              model.chat_messages_after
+            }
+          }
+        }
+        // `has_more` on a forward page describes newer messages beyond the
+        // limit, not older history; only the newest/older slices learn
+        // whether the start of the conversation has been reached.
+        let exhausted = match kind {
+          ChatPageForward => model.chat_history_exhausted
+          _ => !has_more
+        }
+        let prepending = kind == ChatPageOlder && merged_changed
+        let base_height = chat_measured_content_height(chat_id)
+        let estimated = if prepending {
+          chat_estimated_messages_height(records)
+        } else {
+          0.0
+        }
         let turn_open = chat_turn_open(merged)
         let phase = next_chat_thinking_phase(
           merged,
@@ -5146,17 +5277,9 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
             ..model,
             chat_messages: merged,
             chat_messages_chat: chat_id,
-            // Keep the page cursor, not the last merged message: a late
-            // history page must not make the cursor jump over the pages
-            // between it and an optimistically appended send. An empty page
-            // is an ordinary poll with nothing new, so it keeps the current
-            // cursor instead of rewinding to the oldest page.
-            chat_messages_after: if page_last != "" {
-              page_last
-            } else {
-              model.chat_messages_after
-            },
+            chat_messages_after: next_after,
             chat_messages_loaded: true,
+            chat_history_exhausted: exhausted,
             // The projected assistant message owns the answer now; dropping
             // the live copy in the same update is what removes the flicker.
             chat_live_answer: if !turn_open && !merged.is_empty() {
@@ -5166,7 +5289,41 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
             },
             chat_reveal_key: reveal_key,
             chat_reveal_count: reveal_count,
-            chat_scroll_request_id: chat_next_scroll_request_id(model),
+            // An empty page changed nothing on screen; leave the request id
+            // alone so an idle poll cannot schedule another thread rebuild.
+            chat_scroll_request_id: if merged_changed {
+              if prepending {
+                model.chat_scroll_request_id + 1
+              } else {
+                chat_next_scroll_request_id(model)
+              }
+            } else {
+              model.chat_scroll_request_id
+            },
+            // Keep the reader's viewport on the same message while the older
+            // page is being laid out. The estimate is replaced by the exact
+            // measured delta in `ChatViewSettled`.
+            chat_scroll_offset: if prepending {
+              model.chat_scroll_offset + estimated
+            } else {
+              model.chat_scroll_offset
+            },
+            // A page that changed nothing (an empty forward poll) must not
+            // cancel a prepend correction that is still waiting for the next
+            // layout; a page that did change content re-bases instead.
+            chat_prepend_settle: prepending ||
+              (!merged_changed && model.chat_prepend_settle),
+            chat_prepend_base_height: if prepending {
+              base_height
+            } else {
+              model.chat_prepend_base_height
+            },
+            chat_prepend_base_offset: if prepending {
+              model.chat_scroll_offset
+            } else {
+              model.chat_prepend_base_offset
+            },
+            chat_scroll_settle: model.chat_scroll_settle || merged_changed,
             chat_thinking_phase: phase,
             chat_thinking_open: if phase_changed {
               if phase == "thinking" {
@@ -5178,19 +5335,22 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
             } else {
               model.chat_thinking_open
             },
-            chat_poll_in_flight: false,
-            chat_messages_in_flight: has_more,
-            chat_loading_older: has_more,
+            chat_messages_in_flight: if kind == ChatPageForward {
+              has_more && page_last != ""
+            } else {
+              false
+            },
+            chat_loading_older: if kind == ChatPageOlder {
+              false
+            } else {
+              model.chat_loading_older
+            },
             chat_error: "",
           },
-          if has_more {
-            [
-              ChatMessages(
-                chat_id,
-                if page_last != "" { page_last } else { after },
-                50,
-              ),
-            ]
+          // Forward pages chain only while newer messages keep arriving; the
+          // newest and older pages never auto-walk the rest of the history.
+          if kind == ChatPageForward && has_more && page_last != "" {
+            [ChatMessages(chat_id, next_after, "", false, 50)]
           } else {
             none
           },
@@ -5264,6 +5424,15 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
         let reveal_started = chat_turn_open(model.chat_messages) &&
           answer != "" &&
           model.chat_reveal_key != live_key
+        // A repeated read snapshot carries nothing new. The poll loop already
+        // drops it before dispatch; this is the model-layer guard that keeps
+        // it from requesting another scroll/rebuild if it ever arrives.
+        let content_changed = read.cursor > model.chat_read_cursor ||
+          thinking != model.chat_live_thinking ||
+          answer != model.chat_live_answer ||
+          phase_changed ||
+          session_state != model.chat_session_state ||
+          pending != model.chat_pending_decision
         (
           {
             ..model,
@@ -5286,7 +5455,11 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
               model.chat_reveal_count
             },
             chat_thinking_reveal_count: thinking_reveal,
-            chat_scroll_request_id: chat_next_scroll_request_id(model),
+            chat_scroll_request_id: if content_changed {
+              chat_next_scroll_request_id(model)
+            } else {
+              model.chat_scroll_request_id
+            },
             chat_thinking_phase: phase,
             // Reasoning stays open while its committed snapshot is still
             // revealing, then collapses once the reader has seen all of it.
@@ -5301,8 +5474,6 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
             },
             chat_session_state: session_state,
             chat_pending_decision: pending,
-            chat_poll_in_flight: false,
-            chat_read_in_flight: false,
             chat_error: "",
           },
           if pending_changed {
@@ -5357,16 +5528,20 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           chat_scroll_request_id: model.chat_scroll_request_id + 1,
           chat_thinking_phase: "thinking",
           chat_thinking_open: true,
-          chat_poll_in_flight: false,
           chat_messages_in_flight: true,
           chat_loading_older: false,
           chat_notice: tr(model.lang, "Message sent", "消息已发送"),
           chat_error: "",
         },
         [
+          // Drain anything newer than the sent message; the optimistic copy
+          // is already in the transcript, so start after it instead of
+          // fetching the page it belongs to again.
           ChatMessages(
             message.chat_id,
-            last_chat_message_id(model.chat_messages),
+            last_chat_message_id(messages),
+            "",
+            false,
             50,
           ),
         ],
@@ -5410,10 +5585,8 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           chat_session_state: session.state,
           chat_thinking_phase: "done",
           chat_thinking_open: false,
-          chat_poll_in_flight: false,
           chat_messages_in_flight: false,
           chat_loading_older: false,
-          chat_read_in_flight: false,
           chat_get_chat: session.chat_id,
           chat_notice: if stopped {
             tr(model.lang, "Agent session stopped", "智能体会话已停止")
@@ -5475,7 +5648,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
       let pending = if selected { model.chat_pending_prompt } else { "" }
       let commands : Array[MachineCommand] = []
       if selected {
-        commands.push(ChatRead(session.chat_id, 0L))
+        commands.push(ChatRead(session.chat_id, 0L, false))
       }
       if workspace_id != "" {
         commands.push(ProjectListWorktrees(workspace_id))
@@ -5542,10 +5715,8 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           } else {
             model.composer_agent_picker_open
           },
-          chat_poll_in_flight: false,
           chat_messages_in_flight: false,
           chat_loading_older: false,
-          chat_read_in_flight: selected,
           chat_get_chat: "",
           chat_error: "",
           chat_notice: if pending != "" {
@@ -5561,38 +5732,15 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
         commands,
       )
     }
-    ChatPoll =>
-      if !(model.page == Workroom || float_agent_visible(model)) ||
-        model.composing_new_chat ||
-        model.selected_chat == "" ||
-        model.chat_poll_in_flight ||
-        model.chat_messages_in_flight ||
-        model.chat_read_in_flight {
-        (model, none)
-      } else {
-        let chat_id = model.selected_chat
-        let session_active = chat_session_active(model.chat_session_state)
-        let commands : Array[MachineCommand] = [
-          ChatMessages(chat_id, model.chat_messages_after, 50),
-        ]
-        if session_active {
-          commands.push(ChatRead(chat_id, model.chat_read_cursor))
-        }
-        (
-          {
-            ..model,
-            chat_poll_in_flight: !commands.is_empty(),
-            chat_messages_in_flight: true,
-            chat_read_in_flight: session_active,
-          },
-          commands,
-        )
-      }
     ChatRevealTick => {
       let thought_revealed = advance_chat_thinking_reveal(model)
+      let thought_advanced = thought_revealed.chat_thinking_reveal_count !=
+        model.chat_thinking_reveal_count
       let thought_finished = chat_thinking_reveal_incomplete(model) &&
         !chat_thinking_reveal_incomplete(thought_revealed)
       let next = advance_chat_reveal(thought_revealed)
+      let answer_advanced = next.chat_reveal_count !=
+        thought_revealed.chat_reveal_count
       let next = if thought_finished && next.chat_thinking_phase != "thinking" {
         { ..next, chat_thinking_open: false }
       } else {
@@ -5601,10 +5749,53 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
       (
         {
           ..next,
-          chat_scroll_request_id: chat_next_scroll_request_id(next),
+          // Only a tick that actually revealed characters needs a new scroll
+          // request. A no-op tick must not schedule another thread rebuild.
+          chat_scroll_request_id: if thought_advanced || answer_advanced {
+            chat_next_scroll_request_id(next)
+          } else {
+            next.chat_scroll_request_id
+          },
         },
         none,
       )
+    }
+    ChatViewSettled => {
+      let measured = chat_measured_content_height(model.chat_messages_chat)
+      if model.chat_prepend_settle {
+        // The layout now includes the prepended page. Shift the viewport by
+        // the real height delta so the message the reader was looking at
+        // stays under the cursor instead of jumping to older text.
+        let estimated = model.chat_scroll_offset -
+          model.chat_prepend_base_offset
+        let delta = if model.chat_prepend_base_height > 0.0 &&
+          measured >= model.chat_prepend_base_height {
+          measured - model.chat_prepend_base_height
+        } else {
+          estimated
+        }
+        (
+          {
+            ..model,
+            chat_scroll_offset: model.chat_prepend_base_offset + delta,
+            chat_prepend_settle: false,
+            chat_scroll_settle: false,
+            chat_scroll_request_id: model.chat_scroll_request_id + 1,
+          },
+          none,
+        )
+      } else if model.chat_scroll_settle {
+        (
+          {
+            ..model,
+            chat_scroll_settle: false,
+            chat_scroll_request_id: chat_next_scroll_request_id(model),
+          },
+          none,
+        )
+      } else {
+        (model, none)
+      }
     }
     ChatThinkingToggle =>
       (
@@ -5619,17 +5810,43 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
       let measured = chat_measured_content_height(model.chat_messages_chat)
       let viewport = workroom_thread_height(model)
       let max_scroll = (measured - viewport).max(0.0)
-      (
-        {
-          ..model,
-          chat_scroll_offset: position.y,
-          // Within one row of the end still counts as following: a pixel
-          // round-off must not detach the viewport while a reply streams.
-          chat_follow_latest: max_scroll <= 0.0 ||
-            position.y >= max_scroll - 24.0,
-        },
-        none,
-      )
+      // Within one row of the end still counts as following: a pixel
+      // round-off must not detach the viewport while a reply streams.
+      let follow = max_scroll <= 0.0 || position.y >= max_scroll - 24.0
+      let oldest = first_chat_message_id(model.chat_messages)
+      let can_load_older = position.y <= chat_history_trigger_offset &&
+        oldest != "" &&
+        model.chat_messages_loaded &&
+        !model.chat_history_exhausted &&
+        !model.chat_loading_older &&
+        model.chat_messages_chat != "" &&
+        model.chat_messages_chat == model.selected_chat
+      // Wheel/drag events arrive in bursts. Coalesce the ones that neither
+      // moved the viewport nor changed the follow state, and never re-request
+      // an older page while one is already in flight.
+      let changed = (position.y - model.chat_scroll_offset).abs() >= 0.5 ||
+        follow != model.chat_follow_latest || can_load_older
+      if !changed {
+        (model, none)
+      } else {
+        (
+          {
+            ..model,
+            chat_scroll_offset: position.y,
+            chat_follow_latest: follow,
+            chat_loading_older: if can_load_older {
+              true
+            } else {
+              model.chat_loading_older
+            },
+          },
+          if can_load_older {
+            [ChatMessages(model.chat_messages_chat, "", oldest, false, 50)]
+          } else {
+            none
+          },
+        )
+      }
     }
     ChatStartSession =>
       if model.selected_chat == "" {
@@ -5796,23 +6013,19 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           } else {
             model.agent_draft
           },
-          chat_poll_in_flight: if chat_id == model.selected_chat ||
-            chat_id == "" {
-            false
-          } else {
-            model.chat_poll_in_flight
-          },
           chat_messages_in_flight: if chat_id == model.selected_chat ||
             chat_id == "" {
             false
           } else {
             model.chat_messages_in_flight
           },
-          chat_read_in_flight: if chat_id == model.selected_chat ||
+          // A failed older-page request must not leave the "loading more"
+          // label stuck or block every later attempt to reach history.
+          chat_loading_older: if chat_id == model.selected_chat ||
             chat_id == "" {
             false
           } else {
-            model.chat_read_in_flight
+            model.chat_loading_older
           },
           chat_get_chat: if chat_id != "" &&
             (chat_id == model.selected_chat || chat_id == model.chat_get_chat) {
