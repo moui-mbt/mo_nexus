@@ -279,17 +279,20 @@ test "opening a Chat loads messages and appends chat.read cursor without duplica
   assert_true(opened.chat_messages_loaded == false)
   assert_eq(open_commands.length(), 6)
   match open_commands[0] {
-    ChatMessages(chat_id, after, limit) => {
+    ChatMessages(chat_id, after, before, latest, limit) => {
       assert_eq(chat_id, "chat_a")
       assert_eq(after, "")
+      assert_eq(before, "")
+      assert_true(latest)
       assert_eq(limit, 50)
     }
     _ => fail("expected initial chat.messages")
   }
   match open_commands[1] {
-    ChatRead(chat_id, cursor) => {
+    ChatRead(chat_id, cursor, routine) => {
       assert_eq(chat_id, "chat_a")
       assert_eq(cursor, 0L)
+      assert_false(routine)
     }
     _ => fail("expected initial chat.read")
   }
@@ -316,45 +319,132 @@ test "opening a Chat loads messages and appends chat.read cursor without duplica
     BotAgentList(bot_id) => assert_eq(bot_id, "bot_a")
     _ => fail("expected bot.agent.list for the Chat's Bot")
   }
-  let first = p1_message(
-    "msg_1",
-    "chat_a",
-    @contracts.CHAT_MESSAGE_ROLE_USER,
-    "first",
+  let first = @contracts.ChatMessage::new(
+    id="msg_1",
+    chat_id="chat_a",
+    role=@contracts.CHAT_MESSAGE_ROLE_USER,
+    body_ref="",
+    body="first",
+    digest="",
+    created_at="2026-01-02T00:00:00Z",
   )
-  let second = p1_message(
-    "msg_2",
-    "chat_a",
-    @contracts.CHAT_MESSAGE_ROLE_ASSISTANT,
-    "second",
+  let second = @contracts.ChatMessage::new(
+    id="msg_2",
+    chat_id="chat_a",
+    role=@contracts.CHAT_MESSAGE_ROLE_ASSISTANT,
+    body_ref="",
+    body="second",
+    digest="",
+    created_at="2026-01-02T00:01:00Z",
   )
-  let (paged, page_commands) = update_full(
+  let third = @contracts.ChatMessage::new(
+    id="msg_3",
+    chat_id="chat_a",
+    role=@contracts.CHAT_MESSAGE_ROLE_ASSISTANT,
+    body_ref="",
+    body="third",
+    digest="",
+    created_at="2026-01-02T00:02:00Z",
+  )
+  // Opening lands on the newest page. `has_more` only says older history
+  // exists; it must not auto-walk towards the oldest message.
+  let (latest, latest_commands) = update_full(
     opened,
-    ChatMessagesLoaded("chat_a", [first], "msg_1", true),
+    ChatMessagesLoaded("chat_a", [second], true, ChatPageLatest),
   )
-  assert_eq(paged.chat_messages.length(), 1)
-  assert_eq(page_commands.length(), 1)
-  match page_commands[0] {
-    ChatMessages(chat_id, after, limit) => {
+  assert_eq(latest.chat_messages.length(), 1)
+  assert_eq(latest.chat_messages_after, "msg_2")
+  assert_false(latest.chat_messages_in_flight)
+  assert_false(latest.chat_history_exhausted)
+  assert_eq(latest_commands.length(), 0)
+  // Scrolling near the top requests exactly one older page.
+  let (prepending, scroll_commands) = update_full(
+    latest,
+    ChatScrolled(@core.Point::new(x=0.0, y=0.0)),
+  )
+  assert_true(prepending.chat_loading_older)
+  assert_eq(scroll_commands.length(), 1)
+  match scroll_commands[0] {
+    ChatMessages(chat_id, after, before, older_latest, limit) => {
       assert_eq(chat_id, "chat_a")
-      assert_eq(after, "msg_1")
+      assert_eq(after, "")
+      assert_eq(before, "msg_2")
+      assert_false(older_latest)
       assert_eq(limit, 50)
     }
-    _ => fail("expected paged chat.messages")
+    _ => fail("expected one older-page chat.messages")
   }
-  let (complete, complete_commands) = update_full(
-    paged,
-    ChatMessagesLoaded("chat_a", [second], "msg_2", false),
+  // A second scroll event while the request is in flight is coalesced.
+  let (_, repeat_commands) = update_full(
+    prepending,
+    ChatScrolled(@core.Point::new(x=0.0, y=0.0)),
   )
-  assert_eq(complete.chat_messages.length(), 2)
-  assert_eq(complete.chat_messages_after, "msg_2")
-  assert_false(complete.chat_messages_in_flight)
-  assert_eq(complete_commands.length(), 0)
+  assert_eq(repeat_commands.length(), 0)
+  // The older page is prepended, never rewinds the forward cursor, and keeps
+  // the reader anchored until the measured height corrects the offset.
+  chat_publish_measured_content("chat_a", 500.0)
+  let (older_loaded, older_commands) = update_full(
+    prepending,
+    ChatMessagesLoaded("chat_a", [first], true, ChatPageOlder),
+  )
+  assert_eq(older_loaded.chat_messages.length(), 2)
+  assert_eq(older_loaded.chat_messages[0].id, "msg_1")
+  assert_eq(older_loaded.chat_messages_after, "msg_2")
+  assert_false(older_loaded.chat_loading_older)
+  assert_false(older_loaded.chat_history_exhausted)
+  assert_true(older_loaded.chat_prepend_settle)
+  assert_true(older_loaded.chat_scroll_offset > 0.0)
+  assert_eq(older_commands.length(), 0)
+  chat_publish_measured_content("chat_a", 900.0)
+  let (settled, settle_commands) = update_full(older_loaded, ChatViewSettled)
+  assert_false(settled.chat_prepend_settle)
+  assert_false(settled.chat_scroll_settle)
+  // The prepended page measured 400pt more than before, exactly the amount
+  // the viewport was shifted by.
+  assert_eq(settled.chat_scroll_offset, 400.0)
+  assert_eq(settle_commands.length(), 0)
+  // An empty forward poll neither moves the cursor nor requests a scroll.
+  let cursor_before = settled.chat_messages_after
+  let request_before = settled.chat_scroll_request_id
+  let (idle, idle_commands) = update_full(
+    settled,
+    ChatMessagesLoaded("chat_a", [], false, ChatPageForward),
+  )
+  assert_eq(idle.chat_messages_after, cursor_before)
+  assert_eq(idle.chat_scroll_request_id, request_before)
+  assert_eq(idle_commands.length(), 0)
+  // Reaching the beginning of the conversation is an explicit state.
+  let (exhausted, _) = update_full(
+    idle,
+    ChatMessagesLoaded("chat_a", [], false, ChatPageOlder),
+  )
+  assert_true(exhausted.chat_history_exhausted)
+  assert_false(exhausted.chat_loading_older)
+  // Forward pages advance the cursor and chain only while newer messages
+  // keep arriving.
+  let (forwarded, forward_commands) = update_full(
+    exhausted,
+    ChatMessagesLoaded("chat_a", [third], true, ChatPageForward),
+  )
+  assert_eq(forwarded.chat_messages_after, "msg_3")
+  assert_eq(forwarded.chat_messages.length(), 3)
+  assert_eq(forward_commands.length(), 1)
+  match forward_commands[0] {
+    ChatMessages(chat_id, after, before, latest, limit) => {
+      assert_eq(chat_id, "chat_a")
+      assert_eq(after, "msg_3")
+      assert_eq(before, "")
+      assert_false(latest)
+      assert_eq(limit, 50)
+    }
+    _ => fail("expected a forward chat.messages chain")
+  }
   let (deduped, _) = update_full(
-    complete,
-    ChatMessagesLoaded("chat_a", [first, second], "msg_2", false),
+    forwarded,
+    ChatMessagesLoaded("chat_a", [first, second], false, ChatPageForward),
   )
-  assert_eq(deduped.chat_messages.length(), 2)
+  assert_eq(deduped.chat_messages.length(), 3)
+  assert_eq(deduped.chat_messages_after, "msg_3")
   let read_one = @contracts.ChatReadResult::new(
     session_id="asn_chat_a",
     runtime_session_id="",
@@ -392,15 +482,42 @@ test "opening a Chat loads messages and appends chat.read cursor without duplica
   )
   assert_eq(live_replay.chat_live_text, "live tail")
   assert_eq(live_replay.chat_read_cursor, 12L)
-  let (polled, poll_commands) = update_full(live_two, ChatPoll)
-  assert_eq(poll_commands.length(), 2)
-  assert_true(polled.chat_poll_in_flight)
-  let (overlap, overlap_commands) = update_full(polled, ChatPoll)
-  assert_eq(overlap_commands.length(), 0)
-  assert_eq(overlap.chat_read_cursor, 12L)
+  // A repeated read snapshot carries nothing new: no scroll request.
+  assert_eq(
+    live_replay.chat_scroll_request_id,
+    live_two.chat_scroll_request_id,
+  )
+  // The out-of-band poll layer drops that repeated snapshot before dispatch,
+  // and mirrors the cursor/settle state the loop issues requests from.
+  let read_repeat = @contracts.ChatReadResult::new(
+    session_id="asn_chat_a",
+    runtime_session_id="",
+    cursor=12L,
+    text="",
+    state=@contracts.AGENT_SESSION_STATE_WAITING,
+  )
+  chat_poll_note_read("chat_a", read_two)
+  assert_true(chat_poll_read_unchanged("chat_a", read_repeat))
+  let read_three = @contracts.ChatReadResult::new(
+    session_id="asn_chat_a",
+    runtime_session_id="",
+    cursor=15L,
+    text=" more",
+    state=@contracts.AGENT_SESSION_STATE_WAITING,
+  )
+  assert_false(chat_poll_read_unchanged("chat_a", read_three))
+  chat_poll_sync(live_two)
+  let (active, polled_chat, polled_cursor, polled_read_cursor) =
+    chat_poll_snapshot()
+  assert_true(active)
+  assert_eq(polled_chat, "chat_a")
+  assert_eq(polled_cursor, "msg_3")
+  assert_eq(polled_read_cursor, 12L)
+  // Leaving the Chat stops the loop from issuing further requests.
   let (away, _) = update_full(live_two, SelectPage(BotDetail))
-  let (_, away_commands) = update_full(away, ChatPoll)
-  assert_eq(away_commands.length(), 0)
+  chat_poll_sync(away)
+  let (away_active, _, _, _) = chat_poll_snapshot()
+  assert_false(away_active)
 }
 
 ///|
@@ -427,7 +544,7 @@ test "reopening the active Chat keeps its transcript and scroll position" {
   )
   let loaded = update(
     opened,
-    ChatMessagesLoaded("chat_a", [history], "msg_history", false),
+    ChatMessagesLoaded("chat_a", [history], false, ChatPageLatest),
   )
   let session = match detail.active_agent_session {
     Some(record) => record
@@ -506,15 +623,15 @@ test "a late first history page merges before the optimistic send" {
   )
   let (merged, _) = update_full(
     sent,
-    ChatMessagesLoaded("chat_a", [old_user, old_reply], "", false),
+    ChatMessagesLoaded("chat_a", [old_user, old_reply], false, ChatPageOlder),
   )
   assert_eq(merged.chat_messages.length(), 3)
   assert_eq(merged.chat_messages[0].id, "msg_old_user")
   assert_eq(merged.chat_messages[1].id, "msg_old_reply")
   assert_eq(merged.chat_messages[2].id, "msg_sent")
-  // The page cursor stays on the page the host returned so pagination can
-  // still fill in the gap created by the send-before-load race.
-  assert_eq(merged.chat_messages_after, "msg_old_reply")
+  // An older page never rewinds the forward cursor: new messages are still
+  // polled from after the optimistic send.
+  assert_eq(merged.chat_messages_after, "msg_sent")
 }
 
 ///|
@@ -541,7 +658,7 @@ test "an empty transcript poll keeps the page cursor" {
   )
   let (loaded, _) = update_full(
     opened,
-    ChatMessagesLoaded("chat_a", [history], "msg_history", false),
+    ChatMessagesLoaded("chat_a", [history], false, ChatPageLatest),
   )
   assert_eq(loaded.chat_messages_after, "msg_history")
   // Most 100ms polls have nothing new to commit while a reply streams. An
@@ -550,9 +667,10 @@ test "an empty transcript poll keeps the page cursor" {
   // flashed once per poll cycle while the answer was still being written.
   let (idle, idle_commands) = update_full(
     loaded,
-    ChatMessagesLoaded("chat_a", [], "", false),
+    ChatMessagesLoaded("chat_a", [], false, ChatPageForward),
   )
   assert_eq(idle.chat_messages_after, "msg_history")
+  assert_eq(idle.chat_scroll_request_id, loaded.chat_scroll_request_id)
   assert_false(idle.chat_messages_in_flight)
   assert_false(idle.chat_loading_older)
   assert_eq(idle_commands.length(), 0)
@@ -565,7 +683,7 @@ test "an empty transcript poll keeps the page cursor" {
   )
   let (advanced, _) = update_full(
     idle,
-    ChatMessagesLoaded("chat_a", [reply], "msg_reply", false),
+    ChatMessagesLoaded("chat_a", [reply], false, ChatPageForward),
   )
   assert_eq(advanced.chat_messages_after, "msg_reply")
 }
@@ -594,7 +712,7 @@ test "streaming output follows the bottom until the reader scrolls away" {
   )
   let (loaded, _) = update_full(
     opened,
-    ChatMessagesLoaded("chat_a", [user], "msg_user", false),
+    ChatMessagesLoaded("chat_a", [user], false, ChatPageLatest),
   )
   assert_true(loaded.chat_follow_latest)
   // Pretend the transcript measured 2000pt; the viewport is about 444pt.
@@ -669,7 +787,7 @@ test "Chat streams thinking, auto-collapses it, and swaps to the final message" 
   )
   let (asked, _) = update_full(
     opened,
-    ChatMessagesLoaded("chat_a", [user], "msg_user", false),
+    ChatMessagesLoaded("chat_a", [user], false, ChatPageLatest),
   )
   assert_eq(asked.chat_thinking_phase, "thinking")
   assert_true(asked.chat_thinking_open)
@@ -722,7 +840,7 @@ test "Chat streams thinking, auto-collapses it, and swaps to the final message" 
   )
   let (complete, _) = update_full(
     answering,
-    ChatMessagesLoaded("chat_a", [assistant], "msg_assistant", false),
+    ChatMessagesLoaded("chat_a", [assistant], false, ChatPageLatest),
   )
   assert_eq(complete.chat_messages.length(), 2)
   assert_eq(complete.chat_live_answer, "")
@@ -757,7 +875,7 @@ test "a committed thought batch reveals before the reasoning collapses" {
   )
   let (asked, _) = update_full(
     opened,
-    ChatMessagesLoaded("chat_a", [user], "msg_user", false),
+    ChatMessagesLoaded("chat_a", [user], false, ChatPageLatest),
   )
   // DSH commits reasoning and answer together at the end of a model step, so
   // one poll can carry both. The thought must still reveal progressively.
@@ -811,7 +929,7 @@ test "Chat reveal types the answer and survives the projection hand-off" {
   )
   let (asked, _) = update_full(
     opened,
-    ChatMessagesLoaded("chat_a", [user], "msg_user", false),
+    ChatMessagesLoaded("chat_a", [user], false, ChatPageLatest),
   )
   let read = @contracts.ChatReadResult::new(
     session_id="asn_chat_a",
@@ -839,7 +957,7 @@ test "Chat reveal types the answer and survives the projection hand-off" {
   )
   let (projected, _) = update_full(
     typed,
-    ChatMessagesLoaded("chat_a", [assistant], "msg_assistant", false),
+    ChatMessagesLoaded("chat_a", [assistant], false, ChatPageLatest),
   )
   assert_eq(projected.chat_reveal_key, "msg_assistant")
   assert_eq(projected.chat_reveal_count, 2)
@@ -887,7 +1005,7 @@ test "opening a finished Chat shows its reply already revealed" {
   )
   let (loaded, _) = update_full(
     opened,
-    ChatMessagesLoaded("chat_a", [user, assistant], "msg_assistant", false),
+    ChatMessagesLoaded("chat_a", [user, assistant], false, ChatPageLatest),
   )
   assert_eq(loaded.chat_reveal_key, "msg_assistant")
   assert_eq(loaded.chat_reveal_count, "Already finished".char_length())
@@ -927,7 +1045,7 @@ test "routine Chat polling does not flash the loading-more label" {
   )
   let (loaded, _) = update_full(
     opened,
-    ChatMessagesLoaded("chat_a", [user, assistant], "msg_assistant", false),
+    ChatMessagesLoaded("chat_a", [user, assistant], false, ChatPageLatest),
   )
   let read = @contracts.ChatReadResult::new(
     session_id="asn_chat_a",
@@ -937,10 +1055,19 @@ test "routine Chat polling does not flash the loading-more label" {
     state=@contracts.AGENT_SESSION_STATE_ACTIVE,
   )
   let (idle, _) = update_full(loaded, ChatReadLoaded("chat_a", read))
-  let (polled, commands) = update_full(idle, ChatPoll)
-  assert_true(polled.chat_messages_in_flight)
-  assert_false(polled.chat_loading_older)
-  assert_eq(commands.length(), 2)
+  // Routine polling runs outside the TEA loop and never flashes the
+  // "loading more" label. The snapshot carries what the loop polls, and a
+  // repeated read snapshot is recognizably empty.
+  assert_false(idle.chat_loading_older)
+  chat_poll_sync(idle)
+  let (active, polled_chat, polled_cursor, polled_read_cursor) =
+    chat_poll_snapshot()
+  assert_true(active)
+  assert_eq(polled_chat, "chat_a")
+  assert_eq(polled_cursor, "msg_assistant")
+  assert_eq(polled_read_cursor, 1L)
+  chat_poll_note_read("chat_a", read)
+  assert_true(chat_poll_read_unchanged("chat_a", read))
 }
 
 ///|
@@ -1676,7 +1803,7 @@ test "interrupted Chat shows the system boundary and continuation entry" {
   )
   let (loaded, commands) = update_full(
     opened,
-    ChatMessagesLoaded("chat_a", [boundary], "msg_boundary", false),
+    ChatMessagesLoaded("chat_a", [boundary], false, ChatPageLatest),
   )
   assert_eq(commands.length(), 0)
   let harness = test_harness_for_model(loaded)
@@ -2071,4 +2198,55 @@ test "provisioning Agents are not offered or preselected for a Chat" {
   let (submitted, commands) = update_full(only_provisioning, ChatCreateSubmit)
   assert_false(has_chat_create(commands))
   assert_true(submitted.chat_draft.message.contains("active Agent"))
+}
+
+///|
+test "a reveal tick that types nothing does not request another scroll" {
+  let bot = p1_bot("bot_a", "Ada", ["claude-code"])
+  let detail = p1_chat_detail(
+    "chat_a",
+    "bot_a",
+    "Plan the release",
+    "",
+    "agent_1",
+    @contracts.AGENT_SESSION_STATE_ACTIVE,
+  )
+  let model = update(
+    update(chat_window_model(), BotsLoaded([bot])),
+    ChatsLoaded([detail]),
+  )
+  let opened = update(model, ChatOpened(detail))
+  let user = p1_message(
+    "msg_user",
+    "chat_a",
+    @contracts.CHAT_MESSAGE_ROLE_USER,
+    "hello",
+  )
+  let (asked, _) = update_full(
+    opened,
+    ChatMessagesLoaded("chat_a", [user], false, ChatPageLatest),
+  )
+  // A tick with nothing to reveal must not bump the scroll request.
+  let idle_request_id = asked.chat_scroll_request_id
+  let (idle, _) = update_full(asked, ChatRevealTick)
+  assert_eq(idle.chat_scroll_request_id, idle_request_id)
+  let read = @contracts.ChatReadResult::new(
+    session_id="asn_chat_a",
+    runtime_session_id="agt_chat_a",
+    cursor=5L,
+    text=" MOCK reply",
+    state=@contracts.AGENT_SESSION_STATE_ACTIVE,
+    answer="Hi",
+  )
+  let (streaming, _) = update_full(asked, ChatReadLoaded("chat_a", read))
+  let mut revealed = streaming
+  for _ in 0..<10 {
+    revealed = update(revealed, ChatRevealTick)
+  }
+  assert_eq(revealed.chat_reveal_count, 2)
+  // Once the answer is fully revealed, extra ticks are no-ops for scrolling.
+  let done_request_id = revealed.chat_scroll_request_id
+  let (done_tick, _) = update_full(revealed, ChatRevealTick)
+  assert_eq(done_tick.chat_scroll_request_id, done_request_id)
+  assert_eq(done_tick.chat_reveal_count, 2)
 }

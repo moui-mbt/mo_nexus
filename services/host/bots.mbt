@@ -2116,6 +2116,8 @@ async fn handle_chat_messages(
     }
   }
   let after = @contracts.chat_after_param(request.params)
+  let before = @contracts.chat_before_param(request.params)
+  let latest = @contracts.chat_latest_param(request.params)
   let limit = @contracts.chat_limit_param(request.params)
   state.mutex.acquire()
   let exists = match state.store.get_chat(chat_id) {
@@ -2137,17 +2139,23 @@ async fn handle_chat_messages(
       return
     }
   }
-  let result = state.store.list_chat_messages(chat_id, after, limit)
+  let result = state.store.list_chat_messages_page(
+    chat_id,
+    after,
+    before,
+    latest,
+    limit,
+  )
   state.mutex.release()
   if exists {
     match result {
-      Ok(messages) =>
+      Ok(page) =>
         send_machine_result(
           state,
           sink,
           request,
           client_request_id,
-          @contracts.chat_messages_result(messages),
+          @contracts.chat_messages_result(page.messages, has_more=page.has_more),
         )
       Err(message) => bots_domain_error(state, sink, request, client_request_id, message)
     }

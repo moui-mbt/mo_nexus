@@ -1834,6 +1834,99 @@ test "chat handoff history is newest-first and excludes system/current" {
 }
 
 ///|
+test "chat.messages paging reads the newest page and walks older pages" {
+  let store = bots_test_open()
+  let now = "2026-11-27T03:20:00Z"
+  let (_bot, agent, chat) = bots_test_seed(store, now)
+  let session = match
+    store.start_chat_agent_session(
+      bots_test_session(chat, agent, now),
+      "owner",
+      now,
+    ) {
+    Ok(value) => value
+    Err(message) => fail("start_chat_agent_session failed: " + message)
+  }
+  let messages : Array[@contracts.ChatMessage] = []
+  for index in 0..<5 {
+    let message = match
+      store.append_chat_message(
+        bots_test_message(
+          chat,
+          session.id,
+          if index % 2 == 0 {
+            @contracts.CHAT_MESSAGE_ROLE_USER
+          } else {
+            @contracts.CHAT_MESSAGE_ROLE_ASSISTANT
+          },
+          "message " + index.to_string(),
+          now,
+        ),
+        now,
+      ) {
+      Ok(value) => value
+      Err(message) => fail("append failed: " + message)
+    }
+    messages.push(message)
+  }
+  // The newest page is returned oldest-first so it can be appended directly.
+  let newest = match
+    store.list_chat_messages_page(chat.id, "", "", true, 2) {
+    Ok(value) => value
+    Err(message) => fail("latest page failed: " + message)
+  }
+  assert_eq(newest.messages.length(), 2)
+  assert_eq(newest.messages[0].id, messages[3].id)
+  assert_eq(newest.messages[1].id, messages[4].id)
+  assert_true(newest.has_more)
+  // Older pages walk backwards from the oldest loaded message.
+  let older = match
+    store.list_chat_messages_page(chat.id, "", messages[3].id, false, 2) {
+    Ok(value) => value
+    Err(message) => fail("older page failed: " + message)
+  }
+  assert_eq(older.messages.length(), 2)
+  assert_eq(older.messages[0].id, messages[1].id)
+  assert_eq(older.messages[1].id, messages[2].id)
+  assert_true(older.has_more)
+  let first = match
+    store.list_chat_messages_page(chat.id, "", messages[1].id, false, 2) {
+    Ok(value) => value
+    Err(message) => fail("first page failed: " + message)
+  }
+  assert_eq(first.messages.length(), 1)
+  assert_eq(first.messages[0].id, messages[0].id)
+  assert_false(first.has_more)
+  // Forward pages start after the cursor and report whether anything is left.
+  let forward = match
+    store.list_chat_messages_page(chat.id, messages[2].id, "", false, 2) {
+    Ok(value) => value
+    Err(message) => fail("forward page failed: " + message)
+  }
+  assert_eq(forward.messages.length(), 2)
+  assert_eq(forward.messages[0].id, messages[3].id)
+  assert_eq(forward.messages[1].id, messages[4].id)
+  assert_false(forward.has_more)
+  let empty = match
+    store.list_chat_messages_page(chat.id, messages[4].id, "", false, 2) {
+    Ok(value) => value
+    Err(message) => fail("empty forward page failed: " + message)
+  }
+  assert_true(empty.messages.is_empty())
+  assert_false(empty.has_more)
+  // No cursor keeps the historical oldest-page contract.
+  let legacy = match
+    store.list_chat_messages_page(chat.id, "", "", false, 2) {
+    Ok(value) => value
+    Err(message) => fail("legacy page failed: " + message)
+  }
+  assert_eq(legacy.messages[0].id, messages[0].id)
+  assert_eq(legacy.messages[1].id, messages[1].id)
+  assert_true(legacy.has_more)
+  store.close()
+}
+
+///|
 test "a Bot name belongs to one Bot per org" {
   let store = bots_test_open()
   let now = "2026-11-27T03:10:00Z"

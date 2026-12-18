@@ -502,6 +502,59 @@ fn workroom_assistant_entry(
 }
 
 ///|
+/// Chunk size used for long keyed replies. Each complete chunk keeps an
+/// unchanged text declaration, so a 50ms reveal tick only re-lays out the
+/// short tail instead of the whole revealed prefix.
+let workroom_reveal_chunk_chars : Int = 800
+
+///|
+fn workroom_revealed_text_chunks(
+  text : String,
+  font_size : Double,
+  color : @core.Color,
+  width~ : Double,
+) -> @moui.View[Msg] {
+  let rows : Array[@moui.View[Msg]] = []
+  let total = text.char_length()
+  let mut start = 0
+  while start < total {
+    let end = if start + workroom_reveal_chunk_chars > total {
+      total
+    } else {
+      start + workroom_reveal_chunk_chars
+    }
+    let start_offset = if start == 0 {
+      0
+    } else {
+      match text.offset_of_nth_char(start) {
+        Some(offset) => offset
+        None => text.length()
+      }
+    }
+    let end_offset = match text.offset_of_nth_char(end) {
+      Some(offset) => offset
+      None => text.length()
+    }
+    rows.push(
+      @views.text(
+        text[start_offset:end_offset].to_owned(),
+        width~,
+        align=@core.TextAlign::TextStart,
+        wrap=true,
+      )
+      .font(ui_font(font_size, 400))
+      .foreground(color),
+    )
+    start = end
+  }
+  @views.column(
+    rows,
+    spacing=0.0,
+    align=@style.CrossAlign::Start,
+  ).frame(width~)
+}
+
+///|
 fn workroom_assistant_body_entry(
   model : Model,
   name : String,
@@ -509,6 +562,7 @@ fn workroom_assistant_body_entry(
   when : String,
   empty : Bool,
   thinking~ : @moui.View[Msg]? = None,
+  reveal_key~ : String = "",
 ) -> @moui.View[Msg] {
   let parts : Array[@moui.View[Msg]] = [
     @views.row(
@@ -538,6 +592,12 @@ fn workroom_assistant_body_entry(
     None => ()
   }
   if body_text != "" {
+    // Split long keyed replies into chunks so a reveal tick only re-lays out
+    // the short tail; once the message is projected the same chunk nodes are
+    // reused, so finishing a long answer does not force one large re-layout.
+    let chunked = reveal_key != "" &&
+      reveal_key == model.chat_reveal_key &&
+      body_text.char_length() > workroom_reveal_chunk_chars * 2
     let body = if empty {
       @views.text(
         body_text,
@@ -547,6 +607,13 @@ fn workroom_assistant_body_entry(
       )
       .font(ui_font(12.0, 400))
       .foreground(ui_dim())
+    } else if chunked {
+      workroom_revealed_text_chunks(
+        body_text,
+        13.0,
+        ui_text_color(),
+        width=workroom_inner_width(),
+      )
     } else {
       @views.text(
         body_text,
@@ -716,6 +783,7 @@ fn workroom_chat_message_entry(
       when,
       false,
       thinking~,
+      reveal_key=message.id,
     )
   } else {
     @views.column(
@@ -1055,15 +1123,38 @@ fn workroom_thread(
           wrap=true,
         )
         .font(ui_font(12.0, 400))
-        .foreground(ui_dim()),
+        .foreground(ui_dim())
+        .key("empty-thread"),
       )
     } else {
+      // Older pages are prepended above the first message, so the paging
+      // affordances belong at the top of the transcript, not at the bottom.
+      if model.chat_loading_older {
+        entries.push(
+          ui_meta(
+            tr(
+              model.lang,
+              "Loading older messages...",
+              "正在加载更早的消息...",
+            ),
+          ).key("older-marker"),
+        )
+      } else if model.chat_history_exhausted {
+        entries.push(
+          ui_meta(
+            tr(model.lang, "Start of conversation", "对话开头"),
+          ).key("start-marker"),
+        )
+      }
       let latest_assistant_id = chat_latest_assistant_id(model)
       let latest_is_assistant = match model.chat_messages.last() {
         Some(message) =>
           message.role == @contracts.CHAT_MESSAGE_ROLE_ASSISTANT
         None => false
       }
+      // Key rows by message id so prepending an older page mounts only the
+      // new page; unkeyed rows shift by one index and reconcile the whole
+      // transcript instead.
       for message in model.chat_messages {
         entries.push(
           workroom_chat_message_entry(
@@ -1072,20 +1163,9 @@ fn workroom_thread(
             bot,
             show_thinking=latest_is_assistant &&
               message.id == latest_assistant_id,
-          ),
+          ).key(message.id),
         )
       }
-    }
-    if model.chat_loading_older && !model.chat_messages.is_empty() {
-      entries.push(
-        ui_meta(
-          tr(
-            model.lang,
-            "Loading more messages...",
-            "正在加载更多消息...",
-          ),
-        ),
-      )
     }
     if chat_turn_is_streaming(model) {
       let thinking = workroom_thinking_block(model)
@@ -1108,7 +1188,8 @@ fn workroom_thread(
             tr(model.lang, "streaming", "输出中"),
             false,
             thinking~,
-          ),
+            reveal_key=chat_reveal_live_key(model.chat_messages_chat),
+          ).key("live-entry"),
         )
       }
     }
@@ -1163,7 +1244,7 @@ fn workroom_thread(
           ],
           spacing=6.0,
           align=@style.CrossAlign::Start,
-        ).frame(width=workroom_inner_width()),
+        ).frame(width=workroom_inner_width()).key("session-footer"),
       )
     }
   } else {

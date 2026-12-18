@@ -654,6 +654,30 @@ test "ADR-0017 P0.3 RPC result records round-trip" {
     Err(reason) => fail("chat.messages result did not decode: " + reason)
   }
   match
+    chat_messages_page_from_result(
+      round_trip_json(chat_messages_result([message], has_more=true)),
+    ) {
+    Ok(page) => {
+      assert_true(page.has_more)
+      assert_eq(page.messages[0].id, message.id)
+    }
+    Err(reason) => fail("paged chat.messages result did not decode: " + reason)
+  }
+  // A host that predates the `has_more` field still decodes as a final page.
+  match
+    chat_messages_page_from_result(
+      round_trip_json(
+        json_object([("messages", json_array([message.to_json()]))]),
+      ),
+    ) {
+    Ok(page) => {
+      assert_false(page.has_more)
+      assert_eq(page.messages.length(), 1)
+    }
+    Err(reason) =>
+      fail("legacy chat.messages result did not decode: " + reason)
+  }
+  match
     chat_send_result_from_json(
       round_trip_json(chat_send_result(message, session)),
     ) {
@@ -807,6 +831,21 @@ test "ADR-0017 P0.3 RPC params validate and map errors" {
   assert_eq(chat_cursor_param(Map([("cursor", json_int64(-5L))])), 0L)
   assert_eq(chat_limit_param(Map([("limit", json_int(0))])), 1)
   assert_eq(chat_limit_param(Map([("limit", json_int(1_000))])), 200)
+  // Newer clients may ask for the newest page or a page before a cursor;
+  // older clients keep the after/limit behavior and default to neither.
+  let page_params = chat_messages_params(
+    "cid_page",
+    chat.id,
+    before="msg_9",
+    latest=true,
+    limit=25,
+  )
+  assert_eq(chat_before_param(page_params), "msg_9")
+  assert_true(chat_latest_param(page_params))
+  assert_eq(chat_limit_param(page_params), 25)
+  let legacy_params = chat_messages_params("cid_legacy", chat.id)
+  assert_eq(chat_before_param(legacy_params), "")
+  assert_false(chat_latest_param(legacy_params))
   match chat_text_param(Map([("text", json_string("   "))])) {
     Ok(_) => fail("blank Chat text was accepted")
     Err(reason) => assert_true(reason.contains("missing text"))

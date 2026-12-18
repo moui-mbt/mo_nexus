@@ -792,17 +792,42 @@ pub fn MachineStore::list_chat_messages(
   after : String,
   limit : Int,
 ) -> Result[Array[@contracts.ChatMessage], String] {
+  match self.list_chat_messages_page(chat_id, after, "", false, limit) {
+    Ok(page) => Ok(page.messages)
+    Err(message) => Err(message)
+  }
+}
+
+///|
+/// One page of the user-visible Chat timeline, in rowid order.
+pub struct ChatMessagePage {
+  messages : Array[@contracts.ChatMessage]
+  has_more : Bool
+}
+
+///|
+/// Read one page of a Chat's timeline.
+///
+/// `after` non-empty selects messages strictly newer than that id (oldest
+/// first). `before` non-empty selects messages strictly older than that id
+/// (also returned oldest first). `latest` selects the newest page. With no
+/// cursor the page is the oldest page, which keeps the historical contract.
+///
+/// `has_more` is exact: one row past `limit` is peeked, so the last page never
+/// pretends there is another one.
+pub fn MachineStore::list_chat_messages_page(
+  self : MachineStore,
+  chat_id : String,
+  after : String,
+  before : String,
+  latest : Bool,
+  limit : Int,
+) -> Result[ChatMessagePage, String] {
   try {
     let bounded_limit = limit.max(1).min(200)
-    let stmt = if after == "" {
-      let prepared = self.conn.prepare(
-        "SELECT record_json FROM chat_messages WHERE chat_id=?1 " +
-        "ORDER BY rowid ASC LIMIT ?2",
-      )
-      prepared.bind(index=1, chat_id)
-      prepared.bind(index=2, bounded_limit.to_int64())
-      prepared
-    } else {
+    let probe_limit = bounded_limit + 1
+    let mut descending = false
+    let stmt = if after != "" {
       let prepared = self.conn.prepare(
         "SELECT record_json FROM chat_messages WHERE chat_id=?1 " +
         "AND rowid>(SELECT rowid FROM chat_messages WHERE id=?2 AND chat_id=?1) " +
@@ -810,7 +835,35 @@ pub fn MachineStore::list_chat_messages(
       )
       prepared.bind(index=1, chat_id)
       prepared.bind(index=2, after)
-      prepared.bind(index=3, bounded_limit.to_int64())
+      prepared.bind(index=3, probe_limit.to_int64())
+      prepared
+    } else if before != "" {
+      descending = true
+      let prepared = self.conn.prepare(
+        "SELECT record_json FROM chat_messages WHERE chat_id=?1 " +
+        "AND rowid<(SELECT rowid FROM chat_messages WHERE id=?2 AND chat_id=?1) " +
+        "ORDER BY rowid DESC LIMIT ?3",
+      )
+      prepared.bind(index=1, chat_id)
+      prepared.bind(index=2, before)
+      prepared.bind(index=3, probe_limit.to_int64())
+      prepared
+    } else if latest {
+      descending = true
+      let prepared = self.conn.prepare(
+        "SELECT record_json FROM chat_messages WHERE chat_id=?1 " +
+        "ORDER BY rowid DESC LIMIT ?2",
+      )
+      prepared.bind(index=1, chat_id)
+      prepared.bind(index=2, probe_limit.to_int64())
+      prepared
+    } else {
+      let prepared = self.conn.prepare(
+        "SELECT record_json FROM chat_messages WHERE chat_id=?1 " +
+        "ORDER BY rowid ASC LIMIT ?2",
+      )
+      prepared.bind(index=1, chat_id)
+      prepared.bind(index=2, probe_limit.to_int64())
       prepared
     }
     let out : Array[@contracts.ChatMessage] = []
@@ -822,7 +875,14 @@ pub fn MachineStore::list_chat_messages(
       }
     }
     stmt.finalize()
-    Ok(out)
+    let has_more = out.length() > bounded_limit
+    while out.length() > bounded_limit {
+      ignore(out.pop())
+    }
+    if descending {
+      out.rev_in_place()
+    }
+    Ok({ messages: out, has_more })
   } catch {
     error => Err(sqlite_text(error))
   }

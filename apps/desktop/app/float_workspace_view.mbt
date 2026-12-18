@@ -1566,26 +1566,44 @@ fn float_agent_pane(
             wrap=true,
           )
           .font(ui_font(12.0, 400))
-          .foreground(ui_muted()),
+          .foreground(ui_muted())
+          .key("empty-thread"),
         )
       } else {
+        if model.chat_loading_older {
+          transcript_children.push(
+            @views.text(
+              tr(
+                model.lang,
+                "Loading older messages...",
+                "正在加载更早的消息...",
+              ),
+              align=@core.TextAlign::TextStart,
+            )
+            .font(ui_font(12.0, 400))
+            .foreground(ui_muted())
+            .key("older-marker"),
+          )
+        } else if model.chat_history_exhausted {
+          transcript_children.push(
+            @views.text(
+              tr(model.lang, "Start of conversation", "对话开头"),
+              align=@core.TextAlign::TextStart,
+            )
+            .font(ui_font(12.0, 400))
+            .foreground(ui_muted())
+            .key("start-marker"),
+          )
+        }
         for message in model.chat_messages {
           if message.chat_id == record.id {
             transcript_children.push(
-              float_agent_message_entry(model, message, bot, width),
+              float_agent_message_entry(model, message, bot, width).key(
+                message.id,
+              ),
             )
           }
         }
-      }
-      if model.chat_loading_older && !model.chat_messages.is_empty() {
-        transcript_children.push(
-          @views.text(
-            tr(model.lang, "Loading more messages...", "正在加载更多消息..."),
-            align=@core.TextAlign::TextStart,
-          )
-          .font(ui_font(12.0, 400))
-          .foreground(ui_muted()),
-        )
       }
       if chat_turn_is_streaming(model) {
         if model.chat_live_thinking != "" {
@@ -1610,7 +1628,7 @@ fn float_agent_pane(
               ],
               spacing=3.0,
               align=@style.CrossAlign::Start,
-            ).frame(width~),
+            ).frame(width~).key("live-thinking"),
           )
         } else if model.chat_live_answer == "" &&
           chat_session_active(model.chat_session_state) {
@@ -1620,7 +1638,8 @@ fn float_agent_pane(
               align=@core.TextAlign::TextStart,
             )
             .font(ui_font(12.0, 400))
-            .foreground(ui_muted()),
+            .foreground(ui_muted())
+            .key("live-thinking"),
           )
         }
         if model.chat_live_answer != "" {
@@ -1638,18 +1657,28 @@ fn float_agent_pane(
                 )
                 .font(ui_font(12.0, 620))
                 .foreground(ui_text_color()),
-                @views.text(
-                  visible_answer,
-                  width~,
-                  align=@core.TextAlign::TextStart,
-                  wrap=true,
-                )
-                .font(ui_font(13.0, 400))
-                .foreground(ui_text_color()),
+                if visible_answer.char_length() >
+                  workroom_reveal_chunk_chars * 2 {
+                  workroom_revealed_text_chunks(
+                    visible_answer,
+                    13.0,
+                    ui_text_color(),
+                    width~,
+                  )
+                } else {
+                  @views.text(
+                    visible_answer,
+                    width~,
+                    align=@core.TextAlign::TextStart,
+                    wrap=true,
+                  )
+                  .font(ui_font(13.0, 400))
+                  .foreground(ui_text_color())
+                },
               ],
               spacing=4.0,
               align=@style.CrossAlign::Start,
-            ).frame(width~),
+            ).frame(width~).key("live-answer"),
           )
         }
       }
@@ -1666,7 +1695,8 @@ fn float_agent_pane(
             wrap=true,
           )
           .font(ui_font(12.0, 400))
-          .foreground(ui_warning()),
+          .foreground(ui_warning())
+          .key("pending-decision"),
         )
       }
     }

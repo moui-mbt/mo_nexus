@@ -623,17 +623,32 @@ pub fn chat_stop_params(
 }
 
 ///|
+/// Params for one `chat.messages` page.
+///
+/// Exactly one cursor mode is used, in this order of precedence:
+/// - `after` non-empty: messages strictly newer than that id, oldest first.
+/// - `before` non-empty: messages strictly older than that id, returned
+///   oldest-first so a client can prepend the page in place.
+/// - `latest = true`: the newest page, oldest-first within the page.
+/// - otherwise: the oldest page, oldest first (the long-standing default).
+///
+/// All three additions are optional; a request that only sends `after` and
+/// `limit` keeps the original behavior.
 pub fn chat_messages_params(
   client_request_id : String,
   chat_id : String,
   after~ : String = "",
   limit~ : Int32 = 50,
+  before~ : String = "",
+  latest~ : Bool = false,
 ) -> Map[String, @json.Json] {
   Map([
     ("client_request_id", json_string(client_request_id)),
     ("chat_id", json_string(chat_id)),
     ("after", json_string(after)),
     ("limit", json_int(limit)),
+    ("before", json_string(before)),
+    ("latest", json_bool(latest)),
   ])
 }
 
@@ -858,6 +873,16 @@ pub fn chat_after_param(params : Map[String, @json.Json]) -> String {
 }
 
 ///|
+pub fn chat_before_param(params : Map[String, @json.Json]) -> String {
+  string_field_or(params, "before", "")
+}
+
+///|
+pub fn chat_latest_param(params : Map[String, @json.Json]) -> Bool {
+  bool_field_or(params, "latest", false)
+}
+
+///|
 pub fn chat_limit_param(params : Map[String, @json.Json]) -> Int32 {
   int_field_or(params, "limit", 50).max(1).min(200)
 }
@@ -1073,18 +1098,46 @@ pub fn chat_agent_session_from_result(
 }
 
 ///|
-pub fn chat_messages_result(messages : Array[ChatMessage]) -> @json.Json {
+/// One page of Chat history. `has_more` reports whether at least one more row
+/// exists beyond the page in the direction the request asked for (newer for
+/// `after` / the default oldest page, older for `before` / `latest`). It is
+/// exact: the host peeks one row past `limit` instead of guessing from the
+/// page length. Older hosts omit it; `chat_messages_page_from_result` then
+/// falls back to the historical page-length heuristic.
+pub fn chat_messages_result(
+  messages : Array[ChatMessage],
+  has_more~ : Bool = false,
+) -> @json.Json {
   let records : Array[@json.Json] = []
   for message in messages {
     records.push(message.to_json())
   }
-  bots_records_result("messages", records)
+  json_object([
+    ("messages", json_array(records)),
+    ("has_more", json_bool(has_more)),
+  ])
+}
+
+///|
+pub struct ChatMessagesPage {
+  messages : Array[ChatMessage]
+  has_more : Bool
 }
 
 ///|
 pub fn chat_messages_from_result(
   json : @json.Json,
 ) -> Result[Array[ChatMessage], String] {
+  match chat_messages_page_from_result(json) {
+    Ok(page) => Ok(page.messages)
+    Err(message) => Err(message)
+  }
+}
+
+///|
+pub fn chat_messages_page_from_result(
+  json : @json.Json,
+) -> Result[ChatMessagesPage, String] {
   let object = match as_object(json) {
     Some(value) => value
     None => return Err("result is not an object")
@@ -1100,7 +1153,10 @@ pub fn chat_messages_from_result(
       None => return Err("malformed Chat message")
     }
   }
-  Ok(out)
+  Ok({
+    messages: out,
+    has_more: bool_field_or(object, "has_more", false),
+  })
 }
 
 ///|

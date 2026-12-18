@@ -59,6 +59,9 @@ pub fn program_with_preferences(
       // the live viewport on every message, so a window resize is folded back
       // into the model before any later float state is persisted.
       let next = { ..updated, float: float_workspace_clamped(updated.float) }
+      // Keep the out-of-band transcript poll loop on the state this view was
+      // built from; idle polls then issue requests without a TEA dispatch.
+      chat_poll_sync(next)
       let effects : Array[@moui.Effect[Msg]] = []
       if !commands.is_empty() {
         effects.push(
