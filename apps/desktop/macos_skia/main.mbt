@@ -32,6 +32,14 @@ async fn main {
     }
     _ => ()
   }
+  // Finder double-click has no launcher and no shell profile. Resolve the
+  // state directory once, bring up the host bundled in Contents/MacOS when no
+  // host is online, and keep the outcome quiet: any failure leaves the window
+  // usable in its existing offline state while the host-link worker retries.
+  // MONEXUS_HOST_BOOTSTRAP=0 opts out (for a host started elsewhere).
+  let state_dir = @client.default_state_dir()
+  let exe_arg0 = if args.length() > 0 { args[0] } else { "" }
+  let _ = @app.bootstrap_host(state_dir, exe_arg0)
   // Resolve the startup appearance before building the model: a saved
   // Settings choice wins over MONEXUS_THEME, which in turn beats the dark
   // default. A missing/corrupt file is reported on the Settings page, never a
@@ -58,13 +66,13 @@ async fn main {
     .run_async_pump()
   }
   let worker_task : async () -> Unit = async fn() {
-    @app.host_link_loop(@client.default_state_dir())
+    @app.host_link_loop(state_dir)
   }
   let machine_task : async () -> Unit = async fn() {
-    @app.machine_command_loop(@client.default_state_dir())
+    @app.machine_command_loop(state_dir)
   }
   let stream_task : async () -> Unit = async fn() {
-    @app.agent_stream_loop(@client.default_state_dir())
+    @app.agent_stream_loop(state_dir)
   }
   let theme_task : async () -> Unit = async fn() {
     @app.theme_choice_loop()

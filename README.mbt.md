@@ -74,6 +74,28 @@ monexus version
 
 Keep `bin/` and `share/` together; the launcher resolves resources relative to its own path. The tarball name follows the host platform, for example `monexus-0.1.0-macos-aarch64.tar.gz` on Apple Silicon.
 
+#### macOS `.app` (stage 1, Apple Silicon)
+
+The macOS CI job (`build-test-macos`) also uploads the stage-1 Apple Silicon
+`.app` artifact named `monexus-macos-app`; download
+`monexus-<version>-macos-arm64.app.zip` from the workflow run, unzip it, and
+drag `MoNexus.app` into `/Applications` (or run it from `dist/app`). The bundle
+is **ad-hoc signed, not Developer ID signed and not notarized**. On first
+launch Gatekeeper blocks it: right-click (Control-click) `MoNexus.app` and
+choose **Open**, then confirm **Open**; on macOS 15+ use System Settings →
+Privacy & Security → **Open Anyway**.
+
+`MoNexus.app/Contents/MacOS/` contains both `macos_skia` and
+`monexus-host`. A Finder double-click reuses an online host or starts the
+bundled host detached (the pid goes to `<state>/host.pid`, so `monexus stop`
+still works), then opens the window. State remains `$MONEXUS_STATE_DIR` or
+`~/.monexus`; the host survives the window. Finder does not read shell
+profiles, so the child gets `/opt/homebrew/bin` and `/usr/local/bin` added to
+`PATH`; tmux/Node still have to be installed, and a host installed only
+outside the bundle may need `MONEXUS_HOST_BIN`. Set
+`MONEXUS_HOST_BOOTSTRAP=0` to opt out when another launcher manages the host.
+This stage is arm64-only, has no app icon and no universal/Intel build.
+
 ### Quick start
 
 ```bash
@@ -82,7 +104,11 @@ monexus status      # host online/offline, endpoint, token presence
 monexus stop        # stop a host started by this launcher
 ```
 
-Use `monexus start --headless` on a machine without a display. For machine, workspace and Bot/Chat setup, follow the complete desktop and CLI flow in [`docs/usage.md`](docs/usage.md).
+Use `monexus start --headless` on a machine without a display. On macOS the
+packaged `MoNexus.app` can also be double-clicked from Finder: it starts or
+reuses the host by itself, with no launcher on `PATH`. For machine, workspace
+and Bot/Chat setup, follow the complete desktop and CLI flow in
+[`docs/usage.md`](docs/usage.md).
 
 ### Remote Agent
 
@@ -128,7 +154,8 @@ Protocol details: [`docs/architecture.md`](docs/architecture.md) and [`docs/runt
 ### Known limitations
 
 - Packaging is verified on Linux x86_64 and macOS aarch64; there is no Windows
-  build, installer, code signing or auto-update.
+  build or auto-update. The stage-1 macOS `.app` is arm64-only, ad-hoc signed,
+  has no icon, and is **not** Developer ID signed or notarized.
 - Real remote-machine verification covers Debian 13 x86_64, not the full
   Ubuntu matrix. SSH Agent sessions are gated and have no host-driven install,
   reconnect or transcript resume.
@@ -136,7 +163,9 @@ Protocol details: [`docs/architecture.md`](docs/architecture.md) and [`docs/runt
   adapter download and a logged-in account. Runtime transcripts are not
   replayed after a host restart.
 - The Linux window needs Wayland/X11; the macOS window needs a GUI session.
-  Use `--headless` when no display is available.
+  Use `--headless` when no display is available. A Finder launch has no shell
+  profile, so tools outside the bundled host (tmux, Node, ACP adapters) must be
+  installed separately and may need `MONEXUS_HOST_BIN`.
 - The idempotency cache is in memory, one request is in flight per connection,
   and `events.subscribe --since` only replays the 256-event memory ring.
 - File listing is one directory level, diffs stop at 128 KiB, machine probing
@@ -219,6 +248,26 @@ monexus version
 宿主平台变化，例如 Apple Silicon 上是
 `monexus-0.1.0-macos-aarch64.tar.gz`。
 
+#### macOS `.app`（阶段 1，Apple Silicon）
+
+macOS CI 任务（`build-test-macos`）还会上传阶段 1 的 `.app` 产物，名称为
+`monexus-macos-app`。从该次 workflow 下载
+`monexus-<version>-macos-arm64.app.zip`，解压后把 `MoNexus.app` 拖到
+`/Applications`（或直接从 `dist/app` 运行）。该 bundle 只做 **ad-hoc 签名**，
+**不是 Developer ID 签名，也没有公证（notarization）**。首次启动会被
+Gatekeeper 拦截：右键（Control-点击）`MoNexus.app` → **打开**，再确认
+**打开**；macOS 15+ 可在“系统设置 → 隐私与安全性 → 仍要打开”。
+
+`MoNexus.app/Contents/MacOS/` 同时包含 `macos_skia` 和 `monexus-host`。
+Finder 双击时若已有在线 host 就复用，否则分离启动 bundle 内的 host（pid 写入
+`<state>/host.pid`，因此 `monexus stop` 仍然有效），随后打开窗口。状态目录
+仍是 `$MONEXUS_STATE_DIR` 或 `~/.monexus`；host 不随窗口退出。Finder 不读取
+shell profile，子进程会补上 `/opt/homebrew/bin` 与 `/usr/local/bin`；tmux、
+Node 等仍需另行安装，只有 tarball 安装的 host 可能需要设置
+`MONEXUS_HOST_BIN`。若 host 由其他 launcher 管理，可设
+`MONEXUS_HOST_BOOTSTRAP=0` 跳过自动启动。本阶段仅 arm64，无 app 图标，
+不产出 Intel/universal 构建。
+
 ### 快速开始
 
 ```bash
@@ -227,8 +276,10 @@ monexus status      # host 在线状态、endpoint、token 是否存在
 monexus stop        # 停止由本次 launcher 启动的 host
 ```
 
-没有显示器时用 `monexus start --headless`。机器、workspace、Bot/Chat 的配置流程
-见 [`docs/usage.md`](docs/usage.md)，桌面与 CLI 的完整步骤都在那里。
+没有显示器时用 `monexus start --headless`。在 macOS 上也可以直接从 Finder
+双击打包好的 `MoNexus.app`：它不依赖 `PATH` 中的 launcher，会自行启动或复用
+host。机器、workspace、Bot/Chat 的配置流程见
+[`docs/usage.md`](docs/usage.md)，桌面与 CLI 的完整步骤都在那里。
 
 ### 远程 Agent
 
@@ -276,14 +327,16 @@ monexus stop        # 停止由本次 launcher 启动的 host
 
 ### 已知限制
 
-- 打包只在 Linux x86_64 和 macOS aarch64 上验证过；没有 Windows 构建、
-  安装器、代码签名或自动更新。
+- 打包只在 Linux x86_64 和 macOS aarch64 上验证过；没有 Windows 构建或自动
+  更新。阶段 1 的 macOS `.app` 仅 arm64，只做 ad-hoc 签名，没有图标，
+  **不是** Developer ID 签名，也没有公证。
 - 真实远程机器验证覆盖 Debian 13 x86_64，不是完整的 Ubuntu 矩阵。SSH Agent
   会话受开关控制，没有 host 驱动的安装、重连或 transcript 恢复。
 - 持久化 command Run 需要 `tmux`；真实 ACP 会话需要 Node、首次下载 adapter
   以及已登录账户。host 重启后不会重放 runtime transcript。
 - Linux 窗口需要 Wayland/X11，macOS 窗口需要 GUI 会话；无显示器时用
-  `--headless`。
+  `--headless`。Finder 启动没有 shell profile，bundle 之外的 tmux、Node、
+  ACP adapter 仍需单独安装，并可能需要 `MONEXUS_HOST_BIN`。
 - 幂等缓存只在内存中，每个连接同时只有一个请求在途，
   `events.subscribe --since` 只能从 256 条内存事件环回放。
 - 文件列表只列一层目录，diff 上限 128 KiB；机器探测是手动的，且尚无
