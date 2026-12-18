@@ -164,15 +164,14 @@ jobs:
       - name: Package
         run: bash scripts/package.sh
 
-      # Stage-1 .app packaging needs the moui CLI. 0.11.1 is the current
-      # registry release; it needs the narrow artifact-path shim documented in
-      # scripts/package_macos_app.sh. TODO: switch to the fixed CLI revision in
-      # one line once its release is available, then drop the shim.
+      # Stage-1 .app packaging needs the moui CLI. 0.11.2 is the current
+      # registry release; it resolves desktop artifacts by module path, so
+      # scripts/package_macos_app.sh no longer needs the artifact-path shim.
       - name: Cache moui CLI
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/moui-bin
-          key: moui-cli-${{ runner.os }}-${{ runner.arch }}-0.11.1
+          key: moui-cli-${{ runner.os }}-${{ runner.arch }}-0.11.2
 
       - name: Install moui CLI
         # Cold `moon install` compiles the CLI and can take several minutes.
@@ -180,7 +179,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ ! -x "$RUNNER_TEMP/moui-bin/moui" ]]; then
-            moon install 'wzzc-dev/moui_cli/cmd/moui@0.11.1' --bin "$RUNNER_TEMP/moui-bin"
+            moon install 'wzzc-dev/moui_cli/cmd/moui@0.11.2' --bin "$RUNNER_TEMP/moui-bin"
           fi
           "$RUNNER_TEMP/moui-bin/moui" --version
           echo "$RUNNER_TEMP/moui-bin" >> "$GITHUB_PATH"
