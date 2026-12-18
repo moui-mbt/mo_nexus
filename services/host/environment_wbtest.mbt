@@ -774,3 +774,32 @@ async test "environment approval rejects a missing or unbound decision" {
   }
   store.close()
 }
+///|
+/// The lease lookup, the conflict check and the append share one critical
+/// section, so a second acquire on a held target is refused as `conflict`.
+/// They used to run in two separate critical sections, which let two racers both
+/// observe `Ok(None)`; the loser then hit `leases_target_idx` and surfaced
+/// `internal` where the contract promises `conflict`.
+async test "a second acquire on a held target is refused as conflict" {
+  let store = environment_test_open_store()
+  let state = environment_test_state(store)
+  match acquire_environment_lease(state, "env_01ARYZ6S60", "workspace", "wsp_01ARYZ6S41") {
+    Ok(_) => ()
+    Err(error) => fail("the first acquire must win: " + error.message)
+  }
+  match acquire_environment_lease(state, "env_01ARYZ6S61", "workspace", "wsp_01ARYZ6S41") {
+    Ok(_) => fail("a second acquire on the same target must be refused")
+    Err(error) =>
+      assert_true(error.message.has_prefix(@contracts.ENVIRONMENT_ERR_CONFLICT))
+  }
+  // The refusal must not disturb the winner's lease.
+  match store.find_lease("workspace", "wsp_01ARYZ6S41") {
+    Ok(Some(lease)) => {
+      assert_eq(lease.holder, "environment:env_01ARYZ6S60")
+      assert_eq(lease.target_id, "wsp_01ARYZ6S41")
+    }
+    Ok(None) => fail("the winner must still hold the lease")
+    Err(message) => fail("cannot read the lease: " + message)
+  }
+  store.close()
+}
