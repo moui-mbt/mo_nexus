@@ -512,6 +512,7 @@ fn workroom_revealed_text_chunks(
   text : String,
   font_size : Double,
   color : @core.Color,
+  width~ : Double,
 ) -> @moui.View[Msg] {
   let rows : Array[@moui.View[Msg]] = []
   let total = text.char_length()
@@ -537,7 +538,7 @@ fn workroom_revealed_text_chunks(
     rows.push(
       @views.text(
         text[start_offset:end_offset].to_owned(),
-        width=workroom_inner_width(),
+        width~,
         align=@core.TextAlign::TextStart,
         wrap=true,
       )
@@ -550,7 +551,7 @@ fn workroom_revealed_text_chunks(
     rows,
     spacing=0.0,
     align=@style.CrossAlign::Start,
-  ).frame(width=workroom_inner_width())
+  ).frame(width~)
 }
 
 ///|
@@ -607,7 +608,12 @@ fn workroom_assistant_body_entry(
       .font(ui_font(12.0, 400))
       .foreground(ui_dim())
     } else if chunked {
-      workroom_revealed_text_chunks(body_text, 13.0, ui_text_color())
+      workroom_revealed_text_chunks(
+        body_text,
+        13.0,
+        ui_text_color(),
+        width=workroom_inner_width(),
+      )
     } else {
       @views.text(
         body_text,
@@ -1117,7 +1123,8 @@ fn workroom_thread(
           wrap=true,
         )
         .font(ui_font(12.0, 400))
-        .foreground(ui_dim()),
+        .foreground(ui_dim())
+        .key("empty-thread"),
       )
     } else {
       // Older pages are prepended above the first message, so the paging
@@ -1130,13 +1137,13 @@ fn workroom_thread(
               "Loading older messages...",
               "正在加载更早的消息...",
             ),
-          ),
+          ).key("older-marker"),
         )
       } else if model.chat_history_exhausted {
         entries.push(
           ui_meta(
             tr(model.lang, "Start of conversation", "对话开头"),
-          ),
+          ).key("start-marker"),
         )
       }
       let latest_assistant_id = chat_latest_assistant_id(model)
@@ -1145,6 +1152,9 @@ fn workroom_thread(
           message.role == @contracts.CHAT_MESSAGE_ROLE_ASSISTANT
         None => false
       }
+      // Key rows by message id so prepending an older page mounts only the
+      // new page; unkeyed rows shift by one index and reconcile the whole
+      // transcript instead.
       for message in model.chat_messages {
         entries.push(
           workroom_chat_message_entry(
@@ -1153,7 +1163,7 @@ fn workroom_thread(
             bot,
             show_thinking=latest_is_assistant &&
               message.id == latest_assistant_id,
-          ),
+          ).key(message.id),
         )
       }
     }
@@ -1179,7 +1189,7 @@ fn workroom_thread(
             false,
             thinking~,
             reveal_key=chat_reveal_live_key(model.chat_messages_chat),
-          ),
+          ).key("live-entry"),
         )
       }
     }
@@ -1234,7 +1244,7 @@ fn workroom_thread(
           ],
           spacing=6.0,
           align=@style.CrossAlign::Start,
-        ).frame(width=workroom_inner_width()),
+        ).frame(width=workroom_inner_width()).key("session-footer"),
       )
     }
   } else {
