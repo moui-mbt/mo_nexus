@@ -8,13 +8,13 @@
 
 ## 0. 结论
 
-当前 host 用**一把全局 `@async.Mutex`** 保护全部可变状态：`handle_request` 先 `acquire`，对 103 个方法 `release` 后交给各自 handler，handler 内部再按需 `acquire`/`release`。非测试代码里共有 **337 次 `state.mutex.acquire()`**，全部指向同一把锁。
+当前 host 用**一把全局 `@async.Mutex`** 保护全部可变状态：`handle_request` 先 `acquire`，对 103 个方法 `release` 后交给各自 handler，handler 内部再按需 `acquire`/`release`。非测试代码里共有 **336 次 `state.mutex.acquire()`**，全部指向同一把锁。
 
 这带来四个具体问题：
 
 1. **吞吐被单点串行化**：任何两个连接的写请求都在同一把锁上排队；`host.status` 这类只读请求也会被长写请求阻塞。
-2. **读-改-写跨临界区，存在 TOCTOU**：例如 `acquire_environment_lease` 先在锁内 `find_lease`，释放锁，再在第二个临界区 `append_lease_event`；并发下两个请求都可能看到 `Ok(None)`。目前靠 `leases_target_idx` 唯一索引兜底，但第二个请求拿到的是 `internal` 而不是 `conflict`。
-3. **锁序没有文档化**：`chat.send → agent.start → task.create → team.schedule` 这类跨域调用随时可能引入死锁，且没有检查器。
+2. **读-改-写跨临界区，存在 TOCTOU**：`acquire_environment_lease` 已在 2026-12-18 修复（先查后写合并为一个临界区，见 §1.2）；其他 handler 仍有同类风险。
+3. **锁序只有一处注释约束**：`HostState` 的文档注释写了 `environment_mutex → mutex` 的方向和「先查后写同临界区」规则，但没有检查器；`chat.send → agent.start → task.create → team.schedule` 这类跨域调用仍有死锁可能。
 4. **临界区边界靠注释维持**：`/// Caller holds state.mutex.` 出现多次，但没有编译期或测试期约束；新增 handler 很容易在锁内做 SSH/PTY/HTTP I/O。
 
 方案核心是一句话：**按领域拆锁，任何时刻最多持有一把域锁；域锁内只允许获取叶子锁；跨域操作拆成"读快照 → 释放 → I/O → 再取目标域锁 → 校验 → 写入"。** 分 4 个阶段迁移，每阶段独立可合并、可回滚。
@@ -23,7 +23,7 @@
 
 | 指标 | 数值 | 说明 |
 |---|---:|---|
-| `state.mutex.acquire()`（非测试） | 337 | 全部指向同一把锁 |
+| `state.mutex.acquire()`（非测试） | 336 | 全部指向同一把锁 |
 | `state.mutex.acquire()`（wbtest） | 80 | 测试也直接操作这把锁 |
 | `handlers.mbt` 中 `release` 后分发的方法 | 103 | 其余方法在锁内直接处理 |
 | `handlers.mbt` 中 `METHOD_` 分支 | 152 | 覆盖 191 条已接线方法中的大部分 |
@@ -45,7 +45,9 @@ environment_mutex : @async.Mutex
 
 ### 1.2 典型缺陷
 
-**TOCTOU（`environments.mbt`）**
+**TOCTOU（`environments.mbt`，2026-12-18 已修复）**
+
+修复前的形态：
 
 ```moonbit
 state.mutex.acquire()
@@ -63,6 +65,22 @@ state.mutex.release()
 ```
 
 两个并发请求都可能走到 `Ok(None)`。唯一索引让第二个写入失败，但错误被映射成 `internal`，调用方无法区分"已经有人持有"和"数据库坏了"。
+
+现在 `acquire_environment_lease` 与 `workspaces.mbt` 的 `handle_lease_acquire` 同构：`find_lease` 和 `append_lease_event` 在**同一个临界区**内完成，冲突直接返回 `@contracts.ENVIRONMENT_ERR_CONFLICT`，因此唯一索引不再是唯一拦截点：
+
+```moonbit
+state.mutex.acquire()
+let existing = match state.store.find_lease(target_kind, target_id) { ... }
+let outcome = match existing {
+  Ok(Some(_)) => Err(conflict)
+  Ok(None) => match state.append_lease_event(...) { ... }
+  Err(error) => Err(error)
+}
+state.mutex.release()
+outcome
+```
+
+同一条规则写进了 `HostState` 的文档注释：“先查后写必须在同一个临界区，释放锁再重取等于把 TOCTOU 交还给下一个 handler”。拆锁方案的其余部分仍然待实施。
 
 **锁内 I/O 的边界靠注释**
 

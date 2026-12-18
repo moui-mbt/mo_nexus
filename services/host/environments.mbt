@@ -685,27 +685,6 @@ async fn acquire_environment_lease(
   target_kind : String,
   target_id : String,
 ) -> Result[Unit, @contracts.RpcError] {
-  state.mutex.acquire()
-  let existing = state.store.find_lease(target_kind, target_id)
-  state.mutex.release()
-  match existing {
-    Ok(Some(_)) =>
-      return Err(
-        environment_rpc_error(
-          @contracts.ENVIRONMENT_ERR_CONFLICT,
-          "target already has an active lease",
-        ),
-      )
-    Err(message) =>
-      return Err(
-        environment_rpc_error(
-          @contracts.ENVIRONMENT_ERR_INVALID,
-          "cannot read lease",
-          detail=message,
-        ),
-      )
-    Ok(None) => ()
-  }
   let now = @async.now()
   let lease : @contracts.LeaseRecord = {
     id: @contracts.new_id("lse", now),
@@ -714,26 +693,50 @@ async fn acquire_environment_lease(
     holder: environment_lease_holder(environment_id),
     created_at: @contracts.format_rfc3339(now),
   }
+  // Check and append in one critical section, matching
+  // `handle_lease_acquire`. Releasing the lock between `find_lease` and
+  // `append_lease_event` let two racers both observe `Ok(None)`; the loser then
+  // tripped `leases_target_idx` and surfaced `internal` where the contract says
+  // `conflict` (docs/refactor-host-locking.md §1.2).
   state.mutex.acquire()
-  let appended = state.append_lease_event(
-    @contracts.EVENT_LEASE_ACQUIRED,
-    lease.id,
-    @contracts.lease_event_payload(lease),
-    Some(lease),
-    None,
-  )
-  state.mutex.release()
-  match appended {
-    Ok(_) => Ok(())
+  let outcome = match state.store.find_lease(target_kind, target_id) {
+    Ok(Some(_)) =>
+      Err(
+        environment_rpc_error(
+          @contracts.ENVIRONMENT_ERR_CONFLICT,
+          "target already has an active lease",
+        ),
+      )
+    Ok(None) =>
+      match
+        state.append_lease_event(
+          @contracts.EVENT_LEASE_ACQUIRED,
+          lease.id,
+          @contracts.lease_event_payload(lease),
+          Some(lease),
+          None,
+        ) {
+        Ok(_) => Ok(())
+        Err(message) =>
+          Err(
+            environment_rpc_error(
+              @contracts.ENVIRONMENT_ERR_INTERNAL,
+              "cannot record environment lease",
+              detail=message,
+            ),
+          )
+      }
     Err(message) =>
       Err(
         environment_rpc_error(
-          @contracts.ENVIRONMENT_ERR_INTERNAL,
-          "cannot record environment lease",
+          @contracts.ENVIRONMENT_ERR_INVALID,
+          "cannot read lease",
           detail=message,
         ),
       )
   }
+  state.mutex.release()
+  outcome
 }
 
 ///|

@@ -119,10 +119,6 @@ pub struct EnvironmentExecTask {
 }
 
 ///|
-/// Host-wide mutable state, guarded by `mutex`. All fields that change at
-/// runtime live here so connection handlers can share them safely.
-
-///|
 /// Coalescing state for webhook `rate_limited` audit events: at most one per
 /// trigger per minute, with `suppressed_count` for the rest (§4.5).
 struct TriggerWebhookAuditState {
@@ -131,6 +127,14 @@ struct TriggerWebhookAuditState {
 }
 
 ///|
+/// Host-wide mutable state, guarded by `mutex`. All fields that change at
+/// runtime live here so connection handlers can share them safely.
+///
+/// Lock order: `environment_mutex` may be held while taking `mutex`, never the
+/// reverse, and `mutex` is never held across SSH/PTY/ACP/Docker/HTTP I/O. A
+/// handler that reads state and then writes it must do both in one critical
+/// section; releasing in between re-opens a check-then-act race (see
+/// `docs/refactor-host-locking.md` §1.2).
 pub struct HostState {
   host_id : String
   version : String
