@@ -1,6 +1,6 @@
 # Runtime transport (A1.2)
 
-- Status: implemented in `services/runtime-transport` (package `monexus/runtime-transport`), native targets only.
+- Status: implemented in `packages/runtime-transport` (package `monexus/runtime-transport`), native targets only.
 - Implements: `docs/runtime-protocol.md` (A1.2 draft) as constrained by the task scope. Deliberate deviations are listed in §2.
 - Does not implement: exec/fs/PTY/git, ACP semantics, approvals, scheduling, UI, multi-primary. A1.2b registers those methods through `HandlerRegistry`.
 

@@ -799,7 +799,7 @@ the primary:
 A path-qualified `argv[0]` (for example `/tmp/ws/ls`) is never treated as the
 read-only builtin `ls`; it goes through the same approval path. This was a
 classifier bug fixed with a regression test during A1.5 (see
-`services/policy/risk_test.mbt`).
+`packages/policy/risk_test.mbt`).
 
 ### 10.4 Exec, files, PTY, git and agents
 

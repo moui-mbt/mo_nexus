@@ -46,7 +46,7 @@ while IFS=$'\t' read -r name wire; do
       continue
       ;;
   esac
-  if ! grep -rq "$name" --include='*.mbt' services packages/providers packages/host-client; then
+  if ! grep -rq "$name" --include='*.mbt' services packages/providers packages/host-client packages/runtime-transport packages/policy; then
     echo "check_rpc_coverage: $name ($wire) has no server-side handler" >&2
     fail=1
   fi

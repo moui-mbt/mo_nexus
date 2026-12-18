@@ -170,7 +170,7 @@ from the digest and from all diagnostics.
 
 ## Tests
 
-`moon test --target native services/policy` covers SHA-256 known vectors,
+`moon test --target native packages/policy` covers SHA-256 known vectors,
 digest stability and the pinned vector, snapshot round-trip/strict
 decode/pinned hash/tamper rejection, every decision class, offline and
 stale-policy semantics, grant binding/freshness/replay/TTL, bounded nonce

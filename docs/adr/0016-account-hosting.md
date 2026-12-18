@@ -2,7 +2,7 @@
 
 - 状态：Proposed（A5 设计）；**2026-11-26 实施修订：远端托管改为节点本地注册/持有，§5 原「主控按需交付 secret」被取代**（见下）
 - 日期：2026-11-26
-- 依据：`docs/v0.2-plan.md` §1.1（D8）、§1.2（D9）、§2.5（A5）、§3；`docs/architecture.md` §3.1、§6.1、§6.3、§11、§12、§13、§18；ADR-0005（Agent 运行时）、ADR-0006（权限模型）、ADR-0012（配对远端 runtime）、ADR-0011（Agent over SSH）；`packages/contracts/policy.mbt`、`services/host/agents.mbt`、`packages/providers/agent/agent.mbt`、`services/runtime/spec.mbt`、`services/runtime-transport/`
+- 依据：`docs/v0.2-plan.md` §1.1（D8）、§1.2（D9）、§2.5（A5）、§3；`docs/architecture.md` §3.1、§6.1、§6.3、§11、§12、§13、§18；ADR-0005（Agent 运行时）、ADR-0006（权限模型）、ADR-0012（配对远端 runtime）、ADR-0011（Agent over SSH）；`packages/contracts/policy.mbt`、`services/host/agents.mbt`、`packages/providers/agent/agent.mbt`、`services/runtime/spec.mbt`、`packages/runtime-transport/`
 - 关系：本 ADR 把 A5 的「host 托管账户/模型凭据」细化到可实现；复用现有 readiness/Decision/审计/redaction/配对通道，不改变 A1 的权威与回退边界，不引入第二控制面。A1.3b 正在并行修正，本文只引用「策略快照、审批授予、配对通道」的概念，不固化其摘要载荷或 ack 记账细节。
 
 > **实施修订（2026-11-26，A5.0–A5.3）**：按 `docs/architecture.md` §11「Host 不复制模型密钥」的最严格解释，V0.2 的远端托管改为**节点本地注册与持有**。远端 Agent 的 secret 由节点登录用户在节点上通过节点本地 CLI（`runtime credential-enroll`）注册，存放在节点自己的平台 store（`0600` 文件或节点 Keychain）；主控只保存 `(machine, agent, profile)` 绑定、fingerprint、version、status、last-seen、lease 等元数据，**永不持有、接收或转发 secret**。配对通道只传状态/租约/撤销信号，不传 secret。§5 的原「主控按需拉取并交付 secret」设计在 V0.2 被本节取代；§6.1、§7、§8、§9、§11、§12、§13、§16 与 §18.11 已同步修订。本地（主控所在机器）Agent 仍使用主控平台 store + 本机回环代理，secret 不进入 Agent 环境。
