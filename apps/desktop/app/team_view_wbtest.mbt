@@ -99,6 +99,35 @@ test "Team directory has an honest empty state" {
 }
 
 ///|
+test "Team directory row uses singular worker count and no raw Team id" {
+  @env.set_env_var("MONEXUS_LANG", "en")
+  defer @env.unset_env_var("MONEXUS_LANG")
+  let scene = scene_team_state("demo")
+  let lead = scene.teams[0].lead_bot_id
+  let team = {
+    ..scene.teams[0],
+    lead_bot_id: lead,
+    member_bot_ids: [lead],
+  }
+  let model = {
+    ..Model::new(),
+    page: Teams,
+    bots: scene_team_bots(),
+    bots_loaded: true,
+    project: { ..ProjectState::new(), projects: [scene_team_project()] },
+    team: { ..scene, teams: [team], selected: "" },
+  }
+  let harness = tv_test_harness(model)
+  assert_true(tv_has_contains(harness, "MoNexus · 1 Worker · Lead Bot: Planner"))
+  assert_false(tv_has_contains(harness, "1 Workers"))
+  assert_false(tv_has_contains(harness, "tm_scene"))
+  let zh = update(model, SetLanguage(Chinese))
+  let zh_harness = tv_test_harness(zh)
+  assert_true(tv_has_contains(zh_harness, "MoNexus · 1 Worker · 负责人：Planner"))
+  assert_false(tv_has_contains(zh_harness, "tm_scene"))
+}
+
+///|
 test "Teams sidebar row opens the top-level directory" {
   @env.set_env_var("MONEXUS_LANG", "en")
   defer @env.unset_env_var("MONEXUS_LANG")

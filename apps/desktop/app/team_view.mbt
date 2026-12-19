@@ -1603,8 +1603,13 @@ fn team_cockpit(model : Model) -> @moui.View[Msg] {
 }
 
 fn team_directory_row(model : Model, team : @contracts.TeamRecord) -> @moui.View[Msg] {
-  let members = team.member_bot_ids.length().to_string() +
+  let member_count = team.member_bot_ids.length()
+  let workers_unit = if member_count == 1 {
+    tr(model.lang, " Worker", " Worker")
+  } else {
     tr(model.lang, " Workers", " Worker")
+  }
+  let members = member_count.to_string() + workers_unit
   let body = column(
     [
       row(
@@ -1627,10 +1632,9 @@ fn team_directory_row(model : Model, team : @contracts.TeamRecord) -> @moui.View
         team_project_name(model, team.project_id) +
         " · " +
         members +
-        " · Lead " +
-        team_bot_label(model, team.lead_bot_id) +
         " · " +
-        team.id,
+        tr(model.lang, "Lead Bot: ", "负责人：") +
+        team_bot_label(model, team.lead_bot_id),
         10.0,
       ),
     ],
