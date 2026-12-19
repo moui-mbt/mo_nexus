@@ -660,6 +660,10 @@ pub(all) struct TaskState {
   runs : Array[@contracts.RunRecord]
   selected_run : String
   detail : @contracts.RunDetail?
+  /// Evidence ids whose command output the owner expanded in Run detail.
+  /// Output is collapsed by default so a long transcript does not bury the
+  /// evidence verdicts.
+  expanded_evidence : Array[String]
   artifact_name : String
   artifact_text : String
   events : Array[@contracts.EventEnvelope]
@@ -689,6 +693,7 @@ pub fn TaskState::new() -> TaskState {
     runs: [],
     selected_run: "",
     detail: None,
+    expanded_evidence: [],
     artifact_name: "",
     artifact_text: "",
     events: [],
@@ -2092,6 +2097,7 @@ pub(all) enum Msg {
   RunSelect(String)
   RunCancelNow(String)
   RunDetailLoaded(@contracts.RunDetail)
+  EvidenceToggle(String)
   ArtifactReadNow(String)
   ArtifactLoaded(String, String)
   EventsLoaded(Array[@contracts.EventEnvelope], Int64)
@@ -9477,6 +9483,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
             runs: [],
             selected_run: "",
             detail: None,
+            expanded_evidence: [],
             artifact_name: "",
             artifact_text: "",
             message: tr(model.lang, "selected ", "已选择 ") + task_id,
@@ -9685,6 +9692,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
             ..model.task,
             selected_run: run_id,
             detail: None,
+            expanded_evidence: [],
             artifact_name: "",
             artifact_text: "",
             message: tr(model.lang, "opening ", "正在打开 ") +
@@ -9726,6 +9734,27 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
         },
         none,
       )
+    EvidenceToggle(evidence_id) => {
+      let next : Array[String] = []
+      let mut found = false
+      for id in model.task.expanded_evidence {
+        if id == evidence_id {
+          found = true
+        } else {
+          next.push(id)
+        }
+      }
+      if !found {
+        next.push(evidence_id)
+      }
+      (
+        {
+          ..model,
+          task: { ..model.task, expanded_evidence: next },
+        },
+        none,
+      )
+    }
     ArtifactReadNow(artifact_id) =>
       (
         {

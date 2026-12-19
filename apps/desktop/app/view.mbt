@@ -3623,6 +3623,16 @@ fn run_row(model : Model, record : @contracts.RunRecord) -> @moui.View[Msg] {
 }
 
 ///|
+fn evidence_is_expanded(model : Model, evidence_id : String) -> Bool {
+  for id in model.task.expanded_evidence {
+    if id == evidence_id {
+      return true
+    }
+  }
+  false
+}
+
+///|
 fn run_detail_view(model : Model) -> @moui.View[Msg] {
   let children : Array[@moui.View[Msg]] = [
     ui_section(tr(model.lang, "Run detail", "运行详情")),
@@ -3697,12 +3707,20 @@ fn run_detail_view(model : Model) -> @moui.View[Msg] {
         )
       } else {
         for evidence in detail.evidence {
+          let expanded = evidence_is_expanded(model, evidence.id)
+          let name_width = (912.0 - 190.0).max(200.0)
           let evidence_body : Array[@moui.View[Msg]] = [
             row(
               [
                 text(
-                  evidence.name + " · " + evidence.kind,
+                  ui_truncate(
+                    evidence.name + " · " + evidence.kind,
+                    name_width,
+                    13.0,
+                  ),
+                  width=name_width,
                   align=@core.TextAlign::TextStart,
+                  wrap=false,
                 )
                 .font(ui_font(13.0, 600))
                 .foreground(ui_text_color()),
@@ -3723,6 +3741,15 @@ fn run_detail_view(model : Model) -> @moui.View[Msg] {
                     ui_danger()
                   },
                 ),
+                ui_ghost_small(
+                  if expanded {
+                    tr(model.lang, "Hide output", "收起输出")
+                  } else {
+                    tr(model.lang, "Show output", "展开输出")
+                  },
+                  EvidenceToggle(evidence.id),
+                )
+                .semantics_expanded(expanded=expanded),
               ],
               spacing=8.0,
               align=@style.CrossAlign::Center,
@@ -3735,38 +3762,44 @@ fn run_detail_view(model : Model) -> @moui.View[Msg] {
               10.5,
             ),
           ]
-          evidence_body.push(
-            ui_code_block(
-              if evidence.excerpt == "" {
-                tr(model.lang, "(no output)", "（无输出）")
-              } else {
-                evidence.excerpt
-              },
-              912.0,
-            ),
-          )
-          if evidence.artifact_id == "" {
+          if expanded {
             evidence_body.push(
-              ui_meta(tr(model.lang, "no artifact", "无产物")),
+              ui_code_block(
+                if evidence.excerpt == "" {
+                  tr(model.lang, "(no output)", "（无输出）")
+                } else {
+                  evidence.excerpt
+                },
+                912.0,
+              ),
             )
+            if evidence.artifact_id == "" {
+              evidence_body.push(
+                ui_meta(tr(model.lang, "no artifact", "无产物")),
+              )
+            } else {
+              evidence_body.push(
+                row(
+                  [
+                    ui_mono(
+                      tr(model.lang, "artifact ", "产物 ") +
+                      evidence.artifact_id,
+                      10.5,
+                    ),
+                    spacer(weight=1.0),
+                    ui_ghost_small(
+                      tr(model.lang, "Read", "读取"),
+                      ArtifactReadNow(evidence.artifact_id),
+                    ),
+                  ],
+                  spacing=8.0,
+                  align=@style.CrossAlign::Center,
+                ).frame(width=912.0),
+              )
+            }
           } else {
             evidence_body.push(
-              row(
-                [
-                  ui_mono(
-                    tr(model.lang, "artifact ", "产物 ") +
-                    evidence.artifact_id,
-                    10.5,
-                  ),
-                  spacer(weight=1.0),
-                  ui_ghost_small(
-                    tr(model.lang, "Read", "读取"),
-                    ArtifactReadNow(evidence.artifact_id),
-                  ),
-                ],
-                spacing=8.0,
-                align=@style.CrossAlign::Center,
-              ).frame(width=912.0),
+              ui_meta(tr(model.lang, "output collapsed", "输出已收起")),
             )
           }
           children.push(ui_card(evidence_body, padding=12.0, width=936.0))
