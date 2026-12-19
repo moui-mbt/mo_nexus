@@ -267,6 +267,13 @@ host 仍是唯一策略判定点；节点只执行由主控签发的策略快照
 
 `Auto` 不是「无限自治」：没有全局无上限 spawn，没有绕过 cap 的隐藏队列，没有由 Agent 自行扩大自己的工具或权限。
 
+##### 实现增补（2026-12-20）
+
+- 契约与事件：新增 `bot.policy.update {client_request_id, bot_id, create_policy, agent_count_cap, agent_concurrency_cap, software_allowlist, actor?}`；`bot.policy.changed` 记录 `bot_id`、旧/新策略与 caps、allowlist 哈希、actor 和完整 Bot 投影。拒绝创建统一写 `bot.agent.creation_denied`，带 `requested_software`、`reason`（`policy_off` / `policy_ask_decision_required` / `decision_not_found` / `decision_stale` / `decision_consumed` / `decision_pending` / `decision_expired` / `decision_denied` / `policy_auto_decision_unexpected` / `software_allowlist` / `permission_ceiling` / `agent_count_cap`）、`policy_snapshot_hash`、`decision_id` 和 actor；拒绝路径不写 Agent 投影。
+- Off/Ask/Auto：Off 返回 `agent_creation_disabled`（`CreationDisabled`）并审计 `policy_off`；Ask 在无 `decision_id` 时先校验 allowlist、权限上限和 Agent 数量 cap，返回 `{status:"pending_decision", decision}`，`agent_creation` Decision 绑定 Bot 策略快照哈希、count/allowlist 哈希、请求 Agent 的完整 JSON（含 `id`、`created_at`、`runtime_binding` 与 `runtime_binding_hash`、`permission_scope_hash`）和精确 detail 文本，同请求重试复用既有 pending Decision；批准后带 `decision_id` 重试重新推导并校验绑定，在同一事务中先写 `decision.consumed` 再写 `bot.agent.created`（`create_policy:"ask"`、`decision_id`、actor/source），拒绝、过期、陈旧、已消费、仍 pending、不存在或未批准均为 Conflict 并审计拒绝；策略、cap 或 allowlist 变化会改变快照哈希，使旧 Decision 失效。Auto 在 `agent_count_cap`、allowlist 与权限上限内创建，审计 `bot.agent.created`（`create_policy:"auto"`、`decision_id:""`）；带 `decision_id` 时返回 Invalid 并审计 `policy_auto_decision_unexpected`。Active AgentSession 的并发上限仍由 session start / switch 守卫在 host 判定，不因 Auto 放宽。
+- 桌面：Bot 主页 Agents tab 提供 Off/Ask/Auto、Agent 数量 cap、并发 cap 和软件 allowlist 的受控编辑控件，保存经 `bot.policy.update` 并用 host 返回的 Bot 投影刷新本地策略与表单；数字非法在本地拒绝，不改草稿、不发 RPC。Ask 创建收到 pending Decision 后显示审批已请求与待批准提示，按钮变为「Create with approval」；待批准状态绑定 Bot id、Decision id 和请求 Agent 的 `id` 与 `created_at`，重试复用完全相同的 Agent 身份和时间戳，使绑定哈希可重新校验。编辑请求、切换 Bot、策略变更、拒绝或成功都会清除待批准状态；Off 显示 host 会拒绝新 Agent 的警告，创建失败显示 host 的 `CreationDisabled` 文案。
+- 验证（2026-12-20）：`moon check --target native $(bash scripts/native_packages.sh)` 无编译器警告；contracts 121、machines 82、host 133、desktop 389 共 725 个相关包测试与全量 1075 个测试全绿（并行与 `--no-parallelize` 顺序均通过）；`scripts/chat_task_smoke.sh` 在真实 host 上 105 项全绿，覆盖 Off/Ask/Auto、pending Decision/approve/deny/stale/expired/consumed、cap 与 allowlist 变化失效、原子消费与审计、重启后投影；真实桌面与隔离临时 host 走查通过：Ask 创建 → 今日批准 → 用同一请求身份重试创建并消费 Decision → Agent 列表出现该 Agent；改为 Off 保存后 `bot.policy.changed` 审计、创建被拒 `agent_creation_disabled` 且 `bot.agent.creation_denied` 记 `policy_off`、Agent 数不变。
+
 #### 4.3 Chat 参与者与权限
 
 - V1 只有一个 Bot 参与者；创建 Chat 时写入 participant，之后切换 Agent 不改变参与者。
@@ -291,7 +298,7 @@ host 仍是唯一策略判定点；节点只执行由主控签发的策略快照
 - 写规则：`base_digest` 不匹配当前文件即 Conflict，并记录 `bot.memory.write.denied`；内容先脱敏再检查 262144 字节上限，落盘、事件与 digest 都不含秘密原文；内容未变化为 no-op（`artifact_id=""`，不写假审计事件）；变更写入先落不可变快照 diff `<state_dir>/bots/<bot_id>/artifacts/<artifact_id>.diff` 再写 MEMORY.md，并记录 `bot.memory.write.requested` 与 `bot.memory.write.committed`（owner 路径 `decision_id=""`）。
 - 注入：Bot-owned Agent 的会话注入有界 `AGENTS.md` + Bot 共享记忆；Chat 的 AgentSession 把记忆上下文块推迟到首条 `agent.send` 时注入，避免启动前消耗上下文。
 - 桌面：Bot 主页右栏「记忆」显示条目数、最多三条与 `+N`，进入 Memory tab；Memory tab 用受控 Markdown 编辑器，Refresh 重载并丢弃草稿，Save memory 带已载入 digest 调 `bot.memory.write`，保存结果直接采用 host 已脱敏内容；后台刷新遇到脏草稿时保留草稿与旧 base 并警告，保存冲突给出双语提示，保存期间继续输入不会被回答覆盖，迟到回答按当前 Bot 丢弃；legacy fallback 如实说明没有共享记忆文件。
-- 验证（2026-12-19）：`moon check --target native $(bash scripts/native_packages.sh)` 无警告；contracts 120、machines 80、host 131、desktop 385 共 716 个测试全绿；`scripts/chat_task_smoke.sh` 在真实 host 上 59 项全绿（含共享记忆、diff Artifact 不可变、Chat 注入、`chat.agent.switch` 准备/拒绝/边界/关联事件/幂等重试/新 runtime 回复，以及重启后仍可读）；`scripts/agent_smoke.sh` legacy 路径 80 项通过、1 项跳过；双语 1280×800 Bot 主页、Memory tab、Chat switching/handoff 场景截图已走查。
+- 验证（2026-12-20 更新）：`moon check --target native $(bash scripts/native_packages.sh)` 无编译器警告；contracts 121、machines 82、host 133、desktop 389 共 725 个测试全绿，全量 1075 个测试全绿；`scripts/chat_task_smoke.sh` 在真实 host 上 105 项全绿（含共享记忆、diff Artifact 不可变、Chat 注入、`chat.agent.switch` 准备/拒绝/边界/关联事件/幂等重试/新 runtime 回复、Agent 创建策略 Off/Ask/Auto 与 Decision 消费，以及重启后仍可读）；`scripts/agent_smoke.sh` legacy 路径 80 项通过、1 项跳过；双语 1280×800 Bot 主页、Memory tab、Chat switching/handoff 场景截图已走查。
 
 #### 5.2 Agent 工作上下文与交接
 
