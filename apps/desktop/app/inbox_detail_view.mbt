@@ -29,7 +29,7 @@ fn decision_agent_name(
   model : Model,
   decision : @contracts.DecisionRecord,
 ) -> String? {
-  match chat_for_session(model, decision.session_id) {
+  match chat_for_decision(model, decision) {
     Some(chat) if chat.agent_name != "" => Some(chat.agent_name)
     _ => agent_by_id_for_label(model, decision.agent_id)
   }
@@ -39,7 +39,7 @@ fn decision_agent_name(
 let decision_sheet_width : Double = 700.0
 
 ///|
-let decision_sheet_height : Double = 460.0
+let decision_sheet_height : Double = 680.0
 
 ///|
 let decision_sheet_header_height : Double = 52.0
@@ -49,10 +49,10 @@ fn decision_sheet_meta(
   model : Model,
   decision : @contracts.DecisionRecord,
 ) -> String {
-  let chat_title = match chat_for_session(model, decision.session_id) {
+  let chat_title = match chat_for_decision(model, decision) {
     Some(record) => record.title
     None =>
-      if decision.session_id == "" {
+      if decision.session_id == "" && decision.chat_id == "" {
         tr(model.lang, "(no Chat)", "（无对话）")
       } else {
         tr(model.lang, "Chat not loaded", "对话未加载")
@@ -94,7 +94,7 @@ fn decision_sheet_meta_links(
   width : Double,
 ) -> @moui.View[Msg]? {
   let links : Array[@moui.View[Msg]] = []
-  match chat_for_session(model, decision.session_id) {
+  match chat_for_decision(model, decision) {
     Some(record) =>
       links.push(
         ui_ghost_small(

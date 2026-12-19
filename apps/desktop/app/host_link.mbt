@@ -120,6 +120,36 @@ pub async fn host_link_loop(state_dir : String) -> Unit {
               DecisionList(@contracts.DECISION_STATUS_PENDING),
             )
           }
+          // ADR-0017 §3.6/§4.1 revocation and archive converge the Chat
+          // projection, its terminal AgentSession and Project membership. A
+          // Decision answer can regrant access or archive the Chat, so pull
+          // both projections on answer and on membership changes instead of
+          // waiting for the next navigation.
+          let decision_changed = event.event_type ==
+            @contracts.EVENT_DECISION_REQUESTED ||
+            event.event_type == @contracts.EVENT_DECISION_RESPONDED
+          let membership_changed = event.event_type ==
+            @contracts.EVENT_PROJECT_MEMBER_ADDED ||
+            event.event_type == @contracts.EVENT_PROJECT_MEMBER_REMOVED
+          let chat_changed = event.event_type ==
+            @contracts.EVENT_CHAT_ARCHIVED ||
+            event.event_type == @contracts.EVENT_CHAT_CREATED ||
+            event.event_type == @contracts.EVENT_CHAT_PARTICIPANT_ADDED ||
+            event.event_type == @contracts.EVENT_CHAT_PARTICIPANT_REMOVED ||
+            event.event_type == @contracts.EVENT_CHAT_PROJECT_CHANGED ||
+            event.event_type == @contracts.EVENT_CHAT_AGENT_SELECTED ||
+            event.event_type == @contracts.EVENT_CHAT_AGENT_SWITCHED ||
+            event.event_type ==
+              @contracts.EVENT_CHAT_AGENT_SESSION_STARTED ||
+            event.event_type ==
+              @contracts.EVENT_CHAT_AGENT_SESSION_UPDATED ||
+            event.event_type == @contracts.EVENT_CHAT_AGENT_SESSION_ENDED
+          if decision_changed || membership_changed || chat_changed {
+            enqueue_machine_command(ChatList("", ""))
+          }
+          if decision_changed || membership_changed {
+            enqueue_machine_command(ProjectMembershipList)
+          }
           if event.event_type == @contracts.EVENT_TRIGGER_CREATED ||
             event.event_type == @contracts.EVENT_TRIGGER_UPDATED ||
             event.event_type == @contracts.EVENT_TRIGGER_DISABLED ||

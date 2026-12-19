@@ -2853,3 +2853,277 @@ test "a reveal tick that types nothing does not request another scroll" {
   assert_eq(done_tick.chat_scroll_request_id, done_request_id)
   assert_eq(done_tick.chat_reveal_count, 2)
 }
+
+///|
+/// A project-scoped Chat fixture whose latest AgentSession was ended by
+/// membership revocation and the readable owner Decision the host files with it.
+fn p1_revoked_fixture() -> (
+  @contracts.BotRecord,
+  @contracts.ChatDetail,
+  @contracts.DecisionRecord,
+) {
+  let bot = p1_bot("bot_a", "Ada", ["claude-code"])
+  let base = p1_chat_detail(
+    "chat_a",
+    "bot_a",
+    "Project sync",
+    "prj_1",
+    "agent_1",
+    @contracts.AGENT_SESSION_STATE_ACTIVE,
+  )
+  let ended = {
+    ..p1_session(
+      "chat_a",
+      "agent_1",
+      "ws_1",
+      @contracts.AGENT_SESSION_STATE_ENDED,
+    ),
+    ended_at: "2026-01-02T00:10:00Z",
+    end_reason: @contracts.AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED,
+  }
+  let detail = {
+    ..base,
+    active_agent_session: None,
+    latest_agent_session: Some(ended),
+  }
+  let decision = @contracts.project_access_revoked_decision(
+    p1_project("prj_1", "Sync"),
+    bot,
+    base.chat,
+    "asn_chat_a",
+    "agent_1",
+    "owner",
+    "removed from project",
+    "dec_revoke",
+    "2026-01-02T00:10:00Z",
+  )
+  (bot, detail, decision)
+}
+
+///|
+test "a revoked Chat projects its ended session and resolves its Decision to the Chat" {
+  let (bot, detail, _) = p1_revoked_fixture()
+  let model = update(
+    update(chat_window_model(), BotsLoaded([bot])),
+    ChatsLoaded([detail]),
+  )
+  let (opened, open_commands) = update_full(model, ChatOpened(detail))
+  assert_eq(opened.selected_chat, "chat_a")
+  assert_eq(opened.chat_session_state, @contracts.AGENT_SESSION_STATE_ENDED)
+  assert_eq(
+    opened.chat_session_end_reason,
+    @contracts.AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED,
+  )
+  assert_eq(opened.chats[0].agent_state, @contracts.AGENT_SESSION_STATE_ENDED)
+  assert_eq(opened.chats[0].agent_name, "Ada · coding")
+  // Opening a terminal Chat still polls chat.read once to learn its end reason.
+  // Without an active session there is no workspace to load, so the only
+  // commands are the transcript page, the read, and the Bot Agent list.
+  assert_eq(open_commands.length(), 3)
+  match open_commands[1] {
+    ChatRead(chat_id, cursor, routine) => {
+      assert_eq(chat_id, "chat_a")
+      assert_eq(cursor, 0L)
+      assert_false(routine)
+    }
+    _ => fail("expected initial chat.read for the terminal latest session")
+  }
+  assert_eq(opened.chats[0].id, "chat_a")
+  assert_eq(opened.chats[0].agent_state, @contracts.AGENT_SESSION_STATE_ENDED)
+  assert_eq(opened.chat_details.length(), 1)
+  assert_true(opened.chat_details[0].active_agent_session is None)
+  match opened.chat_details[0].latest_agent_session {
+    Some(session) => assert_eq(session.id, "asn_chat_a")
+    None => fail("ChatOpened lost the terminal latest AgentSession")
+  }
+  // Revocation labels are visible in the header and footer; no restart action
+  // remains once project access was revoked.
+  let harness = test_harness_for_model(opened)
+  assert_true(float_test_has_contains(harness, "Project access was revoked"))
+  assert_true(float_test_has_contains(harness, "Project access revoked"))
+  assert_false(harness.has_text("Start Agent session"))
+  // A fresh session after regrant clears the stale revocation reason.
+  let fresh = {
+    ..p1_session(
+      "chat_a",
+      "agent_1",
+      "ws_1",
+      @contracts.AGENT_SESSION_STATE_ACTIVE,
+    ),
+    state: @contracts.AGENT_SESSION_STATE_ACTIVE,
+    end_reason: "",
+  }
+  let fresh_detail = {
+    ..detail,
+    active_agent_session: Some(fresh),
+    latest_agent_session: Some(fresh),
+  }
+  let (reopened, _) = update_full(opened, ChatOpened(fresh_detail))
+  assert_eq(
+    reopened.chat_session_state,
+    @contracts.AGENT_SESSION_STATE_ACTIVE,
+  )
+  assert_eq(reopened.chat_session_end_reason, "")
+}
+
+///|
+test "ChatList and chat.read converge the selected Chat to revoked and deny turns" {
+  let (bot, _, _) = p1_revoked_fixture()
+  let active = p1_chat_detail(
+    "chat_a",
+    "bot_a",
+    "Project sync",
+    "prj_1",
+    "agent_1",
+    @contracts.AGENT_SESSION_STATE_ACTIVE,
+  )
+  let model = update(
+    update(chat_window_model(), BotsLoaded([bot])),
+    ChatsLoaded([active]),
+  )
+  let opened = update(model, ChatOpened(active))
+  let active_read = @contracts.ChatReadResult::new(
+    session_id="asn_chat_a",
+    runtime_session_id="",
+    cursor=5L,
+    text="live",
+    state=@contracts.AGENT_SESSION_STATE_ACTIVE,
+    pending_decision="dec_allow",
+  )
+  let (live, _) = update_full(opened, ChatReadLoaded("chat_a", active_read))
+  assert_eq(live.chat_pending_decision, "dec_allow")
+  assert_eq(live.chat_session_state, @contracts.AGENT_SESSION_STATE_ACTIVE)
+  // The revoked projection arrives as an event-driven chat.list refresh while
+  // the Chat stays open. It must converge state and clear the stale pending id.
+  let (_, revoked_detail, _) = p1_revoked_fixture()
+  let refreshed = update(live, ChatsLoaded([revoked_detail]))
+  assert_eq(refreshed.selected_chat, "chat_a")
+  assert_eq(refreshed.chat_session_state, @contracts.AGENT_SESSION_STATE_ENDED)
+  assert_eq(
+    refreshed.chat_session_end_reason,
+    @contracts.AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED,
+  )
+  assert_eq(refreshed.chat_pending_decision, "")
+  assert_eq(refreshed.chats[0].agent_state, @contracts.AGENT_SESSION_STATE_ENDED)
+  // New turns and a fresh AgentSession start are denied locally with no RPC.
+  let drafted = update(refreshed, AgentInputDraft("continue the work"))
+  let (denied, denied_commands) = update_full(drafted, ComposerSend)
+  assert_eq(denied_commands.length(), 0)
+  assert_eq(denied.agent.input, "continue the work")
+  assert_eq(
+    denied.chat_session_state,
+    @contracts.AGENT_SESSION_STATE_ENDED,
+  )
+  assert_true(denied.chat_error.contains("Project access was revoked"))
+  let (restart, restart_commands) = update_full(refreshed, ChatStartSession)
+  assert_eq(restart_commands.length(), 0)
+  assert_eq(
+    restart.chat_session_state,
+    @contracts.AGENT_SESSION_STATE_ENDED,
+  )
+  assert_true(restart.chat_error.contains("Project access was revoked"))
+  // A terminal chat.read also clears a stale pending Decision and reports the
+  // terminal reason even when the Chat was opened while still live.
+  let terminal_read = {
+    ..active_read,
+    cursor: 9L,
+    text: "",
+    state: @contracts.AGENT_SESSION_STATE_ENDED,
+    pending_decision: "",
+    end_reason: @contracts.AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED,
+  }
+  let (terminal, terminal_commands) = update_full(
+    live,
+    ChatReadLoaded("chat_a", terminal_read),
+  )
+  assert_eq(terminal.chat_session_state, @contracts.AGENT_SESSION_STATE_ENDED)
+  assert_eq(
+    terminal.chat_session_end_reason,
+    @contracts.AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED,
+  )
+  assert_eq(terminal.chat_pending_decision, "")
+  assert_eq(terminal_commands.length(), 1)
+  match terminal_commands[0] {
+    DecisionList("") => ()
+    _ => fail("clearing a terminal pending Decision must refresh the Decision list")
+  }
+}
+
+///|
+test "the Chat poll treats the end reason as part of the read snapshot" {
+  let read = @contracts.ChatReadResult::new(
+    session_id="asn_chat_a",
+    runtime_session_id="",
+    cursor=12L,
+    text="",
+    state=@contracts.AGENT_SESSION_STATE_ENDED,
+    pending_decision="",
+    thinking="",
+    answer="",
+    end_reason="",
+  )
+  chat_poll_note_read("chat_a", read)
+  assert_true(chat_poll_read_unchanged("chat_a", read))
+  let revoked = {
+    ..read,
+    end_reason: @contracts.AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED,
+  }
+  assert_false(chat_poll_read_unchanged("chat_a", revoked))
+  chat_poll_note_read("chat_a", revoked)
+  assert_true(chat_poll_read_unchanged("chat_a", revoked))
+}
+
+///|
+test "an archived Chat keeps its transcript but denies replies and restart" {
+  let bot = p1_bot("bot_a", "Ada", ["claude-code"])
+  let base = p1_chat_detail(
+    "chat_a",
+    "bot_a",
+    "Old planning thread",
+    "prj_1",
+    "agent_1",
+    @contracts.AGENT_SESSION_STATE_ACTIVE,
+  )
+  let ended = {
+    ..p1_session(
+      "chat_a",
+      "agent_1",
+      "ws_1",
+      @contracts.AGENT_SESSION_STATE_ENDED,
+    ),
+    ended_at: "2026-01-02T00:11:00Z",
+    end_reason: @contracts.AGENT_SESSION_END_REASON_CHAT_ARCHIVED,
+  }
+  let archived_detail = {
+    ..base,
+    chat: {
+      ..base.chat,
+      state: @contracts.CHAT_STATE_ARCHIVED,
+      archived_at: "2026-01-02T00:11:00Z",
+    },
+    active_agent_session: None,
+    latest_agent_session: Some(ended),
+  }
+  let model = update(
+    update(chat_window_model(), BotsLoaded([bot])),
+    ChatsLoaded([archived_detail]),
+  )
+  let (opened, _) = update_full(model, ChatOpened(archived_detail))
+  assert_eq(opened.chats[0].state, @contracts.CHAT_STATE_ARCHIVED)
+  assert_eq(
+    opened.chat_session_end_reason,
+    @contracts.AGENT_SESSION_END_REASON_CHAT_ARCHIVED,
+  )
+  let harness = test_harness_for_model(opened)
+  assert_true(float_test_has_contains(harness, "This Chat is archived"))
+  assert_true(float_test_has_contains(harness, "Chat archived"))
+  assert_false(harness.has_text("Start Agent session"))
+  let drafted = update(opened, AgentInputDraft("one more question"))
+  let (denied, denied_commands) = update_full(drafted, ComposerSend)
+  assert_eq(denied_commands.length(), 0)
+  assert_eq(denied.agent.input, "one more question")
+  assert_true(denied.chat_error.contains("archived"))
+  let (restart, restart_commands) = update_full(opened, ChatStartSession)
+  assert_eq(restart_commands.length(), 0)
+  assert_true(restart.chat_error.contains("archived"))
+}

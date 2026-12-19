@@ -49,6 +49,7 @@ priv struct ChatReadSeen {
   thinking : String
   answer : String
   state : String
+  end_reason : String
   pending : String
 }
 
@@ -59,6 +60,7 @@ let chat_read_seen : Ref[ChatReadSeen] = Ref({
   thinking: "",
   answer: "",
   state: "",
+  end_reason: "",
   pending: "",
 })
 
@@ -91,6 +93,7 @@ pub fn chat_poll_sync(model : Model) -> Unit {
       thinking: "",
       answer: "",
       state: "",
+      end_reason: "",
       pending: "",
     }
   }
@@ -143,6 +146,7 @@ pub fn chat_poll_read_unchanged(
   seen.thinking == read.thinking &&
   seen.answer == read.answer &&
   seen.state == read.state &&
+  seen.end_reason == read.end_reason &&
   seen.pending == read.pending_decision
 }
 
@@ -157,6 +161,7 @@ pub fn chat_poll_note_read(
     thinking: read.thinking,
     answer: read.answer,
     state: read.state,
+    end_reason: read.end_reason,
     pending: read.pending_decision,
   }
 }

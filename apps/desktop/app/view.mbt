@@ -3181,11 +3181,11 @@ fn inbox_decision_card(
 ) -> @moui.View[Msg] {
   let bucket = inbox_bucket_of(decision)
   let actionable = bucket == @contracts.INBOX_NEEDS_YOU
-  let chat = chat_for_session(model, decision.session_id)
+  let chat = chat_for_decision(model, decision)
   let chat_title = match chat {
     Some(record) => record.title
     None =>
-      if decision.session_id == "" {
+      if decision.session_id == "" && decision.chat_id == "" {
         tr(model.lang, "(no Chat)", "（无对话）")
       } else {
         tr(model.lang, "Chat not loaded", "对话未加载")

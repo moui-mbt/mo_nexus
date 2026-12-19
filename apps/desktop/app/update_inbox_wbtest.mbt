@@ -41,3 +41,29 @@ test "choosing an option does not leak the free-text draft into the answer" {
   }
   assert_eq(next.inbox.text, "typed in the Inbox")
 }
+
+///|
+test "a refreshed pending list closes the Decision sheet once its record is gone" {
+  let decision = @contracts.DecisionRecord::new(
+    id="dec_open",
+    kind=@contracts.DECISION_KIND_PROJECT_ACCESS_REVOKED,
+    title="Project access revoked",
+    detail="Owner decision",
+    session_id="asn_chat_a",
+    agent_id="agent_1",
+    options=[],
+    created_at="2026-01-02T00:00:00Z",
+  )
+  let model = {
+    ..Model::new(),
+    inbox: {
+      ..InboxState::new(),
+      decisions: [decision],
+      open_decision: "dec_open",
+    },
+  }
+  let kept = update(model, InboxDecisions([decision]))
+  assert_eq(kept.inbox.open_decision, "dec_open")
+  let closed = update(kept, InboxDecisions([]))
+  assert_eq(closed.inbox.open_decision, "")
+}

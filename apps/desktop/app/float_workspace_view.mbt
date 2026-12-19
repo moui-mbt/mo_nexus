@@ -1381,7 +1381,15 @@ fn float_agent_status(model : Model) -> (String, @core.Color) {
     Some(chat) => {
       let state = float_agent_chat_state(model, chat)
       if state != "" {
-        (status_label_in(state, model.lang), status_tone(state))
+        let base = status_label_in(state, model.lang)
+        let reason = session_end_reason_label_in(
+          chat_session_end_reason_display(model),
+          model.lang,
+        )
+        (
+          if reason == "" { base } else { base + " · " + reason },
+          status_tone(state),
+        )
       } else if chat.state != "" {
         (status_label_in(chat.state, model.lang), status_tone(chat.state))
       } else {
@@ -1537,6 +1545,10 @@ fn float_agent_pane(
   let chat = float_agent_chat(model)
   let bot = active_bot_identity(model)
   let switching = chat_agent_switching(model)
+  let archived = selected_chat_archived(model)
+  let revoked = selected_chat_access_revoked(model)
+  let restored = selected_chat_access_restored(model)
+  let blocked = archived || revoked
   let (status, status_tone) = if switching {
     (tr(model.lang, "switching", "切换中"), ui_accent())
   } else {
@@ -1857,11 +1869,25 @@ fn float_agent_pane(
     model.agent.input,
     on_input=fn(value) { AgentInputDraft(value) },
     on_submit=Some(ComposerSend),
-    placeholder=tr(
-      model.lang,
-      "Reply in this Agent conversation. Sending uses the current Bot.",
-      "在此 Agent 对话中回复。发送使用当前 Bot。",
-    ),
+    placeholder=if archived {
+      tr(
+        model.lang,
+        "This Chat is archived; replies are disabled.",
+        "此对话已归档，无法继续回复。",
+      )
+    } else if revoked {
+      tr(
+        model.lang,
+        "Project access revoked; replies are disabled.",
+        "项目访问已撤销，无法继续回复。",
+      )
+    } else {
+      tr(
+        model.lang,
+        "Reply in this Agent conversation. Sending uses the current Bot.",
+        "在此 Agent 对话中回复。发送使用当前 Bot。",
+      )
+    },
     lines=2,
     variant=@style.TextFieldVariant::Filled,
     theme=field_theme(),
@@ -1872,7 +1898,7 @@ fn float_agent_pane(
     ui_primary(
       tr(model.lang, "Send", "发送"),
       ComposerSend,
-      disabled=switching,
+      disabled=switching || blocked,
     ),
   ]
   if session_active {
@@ -1902,11 +1928,31 @@ fn float_agent_pane(
   if needs_session {
     let notice_text = match chat {
       Some(_) =>
-        tr(
-          model.lang,
-          "This Chat has no running Agent session. Start it to continue in the same Chat.",
-          "此对话没有运行中的智能体会话。启动后可在同一对话中继续。",
-        )
+        if archived {
+          tr(
+            model.lang,
+            "This Chat is archived. New turns and Runs are disabled; the transcript stays available to read.",
+            "此对话已归档，新的消息和运行已禁用；记录仍可查看。",
+          )
+        } else if revoked {
+          tr(
+            model.lang,
+            "Project access was revoked. The Agent session ended and new turns/Runs are denied until the owner resolves the Decision in Needs you.",
+            "此对话的项目访问已被撤销。智能体会话已结束，在所有者于“需要你”中处理该决策前，新的消息和运行都会被拒绝。",
+          )
+        } else if restored {
+          tr(
+            model.lang,
+            "Project access was restored. Reply or start a fresh AgentSession; the ended session stays in history.",
+            "项目访问已恢复。回复或启动新的智能体会话即可继续；已结束的会话保留在记录中。",
+          )
+        } else {
+          tr(
+            model.lang,
+            "This Chat has no running Agent session. Start it to continue in the same Chat.",
+            "此对话没有运行中的智能体会话。启动后可在同一对话中继续。",
+          )
+        }
       None =>
         tr(
           model.lang,
@@ -1916,10 +1962,14 @@ fn float_agent_pane(
     }
     let notice_action = match chat {
       Some(_) =>
-        ui_ghost_small(
-          tr(model.lang, "Start session", "启动会话"),
-          ChatStartSession,
-        )
+        if blocked {
+          @views.empty()
+        } else {
+          ui_ghost_small(
+            tr(model.lang, "Start session", "启动会话"),
+            ChatStartSession,
+          )
+        }
       None =>
         ui_ghost_small(tr(model.lang, "Start Chat", "开始对话"), NewChat)
     }

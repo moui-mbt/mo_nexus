@@ -48,7 +48,10 @@ let workroom_composer_feedback_height : Double = 16.0
 
 ///|
 fn workroom_composer_height(model : Model) -> Double {
-  let has_feedback = model.chat_error != "" || model.chat_notice != ""
+  let has_feedback = model.chat_error != "" ||
+    model.chat_notice != "" ||
+    selected_chat_archived(model) ||
+    selected_chat_access_revoked(model)
   workroom_composer_base_height +
   (if has_feedback { workroom_composer_feedback_height } else { 0.0 })
 }
@@ -91,9 +94,26 @@ fn workroom_clock(value : String) -> String {
 ///|
 /// Display label of the workroom status; host link states already localize
 /// themselves, machine session states go through the shared vocabulary.
+fn workroom_session_state_label(model : Model) -> String {
+  if model.chat_session_state == "" {
+    return ""
+  }
+  let base = status_label_in(model.chat_session_state, model.lang)
+  let reason = session_end_reason_label_in(
+    chat_session_end_reason_display(model),
+    model.lang,
+  )
+  if reason == "" {
+    base
+  } else {
+    base + " · " + reason
+  }
+}
+
+///|
 fn workroom_status_label(model : Model) -> String {
   if model.selected_chat != "" && model.chat_session_state != "" {
-    return status_label_in(model.chat_session_state, model.lang)
+    return workroom_session_state_label(model)
   }
   if model.agent.state_text != "" {
     return status_label_in(model.agent.state_text, model.lang)
@@ -1326,54 +1346,87 @@ fn workroom_thread(
       }
     }
     if !chat_session_active(model.chat_session_state) {
+      let archived = selected_chat_archived(model)
+      let revoked = selected_chat_access_revoked(model)
+      let restored = selected_chat_access_restored(model)
       let interrupted = chat_has_restart_boundary(model.chat_messages)
+      let footer_message = if archived {
+        tr(
+          model.lang,
+          "This Chat is archived. New turns and Runs are disabled; the transcript stays available to read.",
+          "此对话已归档，新的消息和运行已禁用；记录仍可查看。",
+        )
+      } else if revoked {
+        tr(
+          model.lang,
+          "Project access was revoked. The Agent session ended and new turns/Runs are denied until the owner resolves the Decision in Needs you.",
+          "此对话的项目访问已被撤销。智能体会话已结束，在所有者于“需要你”中处理该决策前，新的消息和运行都会被拒绝。",
+        )
+      } else if restored {
+        tr(
+          model.lang,
+          "Project access was restored. The ended AgentSession stays in history; reply or start a fresh AgentSession to continue.",
+          "项目访问已恢复。已结束的智能体会话保留在记录中；回复或启动一个新的智能体会话即可继续。",
+        )
+      } else if interrupted {
+        tr(
+          model.lang,
+          "The previous runtime was interrupted; its records were kept. Start an Agent session to continue in this same Chat.",
+          "上一次运行时已中断，记录已保留。启动智能体会话即可在此 Chat 继续。",
+        )
+      } else {
+        tr(
+          model.lang,
+          "This Chat has no running Agent session.",
+          "此对话没有运行中的智能体会话。",
+        )
+      }
+      let footer_children : Array[@moui.View[Msg]] = [
+        @views.text(
+          footer_message,
+          width=workroom_inner_width(),
+          align=@core.TextAlign::TextStart,
+          wrap=true,
+        )
+        .font(ui_font(10.0, 400))
+        .foreground(if revoked {
+          ui_warning()
+        } else if restored {
+          ui_accent()
+        } else {
+          ui_muted()
+        }),
+      ]
+      if !archived && !revoked {
+        footer_children.push(
+          @views.row(
+            [
+              ui_ghost_small(
+                if interrupted {
+                  tr(
+                    model.lang,
+                    "Continue Agent session",
+                    "继续智能体会话",
+                  )
+                } else {
+                  tr(
+                    model.lang,
+                    "Start Agent session",
+                    "启动智能体会话",
+                  )
+                },
+                ChatStartSession,
+              ),
+              @views.spacer(weight=1.0),
+            ],
+            spacing=8.0,
+            align=@style.CrossAlign::Center,
+          ).frame(width=workroom_inner_width()),
+        )
+      }
       entries.push(
         @views.column(
-          [
-            @views.text(
-              if interrupted {
-                tr(
-                  model.lang,
-                  "The previous runtime was interrupted; its records were kept. Start an Agent session to continue in this same Chat.",
-                  "上一次运行时已中断，记录已保留。启动智能体会话即可在此 Chat 继续。",
-                )
-              } else {
-                tr(
-                  model.lang,
-                  "This Chat has no running Agent session.",
-                  "此对话没有运行中的智能体会话。",
-                )
-              },
-              width=workroom_inner_width(),
-              align=@core.TextAlign::TextStart,
-              wrap=true,
-            )
-            .font(ui_font(10.0, 400))
-            .foreground(ui_muted()),
-            @views.row(
-              [
-                ui_ghost_small(
-                  if interrupted {
-                    tr(
-                      model.lang,
-                      "Continue Agent session",
-                      "继续智能体会话",
-                    )
-                  } else {
-                    tr(
-                      model.lang,
-                      "Start Agent session",
-                      "启动智能体会话",
-                    )
-                  },
-                  ChatStartSession,
-                ),
-                @views.spacer(weight=1.0),
-              ],
-              spacing=8.0,
-              align=@style.CrossAlign::Center,
-            ).frame(width=workroom_inner_width()),
-          ],
+          footer_children,
           spacing=6.0,
           align=@style.CrossAlign::Start,
         ).frame(width=workroom_inner_width()).key("session-footer"),
@@ -1852,6 +1905,9 @@ fn workroom_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
   }
   let bot_items = workroom_bot_items(model)
   let switching = chat_agent_switching(model)
+  let archived = selected_chat_archived(model)
+  let revoked = selected_chat_access_revoked(model)
+  let blocked = archived || revoked
   // Three context pickers share the row evenly so long Bot/Agent names keep
   // readable labels. The 16pt gutter keeps Reply and Agent visibly apart.
   let meta_gap = 16.0
@@ -1866,7 +1922,7 @@ fn workroom_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
       fn(open) { ComposerBotPicker(open) },
       tr(model.lang, "Select a Bot", "选择 Bot"),
       meta_field_width,
-      disabled=switching,
+      disabled=switching || blocked,
     ),
     ui_select_field(
       tr(model.lang, "Agent", "智能体"),
@@ -1888,7 +1944,7 @@ fn workroom_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
         tr(model.lang, "Select an Agent", "选择智能体")
       },
       meta_field_width,
-      disabled=switching,
+      disabled=switching || blocked,
     ),
     ui_select_field(
       tr(model.lang, "Project", "项目"),
@@ -1898,7 +1954,7 @@ fn workroom_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
       fn(open) { AgentWorkspacePicker(open) },
       tr(model.lang, "Select a workspace", "选择工作区"),
       meta_field_width,
-      disabled=switching,
+      disabled=switching || blocked,
     ),
   ]
   let tools : Array[@moui.View[Msg]] = [
@@ -1909,7 +1965,8 @@ fn workroom_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
   ]
   if model.selected_chat != "" &&
     !chat_session_active(model.chat_session_state) &&
-    !switching {
+    !switching &&
+    !blocked {
     tools.push(
       ui_ghost_small(
         tr(model.lang, "Start session", "启动会话"),
@@ -1966,7 +2023,7 @@ fn workroom_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
   } else {
     tools.push(ui_mono(tr(model.lang, "↵ send", "↵ 发送"), 8.5))
   }
-  tools.push(workroom_send_button(disabled=switching))
+  tools.push(workroom_send_button(disabled=switching || blocked))
   let feedback : Array[@moui.View[Msg]] = []
   if model.chat_error != "" {
     feedback.push(
@@ -1999,6 +2056,33 @@ fn workroom_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
       .font(ui_font(9.5, 500))
       .foreground(ui_accent()),
     )
+  } else if blocked {
+    feedback.push(
+      @views.text(
+        ui_truncate(
+          if archived {
+            tr(
+              model.lang,
+              "This Chat is archived; replies are disabled.",
+              "此对话已归档，无法继续回复。",
+            )
+          } else {
+            tr(
+              model.lang,
+              "Project access was revoked; replies are disabled until the owner resolves the Decision.",
+              "项目访问已撤销，在所有者处理该决策前无法继续回复。",
+            )
+          },
+          workroom_inner_width(),
+          9.5,
+        ),
+        width=workroom_inner_width(),
+        align=@core.TextAlign::TextStart,
+        wrap=false,
+      )
+      .font(ui_font(9.5, 500))
+      .foreground(ui_warning()),
+    )
   } else if model.chat_notice != "" {
     feedback.push(ui_meta(model.chat_notice))
   }
@@ -2016,11 +2100,25 @@ fn workroom_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
             model.agent.input,
             on_input=fn(value) { AgentInputDraft(value) },
             on_submit=Some(ComposerSend),
-            placeholder=tr(
-              model.lang,
-              "Reply in this thread, assign work, or record progress…",
-              "在这个线程里回复、分配工作，或记录进展…",
-            ),
+            placeholder=if archived {
+              tr(
+                model.lang,
+                "This Chat is archived; replies are disabled.",
+                "此对话已归档，无法继续回复。",
+              )
+            } else if revoked {
+              tr(
+                model.lang,
+                "Project access revoked; replies are disabled.",
+                "项目访问已撤销，无法继续回复。",
+              )
+            } else {
+              tr(
+                model.lang,
+                "Reply in this thread, assign work, or record progress…",
+                "在这个线程里回复、分配工作，或记录进展…",
+              )
+            },
             lines=3,
             variant=@style.TextFieldVariant::Filled,
             theme=field_theme(),
@@ -2427,7 +2525,7 @@ fn workroom_detail_rail(
     detail_row(
       tr(model.lang, "AgentSession", "智能体会话"),
       if model.chat_session_state != "" {
-        status_label_in(model.chat_session_state, model.lang)
+        workroom_session_state_label(model)
       } else if session_id == "" {
         tr(model.lang, "none", "无")
       } else {
@@ -2590,7 +2688,7 @@ fn workroom_detail_rail(
       if model.chat_session_state == "" {
         tr(model.lang, "not recorded", "未记录")
       } else {
-        status_label_in(model.chat_session_state, model.lang)
+        workroom_session_state_label(model)
       },
     ),
     @views.padding_edges(

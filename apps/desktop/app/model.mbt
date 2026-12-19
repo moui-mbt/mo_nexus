@@ -901,6 +901,9 @@ pub struct Model {
   /// bottom offset.
   chat_scroll_request_id : Int32
   chat_session_state : String
+  /// Terminal reason of the selected Chat's latest AgentSession, for example
+  /// `project_access_revoked` or `chat_archived`. Empty while live.
+  chat_session_end_reason : String
   chat_pending_decision : String
   chat_workspace_id : String
   chat_worktree_id : String
@@ -1446,6 +1449,7 @@ pub fn Model::new_with_preferences(
     chat_scroll_offset: 0.0,
     chat_scroll_request_id: 0,
     chat_session_state: "",
+    chat_session_end_reason: "",
     chat_pending_decision: "",
     chat_workspace_id: "",
     chat_worktree_id: "",
@@ -1547,6 +1551,10 @@ pub fn Model::new_with_preferences(
   }
   let model = match @env.get_env_var("MONEXUS_SCENE_CHAT_SWITCH") {
     Some(value) => scene_chat_switch_model(model, value.to_lower())
+    _ => model
+  }
+  let model = match @env.get_env_var("MONEXUS_SCENE_CHAT_REVOCATION") {
+    Some(value) => scene_chat_revocation_model(model, value.to_lower())
     _ => model
   }
   match @env.get_env_var("MONEXUS_SCENE_WORK") {
@@ -1825,6 +1833,100 @@ fn scene_chat_switch_model(model : Model, kind : String) -> Model {
       switching
     }
     "handoff" => scene_chat_handoff_fixture(model)
+    _ => model
+  }
+}
+
+///|
+/// Deterministic revoked or archived project Chat state for
+/// `MONEXUS_SCENE_CHAT_REVOCATION=revoked|archived` screenshots. It only
+/// applies to the live `MONEXUS_SCENE_CHAT=demo` Chat and never writes to a
+/// host.
+fn scene_chat_revocation_model(model : Model, kind : String) -> Model {
+  if kind != "revoked" && kind != "archived" {
+    return model
+  }
+  let detail = match chat_detail_by_id(model.chat_details, "cht_scene_chat") {
+    Some(value) => value
+    None => return model
+  }
+  let session = match detail.active_agent_session {
+    Some(value) => value
+    None => return model
+  }
+  let agent = match detail.agent {
+    Some(value) => value
+    None => return model
+  }
+  if model.bots.is_empty() {
+    return model
+  }
+  let bot = model.bots[0]
+  let archived = kind == "archived"
+  let ended = {
+    ..session,
+    state: @contracts.AGENT_SESSION_STATE_ENDED,
+    end_reason: if archived {
+      @contracts.AGENT_SESSION_END_REASON_CHAT_ARCHIVED
+    } else {
+      @contracts.AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED
+    },
+    ended_at: "2026-01-02T00:10:00Z",
+    updated_at: "2026-01-02T00:10:00Z",
+  }
+  let chat = if archived {
+    {
+      ..detail.chat,
+      state: @contracts.CHAT_STATE_ARCHIVED,
+      archived_at: "2026-01-02T00:10:00Z",
+      updated_at: "2026-01-02T00:10:00Z",
+    }
+  } else {
+    { ..detail.chat, updated_at: "2026-01-02T00:10:00Z" }
+  }
+  let current = @contracts.ChatDetail::new(
+    chat~,
+    participants=detail.participants,
+    active_agent_session=None,
+    agent=Some(agent),
+    latest_agent_session=Some(ended),
+  )
+  let details = model.chat_details.map(fn(existing) {
+    if existing.chat.id == "cht_scene_chat" {
+      current
+    } else {
+      existing
+    }
+  })
+  let model = update(model, ChatsLoaded(details))
+  let model = update(model, ChatOpened(current))
+  let model = update(model, RecentOutputsLoaded([]))
+  if archived {
+    return model
+  }
+  // Host membership removal drops the active projection that let this Bot
+  // reply, so the revoked scene carries the same empty active membership.
+  let model = update(model, ProjectMembershipsLoaded([]))
+  let decision = @contracts.project_access_revoked_decision(
+    scene_team_project(),
+    bot,
+    detail.chat,
+    ended.id,
+    agent.id,
+    "owner",
+    "owner revoked project membership",
+    "dec_scene_revoke",
+    "2026-01-02T00:10:00Z",
+  )
+  let decisions = model.inbox.decisions.copy()
+  decisions.push(decision)
+  let model = {
+    ..model,
+    inbox: { ..model.inbox, decisions },
+  }
+  match @env.get_env_var("MONEXUS_SCENE_DECISION") {
+    Some(value) if value.trim() == decision.id =>
+      update(model, InboxOpenDecision(decision.id))
     _ => model
   }
 }
@@ -3149,6 +3251,32 @@ fn chat_detail_by_id(
 }
 
 ///|
+fn detail_session_state(detail : @contracts.ChatDetail) -> String {
+  match detail.active_agent_session {
+    Some(session) => session.state
+    None =>
+      match detail.latest_agent_session {
+        Some(session) => session.state
+        None => ""
+      }
+  }
+}
+
+///|
+/// Terminal reason of a Chat's AgentSession. A live session has none; an
+/// ended latest session keeps its reason so revocation is visible in the UI.
+fn detail_session_end_reason(detail : @contracts.ChatDetail) -> String {
+  match detail.active_agent_session {
+    Some(session) if session.end_reason != "" => session.end_reason
+    _ =>
+      match detail.latest_agent_session {
+        Some(session) => session.end_reason
+        None => ""
+      }
+  }
+}
+
+///|
 fn chat_projection_from_detail(
   detail : @contracts.ChatDetail,
 ) -> ChatProjection {
@@ -3161,14 +3289,15 @@ fn chat_projection_from_detail(
     Some(agent) => agent.runtime_binding.software_id
     None => ""
   }
-  let session_id = match detail.active_agent_session {
+  let session = match detail.active_agent_session {
+    Some(session) => Some(session)
+    None => detail.latest_agent_session
+  }
+  let session_id = match session {
     Some(session) => session.id
     None => ""
   }
-  let session_state = match detail.active_agent_session {
-    Some(session) => session.state
-    None => ""
-  }
+  let session_state = detail_session_state(detail)
   let participants : Array[String] = []
   for participant in detail.participants {
     if participant.state == @contracts.PARTICIPANT_STATE_ACTIVE {
@@ -3242,7 +3371,11 @@ fn details_with(
 fn detail_session_id(detail : @contracts.ChatDetail) -> String {
   match detail.active_agent_session {
     Some(session) => session.id
-    None => ""
+    None =>
+      match detail.latest_agent_session {
+        Some(session) => session.id
+        None => ""
+      }
   }
 }
 
@@ -3257,15 +3390,40 @@ fn chat_for_session(model : Model, session_id : String) -> ChatProjection? {
     }
   }
   for detail in model.chat_details {
-    match detail.active_agent_session {
-      Some(session) =>
-        if session.id == session_id {
-          return Some(chat_projection_from_detail(detail))
-        }
-      None => ()
+    let matches_active = match detail.active_agent_session {
+      Some(session) => session.id == session_id
+      None => false
+    }
+    let matches_latest = match detail.latest_agent_session {
+      Some(session) => session.id == session_id
+      None => false
+    }
+    if matches_active || matches_latest {
+      return Some(chat_projection_from_detail(detail))
     }
   }
   None
+}
+
+///|
+/// Chat behind a Decision. Revocation Decisions carry both `chat_id` and the
+/// ended session id; resolving by `chat_id` keeps the row linked after the
+/// session is terminal, with the session fallback for legacy records.
+fn chat_for_decision(
+  model : Model,
+  decision : @contracts.DecisionRecord,
+) -> ChatProjection? {
+  if decision.chat_id != "" {
+    match chat_by_id(model.chats, decision.chat_id) {
+      Some(chat) => return Some(chat)
+      None => ()
+    }
+    match chat_detail_by_id(model.chat_details, decision.chat_id) {
+      Some(detail) => return Some(chat_projection_from_detail(detail))
+      None => ()
+    }
+  }
+  chat_for_session(model, decision.session_id)
 }
 
 ///|
@@ -3711,6 +3869,90 @@ fn chat_session_active(state : String) -> Bool {
   state == @contracts.AGENT_SESSION_STATE_ACTIVE ||
   state == @contracts.AGENT_SESSION_STATE_WAITING ||
   state == @contracts.AGENT_SESSION_STATE_ENDING
+}
+
+///|
+fn chat_session_terminal(state : String) -> Bool {
+  state == @contracts.AGENT_SESSION_STATE_ENDED ||
+  state == @contracts.AGENT_SESSION_STATE_FAILED ||
+  state == @contracts.AGENT_SESSION_STATE_LOST
+}
+
+///|
+fn selected_chat_archived(model : Model) -> Bool {
+  match chat_by_id(model.chats, model.selected_chat) {
+    Some(chat) => chat.state == @contracts.CHAT_STATE_ARCHIVED
+    None => false
+  }
+}
+
+///|
+fn selected_chat_session_revoked(model : Model) -> Bool {
+  model.selected_chat != "" &&
+  model.chat_session_end_reason ==
+  @contracts.AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED
+}
+
+///|
+/// True when the selected Chat's bound Agent Bot has active membership in the
+/// loaded Project projection. A regranted membership lets the owner start a
+/// fresh AgentSession without reviving the ended one.
+fn chat_project_membership_active(
+  model : Model,
+  chat : ChatProjection,
+) -> Bool {
+  if chat.project_id == "" || !model.project_memberships_loaded {
+    return false
+  }
+  if chat.bot_id != "" &&
+    project_membership_active(model, chat.project_id, chat.bot_id) {
+    return true
+  }
+  match chat_detail_by_id(model.chat_details, chat.id) {
+    Some(detail) =>
+      match detail.agent {
+        Some(agent) =>
+          project_membership_active(model, chat.project_id, agent.bot_id)
+        None => false
+      }
+    None => false
+  }
+}
+
+///|
+/// The selected Chat is blocked because its latest AgentSession ended with
+/// project_access_revoked and the loaded membership projection does not show
+/// the Bot restored in that Project.
+fn selected_chat_access_revoked(model : Model) -> Bool {
+  if !selected_chat_session_revoked(model) {
+    return false
+  }
+  match chat_by_id(model.chats, model.selected_chat) {
+    Some(chat) => !chat_project_membership_active(model, chat)
+    None => true
+  }
+}
+
+///|
+/// The selected Chat ended with project_access_revoked, but the owner has
+/// since regranted the Bot's Project membership. The old session stays ended;
+/// replies start a fresh AgentSession.
+fn selected_chat_access_restored(model : Model) -> Bool {
+  !selected_chat_archived(model) &&
+  selected_chat_session_revoked(model) &&
+  !selected_chat_access_revoked(model)
+}
+
+///|
+/// End-reason token shown in Chat headers. An archived Chat reads as
+/// `chat_archived` even when the latest session ended because access was
+/// revoked and the owner then chose archive_chat on the Decision.
+fn chat_session_end_reason_display(model : Model) -> String {
+  if selected_chat_archived(model) {
+    @contracts.AGENT_SESSION_END_REASON_CHAT_ARCHIVED
+  } else {
+    model.chat_session_end_reason
+  }
 }
 
 ///|
@@ -5821,6 +6063,36 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
         !model.composing_new_chat {
         open_chat = selected_chat
       }
+      // A list refresh is authoritative for the selected Chat once it is
+      // already open. Revocation and archive arrive as events while the Chat
+      // stays on screen; reconcile the session state and terminal reason here
+      // without cancelling an optimistic start, ending or Agent switch.
+      let selected_record = chat_by_id(chats, selected_chat)
+      let selected_detail = chat_detail_by_id(details, selected_chat)
+      let host_state = match selected_record {
+        Some(record) => record.agent_state
+        None => ""
+      }
+      let host_end_reason = match selected_detail {
+        Some(detail) => detail_session_end_reason(detail)
+        None => ""
+      }
+      let preserve_optimistic = model.chat_agent_switching_chat == selected_chat ||
+        (
+          model.chat_session_state == @contracts.AGENT_SESSION_STATE_STARTING &&
+          host_state == ""
+        ) ||
+        (
+          model.chat_session_state == @contracts.AGENT_SESSION_STATE_ENDING &&
+          (
+            host_state == @contracts.AGENT_SESSION_STATE_ACTIVE ||
+            host_state == @contracts.AGENT_SESSION_STATE_WAITING
+          )
+        )
+      let reconcile = selected_chat != "" &&
+        selected_chat == model.selected_chat &&
+        !model.composing_new_chat &&
+        !preserve_optimistic
       let commands : Array[MachineCommand] = []
       if open_chat != "" && chat_get_chat != open_chat {
         chat_get_chat = open_chat
@@ -5837,6 +6109,22 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           route_target,
           route_note,
           chat_get_chat,
+          chat_session_state: if reconcile {
+            host_state
+          } else {
+            model.chat_session_state
+          },
+          chat_session_end_reason: if reconcile {
+            host_end_reason
+          } else {
+            model.chat_session_end_reason
+          },
+          chat_pending_decision: if reconcile &&
+            chat_session_terminal(host_state) {
+            ""
+          } else {
+            model.chat_pending_decision
+          },
         },
         commands,
       )
@@ -5901,6 +6189,23 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
                 model.chat_session_state
               } else {
                 chat.agent_state
+              },
+              chat_session_end_reason: if model.chat_agent_switching_chat ==
+                chat.id {
+                model.chat_session_end_reason
+              } else if chat.agent_state == "" &&
+                model.chat_session_state ==
+                @contracts.AGENT_SESSION_STATE_STARTING {
+                model.chat_session_end_reason
+              } else {
+                detail_session_end_reason(detail)
+              },
+              chat_pending_decision: if chat_session_terminal(
+                chat.agent_state
+              ) {
+                ""
+              } else {
+                model.chat_pending_decision
               },
               chat_workspace_id: workspace_id,
               chat_worktree_id: worktree_id,
@@ -5968,6 +6273,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
               model.scroll_epoch + 102,
             ),
             chat_session_state: chat.agent_state,
+            chat_session_end_reason: detail_session_end_reason(detail),
             chat_pending_decision: "",
             chat_workspace_id: workspace_id,
             chat_worktree_id: worktree_id,
@@ -6158,7 +6464,15 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           model.chat_live_text
         }
         let chat = chat_by_id(model.chats, chat_id)
-        let pending = if read.pending_decision == "" {
+        let session_state = if read.state == "" {
+          model.chat_session_state
+        } else {
+          read.state
+        }
+        let terminal = chat_session_terminal(session_state)
+        let pending = if terminal {
+          ""
+        } else if read.pending_decision == "" {
           match chat {
             Some(record) => record.pending_decision
             None => model.chat_pending_decision
@@ -6166,12 +6480,12 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
         } else {
           read.pending_decision
         }
-        let pending_changed = pending != "" &&
-          pending != model.chat_pending_decision
-        let session_state = if read.state == "" {
-          model.chat_session_state
+        let pending_changed = pending != model.chat_pending_decision &&
+          (pending != "" || terminal)
+        let end_reason = if read.state == "" {
+          model.chat_session_end_reason
         } else {
-          read.state
+          read.end_reason
         }
         // The host resets the answer snapshot when the turn is projected. Keep
         // the last streamed answer until `chat.messages` supplies the final
@@ -6219,6 +6533,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           answer != model.chat_live_answer ||
           phase_changed ||
           session_state != model.chat_session_state ||
+          end_reason != model.chat_session_end_reason ||
           pending != model.chat_pending_decision
         (
           {
@@ -6260,6 +6575,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
               model.chat_thinking_open
             },
             chat_session_state: session_state,
+            chat_session_end_reason: end_reason,
             chat_pending_decision: pending,
             chat_error: "",
           },
@@ -6295,6 +6611,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
               Some(detail) => detail.agent
               None => None
             },
+            latest_agent_session: Some(session),
           })
         None => model.chats
       }
@@ -6306,6 +6623,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           chat_messages_after: last_chat_message_id(messages),
           chats,
           chat_session_state: session.state,
+          chat_session_end_reason: "",
           chat_live_thinking: "",
           chat_live_answer: "",
           chat_reveal_key: chat_reveal_live_key(message.chat_id),
@@ -6362,6 +6680,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
               Some(detail) => detail.agent
               None => None
             },
+            latest_agent_session: Some(session),
           })
         None => ()
       }
@@ -6370,6 +6689,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           ..model,
           chats,
           chat_session_state: session.state,
+          chat_session_end_reason: session.end_reason,
           chat_thinking_phase: "done",
           chat_thinking_open: false,
           chat_messages_in_flight: false,
@@ -6453,6 +6773,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           chats,
           chat_details: details,
           chat_session_state: session.state,
+          chat_session_end_reason: "",
           chat_workspace_id: workspace_id,
           chat_worktree_id: session.worktree_id,
           chat_git_status_text: if selected {
@@ -6586,6 +6907,11 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
             result.to_session.state
           } else {
             model.chat_session_state
+          },
+          chat_session_end_reason: if selected {
+            result.to_session.end_reason
+          } else {
+            model.chat_session_end_reason
           },
           chat_workspace_id: if selected {
             workspace_id
@@ -6903,6 +7229,30 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           },
           none,
         )
+      } else if selected_chat_archived(model) {
+        (
+          {
+            ..model,
+            chat_error: tr(
+              model.lang,
+              "This Chat is archived; new turns and Runs are disabled.",
+              "此对话已归档，新的消息和运行已禁用。",
+            ),
+          },
+          none,
+        )
+      } else if selected_chat_access_revoked(model) {
+        (
+          {
+            ..model,
+            chat_error: tr(
+              model.lang,
+              "Project access was revoked for this Chat. New turns and Runs are denied until the owner resolves the Decision.",
+              "此对话的项目访问已被撤销。在所有者处理该决策前，新的消息和运行都会被拒绝。",
+            ),
+          },
+          none,
+        )
       } else if model.chat_workspace_id == "" {
         (
           {
@@ -6934,6 +7284,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
             {
               ..model,
               chat_session_state: "starting",
+              chat_session_end_reason: "",
               chat_error: "",
               chat_notice: tr(
                 model.lang,
@@ -10225,8 +10576,33 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
         }
       } else if model.selected_chat != "" &&
         chat_by_id(model.chats, model.selected_chat) is Some(_) {
+        let archived = selected_chat_archived(model)
         if prompt == "" {
           (model, none)
+        } else if archived {
+          (
+            {
+              ..model,
+              chat_error: tr(
+                model.lang,
+                "This Chat is archived; new turns and Runs are disabled.",
+                "此对话已归档，新的消息和运行已禁用。",
+              ),
+            },
+            none,
+          )
+        } else if selected_chat_access_revoked(model) {
+          (
+            {
+              ..model,
+              chat_error: tr(
+                model.lang,
+                "Project access was revoked for this Chat. New turns and Runs are denied until the owner resolves the Decision.",
+                "此对话的项目访问已被撤销。在所有者处理该决策前，新的消息和运行都会被拒绝。",
+              ),
+            },
+            none,
+          )
         } else if chat_agent_switching(model) {
           // Keep the draft intact. Sending while a handoff is in flight would
           // target whichever runtime happens to be active at that instant.
@@ -10294,6 +10670,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
                 ..model,
                 agent: { ..model.agent, input: "", state_text: "starting", },
                 chat_session_state: "starting",
+                chat_session_end_reason: "",
                 chat_pending_prompt: prompt,
                 chat_error: "",
                 chat_notice: tr(

@@ -63,6 +63,39 @@ pub fn status_label_in(status : String, lang : Lang) -> String {
 }
 
 ///|
+/// Human-readable terminal reason of a Chat AgentSession. The UI keeps the
+/// bare state label and appends this reason so normal end, Agent switch,
+/// permission revocation and failure stay distinguishable (ADR-0017 §3.4).
+pub fn session_end_reason_label_in(reason : String, lang : Lang) -> String {
+  match reason {
+    @contracts.AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED =>
+      tr(lang, "Project access revoked", "项目访问已撤销")
+    @contracts.AGENT_SESSION_END_REASON_CHAT_ARCHIVED =>
+      tr(lang, "Chat archived", "对话已归档")
+    @contracts.AGENT_SESSION_END_REASON_AGENT_SWITCH =>
+      tr(lang, "Agent switched", "已切换智能体")
+    @contracts.AGENT_SESSION_END_REASON_HOST_RESTART =>
+      tr(lang, "Host restarted", "宿主已重启")
+    @contracts.AGENT_SESSION_END_REASON_HOST_RESTARTED =>
+      tr(lang, "Host restarted", "宿主已重启")
+    @contracts.AGENT_SESSION_END_REASON_LOST =>
+      tr(lang, "Runtime lost", "运行时失联")
+    @contracts.AGENT_SESSION_END_REASON_INTERRUPTED =>
+      tr(lang, "Runtime interrupted", "运行时已中断")
+    @contracts.AGENT_SESSION_END_REASON_CANCELLED =>
+      tr(lang, "Stopped by owner", "已被所有者停止")
+    @contracts.AGENT_SESSION_END_REASON_ERROR =>
+      tr(lang, "Runtime error", "运行时错误")
+    @contracts.AGENT_SESSION_END_REASON_EXITED =>
+      tr(lang, "Runtime exited", "运行时已退出")
+    @contracts.AGENT_SESSION_END_REASON_TURN_END =>
+      tr(lang, "Turn finished", "本轮结束")
+    "" => ""
+    _ => reason
+  }
+}
+
+///|
 /// Task status label. Human-acceptance Tasks say "Needs review" the same way
 /// the Chat acceptance bar does.
 pub fn task_status_label_in(status : String, lang : Lang) -> String {
@@ -123,6 +156,8 @@ pub fn decision_kind_label_in(kind : String, lang : Lang) -> String {
     @contracts.DECISION_KIND_RECOVERY => tr(lang, kind.to_upper(), "恢复")
     @contracts.DECISION_KIND_ENVIRONMENT_APPROVAL =>
       tr(lang, kind.to_upper(), "环境审批")
+    @contracts.DECISION_KIND_PROJECT_ACCESS_REVOKED =>
+      tr(lang, kind.to_upper(), "项目访问撤销")
     _ => tr(lang, kind.to_upper(), kind)
   }
 }
@@ -152,6 +187,9 @@ pub fn decision_option_label_in(
     "fail" => "判失败"
     "yes" => "是"
     "no" => "否"
+    "regrant" => "重新授权"
+    "add_participant" => "添加有权限的参与者"
+    "archive_chat" => "归档对话"
     _ => if name.trim() == "" { option_id } else { name }
   }
 }

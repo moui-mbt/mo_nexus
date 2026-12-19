@@ -248,7 +248,7 @@ fn work_items_for(
     } else {
       record.title
     }
-    if record.session_id == "" {
+    if record.session_id == "" && record.chat_id == "" {
       let owner_bot = work_decision_owner_bot(model, record)
       if !in_scope(owner_bot) {
         continue
@@ -280,7 +280,7 @@ fn work_items_for(
       )
       continue
     }
-    let chat = match chat_for_session(model, record.session_id) {
+    let chat = match chat_for_decision(model, record) {
       Some(value) => value
       None => continue
     }
@@ -318,11 +318,14 @@ fn work_items_for(
     if !in_scope(chat.bot_id) {
       continue
     }
+    // A Chat with an open Decision already owns a Needs-you row; its live or
+    // ended session must not be listed again, including the revoked terminal
+    // session that produced the Decision.
+    if blocked_chats.contains(chat.id) {
+      continue
+    }
     let state = chat.agent_state
     if work_session_live(state) {
-      if blocked_chats.contains(chat.id) {
-        continue
-      }
       work_push_sorted(items, work_session_item(model, chat, state))
     } else if work_session_broken(state) {
       work_push_sorted(items, work_broken_session_item(model, chat, state))
@@ -536,7 +539,8 @@ fn work_option_allows(option_id : String) -> Bool {
   option_id == "allow_always" ||
   option_id == "retry" ||
   option_id == "accept" ||
-  option_id == "yes"
+  option_id == "yes" ||
+  option_id == "regrant"
 }
 
 ///|

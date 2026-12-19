@@ -41,3 +41,70 @@ test "decision kinds, options, risks and failure kinds translate" {
   assert_eq(entity_kind_label_in("task", Chinese), "任务")
   assert_eq(entity_kind_label_in("task", English), "Task")
 }
+
+///|
+test "revocation Decisions and terminal session reasons translate" {
+  assert_eq(
+    decision_kind_label_in(
+      @contracts.DECISION_KIND_PROJECT_ACCESS_REVOKED,
+      Chinese,
+    ),
+    "项目访问撤销",
+  )
+  assert_eq(
+    decision_kind_label_in(
+      @contracts.DECISION_KIND_PROJECT_ACCESS_REVOKED,
+      English,
+    ),
+    "PROJECT_ACCESS_REVOKED",
+  )
+  assert_eq(
+    decision_option_label_in("regrant", "Regrant access", Chinese),
+    "重新授权",
+  )
+  assert_eq(
+    decision_option_label_in(
+      "add_participant",
+      "Add authorized participant",
+      Chinese,
+    ),
+    "添加有权限的参与者",
+  )
+  assert_eq(
+    decision_option_label_in("archive_chat", "Archive Chat", Chinese),
+    "归档对话",
+  )
+  assert_eq(
+    decision_option_label_in("regrant", "Regrant access", English),
+    "Regrant access",
+  )
+  assert_eq(
+    session_end_reason_label_in(
+      @contracts.AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED,
+      English,
+    ),
+    "Project access revoked",
+  )
+  assert_eq(
+    session_end_reason_label_in(
+      @contracts.AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED,
+      Chinese,
+    ),
+    "项目访问已撤销",
+  )
+  assert_eq(
+    session_end_reason_label_in(
+      @contracts.AGENT_SESSION_END_REASON_CHAT_ARCHIVED,
+      Chinese,
+    ),
+    "对话已归档",
+  )
+  assert_eq(
+    session_end_reason_label_in(
+      @contracts.AGENT_SESSION_END_REASON_AGENT_SWITCH,
+      English,
+    ),
+    "Agent switched",
+  )
+  assert_eq(session_end_reason_label_in("", Chinese), "")
+}

@@ -24,12 +24,31 @@ fn update_inbox(
           handled = handled + 1
         }
       }
+      // A refreshed pending list that no longer carries the open Decision
+      // means it was answered or handled; close the sheet instead of leaving
+      // it pointing at a record the inbox no longer has.
+      let open_decision = if model.inbox.open_decision == "" {
+        ""
+      } else {
+        let mut still_listed = false
+        for record in records {
+          if record.id == model.inbox.open_decision {
+            still_listed = true
+          }
+        }
+        if still_listed {
+          model.inbox.open_decision
+        } else {
+          ""
+        }
+      }
       (
         {
           ..model,
           inbox: {
             ..model.inbox,
             decisions: records,
+            open_decision,
             message: tr(model.lang, "needs you: ", "需要你：") +
             needs.to_string() +
             tr(model.lang, " · waiting: ", " · 等待中：") +

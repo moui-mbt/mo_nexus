@@ -477,7 +477,10 @@ fn desk_header(
 
 ///|
 fn desk_composer_height(model : Model) -> Double {
-  let feedback = model.chat_error != "" || model.chat_notice != ""
+  let feedback = model.chat_error != "" ||
+    model.chat_notice != "" ||
+    selected_chat_archived(model) ||
+    selected_chat_access_revoked(model)
   137.0 + (if feedback { 16.0 } else { 0.0 })
 }
 
@@ -485,6 +488,9 @@ fn desk_composer_height(model : Model) -> Double {
 fn desk_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
   let inner = workroom_inner_width()
   let switching = chat_agent_switching(model)
+  let archived = selected_chat_archived(model)
+  let revoked = selected_chat_access_revoked(model)
+  let blocked = archived || revoked
   let tools : Array[@moui.View[Msg]] = []
   if chat_session_active(model.chat_session_state) && !switching {
     tools.push(
@@ -520,7 +526,7 @@ fn desk_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
   } else {
     tools.push(ui_mono(tr(model.lang, "↵ send", "↵ 发送"), 8.5))
   }
-  tools.push(workroom_send_button(disabled=switching))
+  tools.push(workroom_send_button(disabled=switching || blocked))
   let feedback : Array[@moui.View[Msg]] = []
   if model.chat_error != "" {
     feedback.push(
@@ -553,6 +559,33 @@ fn desk_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
       .font(ui_font(9.5, 500))
       .foreground(ui_accent()),
     )
+  } else if blocked {
+    feedback.push(
+      @views.text(
+        ui_truncate(
+          if archived {
+            tr(
+              model.lang,
+              "This Chat is archived; replies are disabled.",
+              "此对话已归档，无法继续回复。",
+            )
+          } else {
+            tr(
+              model.lang,
+              "Project access was revoked; replies are disabled until the owner resolves the Decision.",
+              "项目访问已撤销，在所有者处理该决策前无法继续回复。",
+            )
+          },
+          inner,
+          9.5,
+        ),
+        width=inner,
+        align=@core.TextAlign::TextStart,
+        wrap=false,
+      )
+      .font(ui_font(9.5, 500))
+      .foreground(ui_warning()),
+    )
   } else if model.chat_notice != "" {
     feedback.push(ui_meta(model.chat_notice))
   }
@@ -569,11 +602,25 @@ fn desk_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
             model.agent.input,
             on_input=fn(value) { AgentInputDraft(value) },
             on_submit=Some(ComposerSend),
-            placeholder=tr(
-              model.lang,
-              "Reply to " + bot.name + "…",
-              "回复 " + bot.name + "…",
-            ),
+            placeholder=if archived {
+              tr(
+                model.lang,
+                "This Chat is archived; replies are disabled.",
+                "此对话已归档，无法继续回复。",
+              )
+            } else if revoked {
+              tr(
+                model.lang,
+                "Project access revoked; replies are disabled.",
+                "项目访问已撤销，无法继续回复。",
+              )
+            } else {
+              tr(
+                model.lang,
+                "Reply to " + bot.name + "…",
+                "回复 " + bot.name + "…",
+              )
+            },
             lines=3,
             variant=@style.TextFieldVariant::Filled,
             theme=field_theme(),

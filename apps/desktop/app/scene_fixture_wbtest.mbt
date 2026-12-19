@@ -17,6 +17,7 @@ fn scene_fixture_env_off() -> Unit {
     "MONEXUS_SCENE_TEAM",
     "MONEXUS_SCENE_CHAT",
     "MONEXUS_SCENE_CHAT_SWITCH",
+    "MONEXUS_SCENE_CHAT_REVOCATION",
     "MONEXUS_SCENE_WORK",
     "MONEXUS_SCENE_BOT_TAB",
     "MONEXUS_SCENE_DESK",
@@ -161,6 +162,74 @@ test "the chat switch scene settles the in-flight and handoff states" {
   assert_eq(switching.chat_agent_switching_chat, "cht_scene_chat")
   assert_eq(switching.chat_agent_switching_agent, "agn_scene_second")
   assert_true(switching.chat_notice.contains("agn_scene_second") || switching.chat_notice.contains("Research · reviewer") || switching.chat_notice != "")
+}
+
+///|
+test "the chat revocation scene settles revoked, archived and Decision sheet states" {
+  scene_fixture_env_off()
+  @env.set_env_var("MONEXUS_SCENE_CHAT", "demo")
+  @env.set_env_var("MONEXUS_SCENE_CHAT_REVOCATION", "revoked")
+  @env.set_env_var("MONEXUS_SCENE_PAGE", "Workroom")
+  defer @env.unset_env_var("MONEXUS_SCENE_CHAT")
+  defer @env.unset_env_var("MONEXUS_SCENE_CHAT_REVOCATION")
+  defer @env.unset_env_var("MONEXUS_SCENE_PAGE")
+  let revoked = Model::new()
+  assert_eq(revoked.selected_chat, "cht_scene_chat")
+  assert_true(selected_chat_access_revoked(revoked))
+  assert_false(selected_chat_archived(revoked))
+  let revoked_harness = work_test_harness(revoked)
+  assert_false(scene_fixture_has_loading_placeholder(revoked_harness))
+  assert_true(wb_has_contains(revoked_harness, "Project access revoked"))
+  assert_true(wb_has_contains(revoked_harness, "Project access was revoked"))
+
+  scene_fixture_env_off()
+  @env.set_env_var("MONEXUS_SCENE_CHAT", "demo")
+  @env.set_env_var("MONEXUS_SCENE_CHAT_REVOCATION", "archived")
+  @env.set_env_var("MONEXUS_SCENE_PAGE", "Workroom")
+  defer @env.unset_env_var("MONEXUS_SCENE_CHAT")
+  defer @env.unset_env_var("MONEXUS_SCENE_CHAT_REVOCATION")
+  defer @env.unset_env_var("MONEXUS_SCENE_PAGE")
+  let archived = Model::new()
+  assert_eq(archived.selected_chat, "cht_scene_chat")
+  assert_true(selected_chat_archived(archived))
+  assert_false(selected_chat_access_revoked(archived))
+  let archived_harness = work_test_harness(archived)
+  assert_false(scene_fixture_has_loading_placeholder(archived_harness))
+  assert_true(wb_has_contains(archived_harness, "Chat archived"))
+  assert_true(wb_has_contains(archived_harness, "This Chat is archived"))
+
+  scene_fixture_env_off()
+  @env.set_env_var("MONEXUS_SCENE_CHAT", "demo")
+  @env.set_env_var("MONEXUS_SCENE_CHAT_REVOCATION", "revoked")
+  @env.set_env_var("MONEXUS_SCENE_PAGE", "Today")
+  @env.set_env_var("MONEXUS_SCENE_DECISION", "dec_scene_revoke")
+  defer @env.unset_env_var("MONEXUS_SCENE_CHAT")
+  defer @env.unset_env_var("MONEXUS_SCENE_CHAT_REVOCATION")
+  defer @env.unset_env_var("MONEXUS_SCENE_PAGE")
+  defer @env.unset_env_var("MONEXUS_SCENE_DECISION")
+  let sheet = Model::new()
+  assert_true(sheet.page == Today)
+  assert_eq(sheet.inbox.decisions.length(), 1)
+  assert_eq(sheet.inbox.decisions[0].id, "dec_scene_revoke")
+  assert_eq(sheet.inbox.open_decision, "dec_scene_revoke")
+  let harness = work_test_harness(sheet)
+  assert_false(scene_fixture_has_loading_placeholder(harness))
+  assert_true(harness.has_text("Decision details"))
+  assert_true(harness.has_text("Project access revoked"))
+  assert_true(wb_has_contains(harness, "Ended AgentSession"))
+  assert_true(wb_has_contains(harness, "Owner options"))
+  assert_true(harness.has_text("Regrant access"))
+  assert_true(harness.has_text("Add authorized participant"))
+  assert_true(harness.has_text("Archive Chat"))
+  assert_true(harness.has_text("Open Chat"))
+  let zh = update(sheet, SetLanguage(Chinese))
+  let zh_harness = work_test_harness(zh)
+  assert_true(zh_harness.has_text("决策详情"))
+  assert_true(zh_harness.has_text("项目访问撤销"))
+  assert_true(zh_harness.has_text("重新授权"))
+  assert_true(zh_harness.has_text("添加有权限的参与者"))
+  assert_true(zh_harness.has_text("归档对话"))
+  assert_true(zh_harness.has_text("打开对话"))
 }
 
 ///|
