@@ -189,9 +189,28 @@ async fn w4_append_reply(
     Err(error) => fail("cannot append assistant message: " + error)
   }
   state.mutex.acquire()
-  settle_chat_task_on_reply_locked(state, chat_id, timestamp)
+  settle_chat_task_on_reply_locked(state, chat_id, timestamp, reply_body=body)
   state.mutex.release()
   message
+}
+
+///|
+test "a chat Task summary is the Bot reply, bounded and redacted" {
+  assert_eq(
+    chat_task_reply_summary("  Three pages done.  "),
+    "Three pages done.",
+  )
+  let mut long = ""
+  for _ in 0..<650 {
+    long = long + "x"
+  }
+  let capped = chat_task_reply_summary(long)
+  assert_eq(capped.to_array().length(), 601)
+  assert_true(capped.contains("…"))
+  let secret = "api_key=sk-1234567890abcdefghijklmnopqrstuvwxyz"
+  let safe = chat_task_reply_summary(secret)
+  assert_false(safe.contains("sk-1234567890"))
+  assert_true(safe.contains("[redacted]"))
 }
 
 ///|
@@ -243,6 +262,7 @@ async test "chat Task settles on a reply and accepts by owner review" {
     },
   )
   assert_eq(settled.status, @contracts.TASK_STATUS_WAITING_APPROVAL)
+  assert_eq(settled.result_summary, "Three pages done.")
   let accepted = w4_task_of(
     bots_host_call(
       state,
@@ -256,6 +276,7 @@ async test "chat Task settles on a reply and accepts by owner review" {
     },
   )
   assert_eq(accepted.status, @contracts.TASK_STATUS_SUCCEEDED)
+  assert_eq(accepted.result_summary, "Three pages done.")
   match accepted.review {
     Some(review) => {
       assert_eq(review.outcome, @contracts.TASK_REVIEW_ACCEPT)
@@ -341,6 +362,7 @@ async test "changes re-opens a chat Task and reject fails it" {
     },
   )
   assert_eq(again.status, @contracts.TASK_STATUS_WAITING_APPROVAL)
+  assert_eq(again.result_summary, "Draft two")
   let rejected = w4_task_of(
     bots_host_call(
       state,

@@ -2981,13 +2981,35 @@ async fn handle_task_review(
 }
 
 ///|
+/// A chat Task's summary stays the Bot's own reply text (redacted and bounded
+/// so Task events do not duplicate an unbounded Chat transcript).
+const CHAT_TASK_SUMMARY_CAP : Int = 600
+
+///|
+fn chat_task_reply_summary(reply : String) -> String {
+  let redacted = @contracts.redact_secrets(reply).trim().to_owned()
+  if redacted == "" {
+    return ""
+  }
+  let chars = redacted.to_array()
+  if chars.length() <= CHAT_TASK_SUMMARY_CAP {
+    return redacted
+  }
+  String::from_array(chars[0:CHAT_TASK_SUMMARY_CAP]).trim_end().to_owned() +
+  "…"
+}
+
+///|
 /// Settle the Chat's newest running human-acceptance Task into
 /// `waiting_approval` after the Bot produced a reply (ADR-0022 §3). Caller
-/// holds the host mutex; `append_task_event` does not take it.
+/// holds the host mutex; `append_task_event` does not take it. The reply text
+/// becomes the Task's `result_summary` so Task surfaces can show the Bot's
+/// own summary without reloading the Chat transcript.
 fn settle_chat_task_on_reply_locked(
   state : HostState,
   chat_id : String,
   timestamp : String,
+  reply_body~ : String = "",
 ) -> Unit {
   let tasks = match state.store.list_tasks("", "") {
     Ok(value) => value
@@ -3013,9 +3035,15 @@ fn settle_chat_task_on_reply_locked(
   match target {
     None => ()
     Some(task) => {
+      let summary = chat_task_reply_summary(reply_body)
       let updated = {
         ..task,
         status: @contracts.TASK_STATUS_WAITING_APPROVAL,
+        result_summary: if summary == "" {
+          task.result_summary
+        } else {
+          summary
+        },
         updated_at: timestamp,
       }
       match

@@ -8,9 +8,9 @@
 # Covers: task.create with chat_id/accept_mode, the ACP turn hook settling the
 # newest running chat Task into waiting_approval, an accept review pointing at
 # the assistant message, the changes loop (review -> running -> next reply ->
-# waiting_approval -> accept), a Task's document output (artifact.save v1/v2,
-# artifact.list/read, a stale base_version refused), and both records
-# surviving a host restart.
+# waiting_approval -> accept), the Bot reply as the Task's result_summary,
+# a Task's document output (artifact.save v1/v2, artifact.list/read, a stale
+# base_version refused), and the records surviving a host restart.
 #
 # Usage:
 #   bash scripts/chat_task_smoke.sh
@@ -173,6 +173,16 @@ done
 [ "$settled" -eq 1 ] &&
   pass "the reply settled the Task into waiting_approval" ||
   fail "automatic settlement" "$GET"
+# The settled Task's summary is the Bot's own reply, not a run tally.
+ASSISTANT_BODY="$(printf '%s' "$MSGS" | jq -r \
+  '(.result // .) | [.messages[]? | select(.role == "assistant")][-1].body // empty')"
+SUMMARY="$(pick "$GET" 'task.result_summary')"
+if [ -n "$ASSISTANT_BODY" ] && [ "$SUMMARY" = "$ASSISTANT_BODY" ]; then
+  pass "the Task summary is the Bot reply"
+else
+  fail "the Task summary is the Bot reply" \
+    "summary=$SUMMARY assistant=$ASSISTANT_BODY"
+fi
 
 REVIEW="$(rpc task.review "$(jq -cn --arg id "$TASK_ID" \
   '{task_id:$id,outcome:"accept",note:"",by:"owner"}')")"
@@ -266,6 +276,12 @@ PERSIST="$(rpc task.get "$(jq -cn --arg id "$TASK_ID" '{task_id:$id}')")"
 check "the acceptance survives a host restart" \
   '.task.status == "succeeded" and .task.review.outcome == "accept" and
    .task.review.message_id != ""' "$PERSIST"
+if printf '%s' "$PERSIST" | jq -e --arg body "$ASSISTANT_BODY" \
+  '(.result // .) | .task.result_summary == $body' >/dev/null 2>&1; then
+  pass "the Bot summary survives a host restart"
+else
+  fail "the Bot summary survives a host restart" "$PERSIST"
+fi
 LIST2="$(rpc artifact.list "$(jq -cn --arg id "$TASK_ID" '{task_id:$id}')")"
 check "the output chain survives a host restart" \
   '(.artifacts | length) == 2 and .artifacts[1].version == 2 and

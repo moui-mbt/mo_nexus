@@ -761,9 +761,15 @@ async fn handle_agent_response(
         timestamp,
       ) {
       // The Bot just replied. A running human-acceptance Task in this Chat
-      // moves to waiting_approval so it shows up in 需要你 (ADR-0022 §3).
+      // moves to waiting_approval so it shows up in 需要你 (ADR-0022 §3), and
+      // the reply text becomes the Task's Bot summary.
       Some(chat_id) =>
-        settle_chat_task_on_reply_locked(state, chat_id, timestamp)
+        settle_chat_task_on_reply_locked(
+          state,
+          chat_id,
+          timestamp,
+          reply_body=chat_text,
+        )
       None => ()
     }
   }
