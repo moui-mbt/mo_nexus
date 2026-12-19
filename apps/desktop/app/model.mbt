@@ -4313,8 +4313,50 @@ fn team_review_decision_update(
 }
 
 ///|
+///|
+/// The surface a Decision detail sheet is drawn over. Any navigation or
+/// selection that changes this key closes the sheet, so a sheet can never
+/// outlive the page, Chat, Bot, Team cockpit or Task it was opened from.
+fn navigation_surface_key(model : Model) -> String {
+  let team_tab = match model.team.tab {
+    TeamPlan => "plan"
+    TeamWorkReview => "work"
+  }
+  let team_view = match model.team.view {
+    TeamBoard => "board"
+    TeamDag => "dag"
+  }
+  model.page.label() +
+  "\n" +
+  model.selected_chat +
+  "\n" +
+  model.selected_bot +
+  "\n" +
+  (if model.composing_new_chat { "new" } else { "open" }) +
+  "\n" +
+  model.team.selected +
+  "\n" +
+  team_tab +
+  "\n" +
+  team_view +
+  "\n" +
+  model.team.selected_task +
+  "\n" +
+  (if model.team.review_open { "review" } else { "" }) +
+  "\n" +
+  model.project.selected_project +
+  "\n" +
+  model.manage_tab.label() +
+  "\n" +
+  model.task.selected_task +
+  "\n" +
+  model.desk.task_id
+}
+
+///|
 pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
   let none : Array[MachineCommand] = []
+  let surface_before = navigation_surface_key(model)
   let (next, commands) = match msg {
     // The Create-Bot wizard reduces its own messages in bot_setup.mbt; its
     // progress through host results is advanced after this match.
@@ -11323,7 +11365,13 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
     SearchQuery(_) | SearchSubmit | SearchLoaded(_, _) =>
       update_search(model, msg)
   }
-  bot_setup_advance(msg, next, commands)
+  let (finished, finished_commands) = bot_setup_advance(msg, next, commands)
+  let closed = if surface_before != navigation_surface_key(finished) {
+    { ..finished, inbox: { ..finished.inbox, open_decision: "" } }
+  } else {
+    finished
+  }
+  (closed, finished_commands)
 }
 
 ///|

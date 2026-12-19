@@ -627,6 +627,8 @@ test "Team cockpit keyboard commands are scoped to the cockpit" {
   assert_eq(team_cockpit_commands(cockpit).length(), 4)
   let review_open = tm_test_model({ ..state, review_open: true })
   assert_eq(team_cockpit_commands(review_open).length(), 5)
+  let sheet_open = update(review_open, InboxOpenDecision("dec_any"))
+  assert_eq(team_cockpit_commands(sheet_open).length(), 0)
   let elsewhere = { ..Model::new(), page: Tasks }
   assert_eq(team_cockpit_commands(elsewhere).length(), 0)
   let directory = tm_test_model({ ..TeamState::new(), selected: "" })

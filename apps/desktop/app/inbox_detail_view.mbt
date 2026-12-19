@@ -519,3 +519,32 @@ fn inbox_decision_layer(
     ],
   ).theme(app_theme())
 }
+
+///|
+/// Keyboard path for the Decision detail sheet: Escape closes it and returns
+/// to the surface underneath. Scoped to an open sheet so it never shadows the
+/// shell or the Team cockpit.
+pub fn decision_sheet_commands(
+  model : Model,
+) -> Array[@core.ProgramCommand[Msg]] {
+  let commands : Array[@core.ProgramCommand[Msg]] = []
+  if model.inbox.open_decision == "" {
+    return commands
+  }
+  commands.push(
+    @core.ProgramCommand::new(
+      command=@core.ActionCommand::new(
+        intent=@core.Activate,
+        label=tr(model.lang, "Close Decision", "关闭决策详情"),
+        shortcut=Some(@core.KeyboardShortcut::new(key="Escape")),
+        description=tr(
+          model.lang,
+          "Close the Decision detail sheet and return to the page behind it.",
+          "关闭决策详情并回到原页面。",
+        ),
+      ),
+      message=InboxCloseDecision,
+    ),
+  )
+  commands
+}

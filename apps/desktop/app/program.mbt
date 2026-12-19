@@ -176,6 +176,9 @@ pub fn program_with_preferences(
     for command in float_note_formatting_commands(model) {
       commands.push(command)
     }
+    for command in decision_sheet_commands(model) {
+      commands.push(command)
+    }
     for command in team_cockpit_commands(model) {
       commands.push(command)
     }
@@ -268,7 +271,8 @@ pub fn team_cockpit_commands(
   model : Model,
 ) -> Array[@core.ProgramCommand[Msg]] {
   let commands : Array[@core.ProgramCommand[Msg]] = []
-  if model.page != Teams || model.team.selected == "" {
+  if model.page != Teams || model.team.selected == "" ||
+    model.inbox.open_decision != "" {
     return commands
   }
   if model.team.review_open {

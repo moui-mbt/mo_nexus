@@ -91,3 +91,48 @@ test "leaving the surface closes the Decision sheet" {
   assert_eq(chat.inbox.open_decision, "")
   assert_eq(update(opened, InboxCloseDecision).inbox.open_decision, "")
 }
+
+///|
+test "starting a new Chat closes the Decision sheet" {
+  let base = inbox_detail_test_model([])
+  let opened = update(base, InboxOpenDecision("dec_test_many"))
+  let next = update(opened, NewChat)
+  assert_true(next.page == Workroom)
+  assert_true(next.composing_new_chat)
+  assert_eq(next.inbox.open_decision, "")
+}
+
+///|
+test "Escape closes the Decision sheet through the runtime" {
+  let base = inbox_detail_test_model([])
+  assert_eq(decision_sheet_commands(base).length(), 0)
+  let opened = update(base, InboxOpenDecision("dec_test_many"))
+  let commands = decision_sheet_commands(opened)
+  assert_eq(commands.length(), 1)
+  match commands[0].command().shortcut {
+    Some(shortcut) => assert_eq(shortcut.key, "Escape")
+    None => fail("the Decision sheet command must advertise Escape")
+  }
+  match commands[0].message() {
+    InboxCloseDecision => ()
+    _ => fail("Escape must close the Decision sheet")
+  }
+  let state : Ref[Model] = Ref(opened)
+  let harness = @test_support.WidgetHarness::from_program(
+    program=@moui.Program::new_with_environment(
+      init=() => (state.val, @moui.Effect::none()),
+      update=(current, msg) => {
+        let next = update(current, msg)
+        state.val = next
+        (next, @moui.Effect::none())
+      },
+      view=(model, environment) => view(model, environment),
+    ).with_commands(commands=model => decision_sheet_commands(model)),
+    width=1280.0,
+    height=800.0,
+  )
+  assert_true(harness.has_text("Decision details"))
+  harness.dispatch(@core.Keyboard(@core.KeyboardEvent::new(key="Escape")))
+  assert_eq(state.val.inbox.open_decision, "")
+  assert_false(harness.has_text("Decision details"))
+}
