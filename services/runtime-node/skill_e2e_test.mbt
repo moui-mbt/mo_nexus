@@ -73,13 +73,13 @@ fn ske_bundle(
 
 ///|
 fn ske_read_commands(max_output_bytes : Int) -> String {
-  "[{\"id\":\"status\",\"argv\":[\"git\",\"status\",\"--porcelain\"],\"mode\":\"read_only\",\"timeout_ms\":10000,\"max_output_bytes\":" +
+  "[{\"id\":\"status\",\"argv\":[\"git\",\"status\",\"--porcelain\"],\"mode\":\"read_only\",\"timeout_ms\":30000,\"max_output_bytes\":" +
   max_output_bytes.to_string() + "}]"
 }
 
 ///|
 fn ske_write_commands() -> String {
-  "[{\"id\":\"note\",\"argv\":[\"git\",\"commit\",\"--allow-empty\",\"-m\",\"release 1.0.0\"],\"mode\":\"write\",\"timeout_ms\":10000,\"max_output_bytes\":8192}]"
+  "[{\"id\":\"note\",\"argv\":[\"git\",\"commit\",\"--allow-empty\",\"-m\",\"release 1.0.0\"],\"mode\":\"write\",\"timeout_ms\":30000,\"max_output_bytes\":8192}]"
 }
 
 ///|
