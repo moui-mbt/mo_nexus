@@ -46,6 +46,7 @@ V1 每件 Task 最多一条产出链；`artifact.save` 总是沿用链上最新�
 | 方法 | 参数 | 结果 |
 |---|---|---|
 | `artifact.list` | `task_id` | `{artifacts: [...]}`，该 Task 的产出，按 `version` 升序 |
+| `artifact.recent` | 无 | `{artifacts: [...]}`，每个 Task 最新保存的文档版本，按时间新到旧，最多 6 条；旧 Run/记忆 Artifact 永不出现 |
 | `artifact.save` | `task_id`、`body`、`base_version`、`media_type?` | `{artifact: {...}}` |
 | `artifact.read` | `artifact_id` | 现有 `{artifact, text, truncated}` |
 
@@ -67,6 +68,7 @@ V1 每件 Task 最多一条产出链；`artifact.save` 总是沿用链上最新�
 - 首次打开没有产出时，预览内容取该 Chat 最新的 assistant 回复；没有回复时取 Task 的 `result_summary`。owner 点「存为产出」才创建 v1，不自动保存。
 - 保存成功后刷新版本号与预览；`base_version` 冲突时显示「其他窗口已保存，先刷新」，不覆盖。
 - 聊天侧仍可交活、回复；交活与验收的语义完全复用 ADR-0022。产出不是验收的替代品。
+- 「今日」右栏「最近的产出」读 `artifact.recent`：文件图标、文件名，第二行 Bot 名与保存时间；连接、刷新今日和 `artifact.created` 后重读，rail 不另存本地副本。点一行先切到该 Task 的 Chat 再打开创作台。
 
 ### 5. 不做与回滚
 
@@ -82,3 +84,4 @@ V1 每件 Task 最多一条产出链；`artifact.save` 总是沿用链上最新�
 - desktop：创作台在聊天 Task 上打开/关闭；无产出时用最新回复做草稿；保存后显示「第 N 版」；`要改` 与 `通过` 仍走 ADR-0022；336pt 对话与产出并排渲染。
 - 真实 host（临时 state/HOME，mock ACP）：`scripts/chat_task_smoke.sh` 25 项全绿——交活与验收之后，`artifact.save` 写 v1、`artifact.list/read` 读回、第二版递增、陈旧 `base_version` 被拒，重启后产出链与正文仍可读。
 - 全量：桌面 273 个、全量 934 个测试全绿；`moon check` 与 production warnings 均为零。
+- 增补（2026-12-19）`artifact.recent`：contracts 命名与 6 条上限；machines 同一 Task 只回最新版本、跨 Task 新到旧、旧 Artifact 排除；host `artifact.recent` 返回每 Task 最新保存版本；desktop 今日 rail 的加载、空、失败三态与点行切 Chat 并开创作台均有测试，场景 fixture 无加载占位。
