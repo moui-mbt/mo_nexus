@@ -209,8 +209,9 @@ bottom.
   Review for Review decisions). Owner-level Decisions, and the Review action for
   Decisions with more than two options or no preset options, open a 700pt
   Decision detail sheet over the current surface with the full detail, every
-  option and the free-text answer. The legacy Inbox route remains only for old
-  deep links and scene fixtures.
+  option and the free-text answer. Close or Escape closes the sheet, and any
+  navigation that changes the surface underneath closes it too. The legacy Inbox
+  route remains only for old deep links and scene fixtures.
 - Projects, machines, terminals, worktrees, command/args and ids move to
   Settings → Advanced. Local execution is automatic by default.
 - External intake channels (IM, email) remain future work after W6 and will
