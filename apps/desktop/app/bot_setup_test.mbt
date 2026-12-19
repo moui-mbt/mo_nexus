@@ -515,14 +515,15 @@ test "the host going away stops the chain and says so" {
 test "the wizard shows its steps in English and in Chinese" {
   let harness = test_harness_for_model(update(Model::new(), BotSetupOpen))
   assert_true(harness.has_text("New Bot"))
-  assert_true(harness.has_text("Step 1 of 2"))
+  assert_true(harness.has_text("Step 1 of 3"))
   assert_true(harness.has_text("Researcher"))
   assert_true(harness.has_text("Operations"))
   harness.tap_text("Next")
-  assert_true(harness.has_text("Step 2 of 2"))
+  assert_true(harness.has_text("Step 2 of 3"))
   assert_true(harness.has_text("Name"))
   assert_true(harness.has_text("What it does (one line)"))
   harness.tap_text("Start")
+  assert_true(harness.has_text("Step 3 of 3"))
   assert_true(harness.has_text("Setting up \"Researcher\""))
   assert_true(harness.has_text("Creating the Bot"))
   assert_true(harness.has_text("Preparing its Agent"))
@@ -530,12 +531,13 @@ test "the wizard shows its steps in English and in Chinese" {
     update(update(Model::new(), SetLanguage(Chinese)), BotSetupOpen),
   )
   assert_true(zh.has_text("新建 Bot"))
-  assert_true(zh.has_text("第 1 步，共 2 步"))
+  assert_true(zh.has_text("第 1 步，共 3 步"))
   assert_true(zh.has_text("调研员"))
   zh.tap_text("下一步")
   assert_true(zh.has_text("名字"))
   assert_true(zh.has_text("它做什么（一句）"))
   zh.tap_text("开始")
+  assert_true(zh.has_text("第 3 步，共 3 步"))
   assert_true(zh.has_text("正在创建「调研员」"))
   assert_true(zh.has_text("创建 Bot"))
   assert_true(zh.has_text("准备 Agent"))
@@ -545,9 +547,9 @@ test "the wizard shows its steps in English and in Chinese" {
 test "the sidebar's New Bot button opens the wizard" {
   let harness = test_harness_for_model(Model::new())
   harness.tap_text("New Bot")
-  assert_true(harness.has_text("Step 1 of 2"))
+  assert_true(harness.has_text("Step 1 of 3"))
   harness.tap_text("Cancel")
-  assert_false(harness.has_text("Step 1 of 2"))
+  assert_false(harness.has_text("Step 1 of 3"))
 }
 
 ///|

@@ -76,5 +76,5 @@ test "an empty 今日 page tells the truth and offers the way in" {
   // No date is painted: the window has no local clock.
   assert_false(harness.has_text("December"))
   harness.tap_text("New Bot")
-  assert_true(harness.has_text("Step 1 of 2"))
+  assert_true(harness.has_text("Step 1 of 3"))
 }

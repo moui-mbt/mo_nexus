@@ -143,9 +143,9 @@ fn bot_setup_header(model : Model) -> @moui.View[Msg] {
   let setup = model.bot_setup
   let lang = model.lang
   let (step_text, step_color) = match setup.step {
-    BotSetupTemplates => (tr(lang, "Step 1 of 2", "第 1 步，共 2 步"), ui_muted())
-    BotSetupDetails => (tr(lang, "Step 2 of 2", "第 2 步，共 2 步"), ui_muted())
-    BotSetupRunning => ("", ui_muted())
+    BotSetupTemplates => (tr(lang, "Step 1 of 3", "第 1 步，共 3 步"), ui_muted())
+    BotSetupDetails => (tr(lang, "Step 2 of 3", "第 2 步，共 3 步"), ui_muted())
+    BotSetupRunning => (tr(lang, "Step 3 of 3", "第 3 步，共 3 步"), ui_muted())
     BotSetupFailed => (tr(lang, "Not finished", "没有完成"), ui_danger())
   }
   let items : Array[@moui.View[Msg]] = [
@@ -154,7 +154,10 @@ fn bot_setup_header(model : Model) -> @moui.View[Msg] {
   ]
   if step_text != "" {
     items.push(bot_setup_text(step_text, 12.0, 500, step_color))
-    items.push(bot_setup_close_button(model))
+    // While the chain runs, the footer's Cancel is the single explicit exit.
+    if setup.step != BotSetupRunning {
+      items.push(bot_setup_close_button(model))
+    }
   }
   @views.container(
     @views.padding_edges(
