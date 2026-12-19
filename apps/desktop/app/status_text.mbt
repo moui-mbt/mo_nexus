@@ -111,6 +111,8 @@ pub fn decision_kind_label_in(kind : String, lang : Lang) -> String {
       tr(lang, kind.to_upper(), "问题")
     @contracts.DECISION_KIND_PLAN_APPROVAL =>
       tr(lang, kind.to_upper(), "计划审批")
+    @contracts.DECISION_KIND_AGENT_CREATION =>
+      tr(lang, kind.to_upper(), "Agent 创建")
     @contracts.DECISION_KIND_REVIEW => tr(lang, kind.to_upper(), "审阅")
     @contracts.DECISION_KIND_BUDGET => tr(lang, kind.to_upper(), "预算")
     @contracts.DECISION_KIND_MERGE_CONFLICT =>

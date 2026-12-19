@@ -468,6 +468,9 @@ fn bot_setup_agent_command(model : Model) -> (Model, Array[MachineCommand]) {
         args,
         command,
         setup.purpose.trim().to_owned(),
+        "",
+        "",
+        "",
       ),
     ],
   )

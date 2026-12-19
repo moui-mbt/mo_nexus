@@ -20,6 +20,8 @@ test "decision kinds, options, risks and failure kinds translate" {
   assert_eq(decision_kind_label_in("permission", Chinese), "权限")
   assert_eq(decision_kind_label_in("permission", English), "PERMISSION")
   assert_eq(decision_kind_label_in("plan_approval", Chinese), "计划审批")
+  assert_eq(decision_kind_label_in("agent_creation", Chinese), "Agent 创建")
+  assert_eq(decision_kind_label_in("agent_creation", English), "AGENT_CREATION")
   assert_eq(decision_kind_label_in("budget", Chinese), "预算")
   assert_eq(decision_kind_label_in("recovery", Chinese), "恢复")
   assert_eq(decision_option_label_in("allow_once", "Allow", Chinese), "允许")

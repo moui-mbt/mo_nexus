@@ -200,6 +200,9 @@ test "the chain creates the Agent, opens the Bot workspace, then the Chat" {
         args,
         exe,
         specialty,
+        _,
+        _,
+        _,
       ) => {
         created_agent = true
         assert_eq(bot_id, bot.id)
@@ -376,7 +379,7 @@ test "a Bot whose Agent was refused retries the Agent, not a new Bot" {
   let mut count = 0
   for command in retry_commands {
     match command {
-      BotAgentCreate(bot_id, _, _, _, _, _, _, _) => {
+      BotAgentCreate(bot_id, _, _, _, _, _, _, _, _, _, _) => {
         count = count + 1
         assert_eq(bot_id, bot.id)
       }
@@ -458,7 +461,7 @@ test "a refused Chat retries the Chat and keeps the same Bot and Agent" {
         assert_eq(agent_id, agent.id)
         assert_eq(workspace_id, "wsp_scout")
       }
-      BotCreate(_) | BotAgentCreate(_, _, _, _, _, _, _, _) =>
+      BotCreate(_) | BotAgentCreate(_, _, _, _, _, _, _, _, _, _, _) =>
         fail("retry must not create a second Bot or Agent")
       _ => ()
     }

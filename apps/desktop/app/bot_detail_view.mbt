@@ -1186,11 +1186,110 @@ fn bot_agent_row(
 }
 
 ///|
+fn bot_policy_panel(
+  model : Model,
+  bot : @contracts.BotRecord,
+) -> Array[@moui.View[Msg]] {
+  let draft = bot_policy_draft_for(model, bot)
+  let fields : Array[@moui.View[Msg]] = [
+    ui_section(tr(model.lang, "Creation policy", "创建策略")),
+    @views.row(
+      [
+        ui_field_label(tr(model.lang, "Agent creation", "智能体创建")),
+        ui_choice_segment(
+          tr(model.lang, "Auto", "自动"),
+          draft.create_policy == @contracts.BOT_CREATE_POLICY_AUTO,
+          BotPolicyDraftPolicy(@contracts.BOT_CREATE_POLICY_AUTO),
+        ),
+        ui_choice_segment(
+          tr(model.lang, "Ask", "询问"),
+          draft.create_policy == @contracts.BOT_CREATE_POLICY_ASK,
+          BotPolicyDraftPolicy(@contracts.BOT_CREATE_POLICY_ASK),
+        ),
+        ui_choice_segment(
+          tr(model.lang, "Off", "关闭"),
+          draft.create_policy == @contracts.BOT_CREATE_POLICY_OFF,
+          BotPolicyDraftPolicy(@contracts.BOT_CREATE_POLICY_OFF),
+        ),
+        @views.spacer(weight=1.0),
+        ui_primary(
+          if draft.busy {
+            tr(model.lang, "Saving...", "保存中...")
+          } else {
+            tr(model.lang, "Save policy", "保存策略")
+          },
+          BotPolicySave,
+        ),
+      ],
+      spacing=8.0,
+      align=@style.CrossAlign::Center,
+    ).frame(width=bot_page_wide_row_width()),
+    @views.row(
+      [
+        ui_field(
+          tr(model.lang, "Agent count cap", "Agent 数量上限"),
+          draft.agent_count_cap,
+          fn(value) { BotPolicyDraftAgentCountCap(value) },
+          tr(model.lang, "whole number", "整数"),
+          240.0,
+        ),
+        ui_field(
+          tr(model.lang, "Session concurrency cap", "会话并发上限"),
+          draft.agent_concurrency_cap,
+          fn(value) { BotPolicyDraftAgentConcurrencyCap(value) },
+          tr(model.lang, "whole number", "整数"),
+          240.0,
+        ),
+        ui_field(
+          tr(model.lang, "Software allowlist", "软件允许列表"),
+          draft.allowlist,
+          fn(value) { BotPolicyDraftAllowlist(value) },
+          tr(
+            model.lang,
+            "comma-separated; blank allows any",
+            "逗号分隔；留空允许任意",
+          ),
+          460.0,
+        ),
+      ],
+      spacing=12.0,
+      align=@style.CrossAlign::End,
+    ).frame(width=bot_page_wide_row_width()),
+    ui_muted_wrapped(
+      tr(
+        model.lang,
+        "Off rejects new Agents. Ask files an owner Decision in Today → Approvals before creation. Auto creates inside these caps and the allowlist; every change is audited by the host.",
+        "关闭：拒绝新建 Agent。询问：创建前在「今日 → 审批」生成所有者决策。自动：在这些上限和允许列表内创建。每次变更都由主机审计。",
+      ),
+      bot_page_wide_row_width(),
+    ),
+  ]
+  if draft.notice != "" {
+    fields.push(ui_muted_wrapped(draft.notice, bot_page_wide_row_width()))
+  }
+  if draft.error != "" {
+    fields.push(
+      @views.text(
+        draft.error,
+        width=bot_page_wide_row_width(),
+        align=@core.TextAlign::TextStart,
+        wrap=true,
+      )
+      .font(ui_font(10.0, 400))
+      .foreground(ui_danger()),
+    )
+  }
+  fields
+}
+
+///|
 fn bot_agent_create_form(
   model : Model,
   bot : @contracts.BotRecord,
 ) -> Array[@moui.View[Msg]] {
   let draft = model.agent_draft
+  let pending_for_bot = draft.pending_decision_id != "" &&
+    draft.pending_decision_bot == bot.id
   let fields : Array[@moui.View[Msg]] = [
     ui_section(tr(model.lang, "Create Agent", "创建 Agent")),
     @views.row(
@@ -1263,6 +1362,8 @@ fn bot_agent_create_form(
         ui_primary(
           if draft.busy {
             tr(model.lang, "Creating...", "正在创建...")
+          } else if pending_for_bot {
+            tr(model.lang, "Create with approval", "凭批准创建")
           } else {
             tr(model.lang, "Create Agent", "创建 Agent")
           },
@@ -1352,8 +1453,8 @@ fn bot_agent_create_form(
         @views.text(
           tr(
             model.lang,
-            "This Bot's create policy is ask. The host requires an owner Decision id; this P1 form does not invent one, so creation will be rejected until the policy is changed outside this flow.",
-            "此 Bot 的创建策略为询问。主机要求所有者决策 ID；此 P1 表单不会编造该 ID，因此在流程外更改策略前，创建会被拒绝。",
+            "This Bot's create policy is ask. Pressing Create Agent files a pending owner Decision; approve it in Today → Approvals, then press Create Agent again. The host re-validates caps and allowlist before creating.",
+            "此 Bot 的创建策略为询问。点击创建 Agent 会生成待处理的所有者决策；请在「今日 → 审批」中批准，然后再次点击创建 Agent。主机创建前会重新校验上限与允许列表。",
           ),
           width=bot_page_wide_row_width(),
           align=@core.TextAlign::TextStart,
@@ -1364,8 +1465,29 @@ fn bot_agent_create_form(
       )
     _ => ()
   }
+  if pending_for_bot {
+    fields.push(
+      ui_meta(
+        tr(model.lang, "Pending approval: ", "待批准决策：") +
+        draft.pending_decision_id,
+      ),
+    )
+  }
   if draft.message != "" {
-    fields.push(ui_muted_wrapped(draft.message, bot_page_wide_row_width()))
+    if pending_for_bot {
+      fields.push(
+        @views.text(
+          draft.message,
+          width=bot_page_wide_row_width(),
+          align=@core.TextAlign::TextStart,
+          wrap=true,
+        )
+        .font(ui_font(10.0, 500))
+        .foreground(ui_warning()),
+      )
+    } else {
+      fields.push(ui_muted_wrapped(draft.message, bot_page_wide_row_width()))
+    }
   } else if model.chat_error.has_prefix("bot.agent.") {
     fields.push(
       @views.text(
@@ -1451,10 +1573,15 @@ fn bot_agents_tab(model : Model) -> @moui.View[Msg] {
   }
   rows.push(ui_divider_soft())
   match bot_record {
-    Some(record) =>
+    Some(record) => {
+      for field in bot_policy_panel(model, record) {
+        rows.push(field)
+      }
+      rows.push(ui_divider_soft())
       for field in bot_agent_create_form(model, record) {
         rows.push(field)
       }
+    }
     None =>
       rows.push(
         @views.text(

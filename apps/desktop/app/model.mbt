@@ -295,6 +295,16 @@ pub(all) struct AgentDraft {
   software_picker_open : Bool
   message : String
   busy : Bool
+  /// Host Decision id returned by an Ask-policy `bot.agent.create`.
+  pending_decision_id : String
+  /// Bot that owns `pending_decision_id`; prevents carrying an approval onto
+  /// another Bot after switching.
+  pending_decision_bot : String
+  /// Requested Agent id and creation timestamp from the pending request. The
+  /// approved Decision binds the exact Agent record, so the retry must send the
+  /// same id and timestamp instead of minting a fresh record.
+  pending_agent_id : String
+  pending_agent_created_at : String
 }
 
 ///|
@@ -308,6 +318,53 @@ pub fn AgentDraft::new() -> AgentDraft {
     specialty: "",
     software_picker_open: false,
     message: "",
+    busy: false,
+    pending_decision_id: "",
+    pending_decision_bot: "",
+    pending_agent_id: "",
+    pending_agent_created_at: "",
+  }
+}
+
+///|
+/// Editable creation-policy controls projected from the selected Bot. The
+/// draft is seeded from the Bot record the first time a control is touched or
+/// saved, so switching Bots never carries another Bot's values over.
+pub(all) struct BotPolicyDraft {
+  bot_id : String
+  create_policy : String
+  agent_count_cap : String
+  agent_concurrency_cap : String
+  allowlist : String
+  notice : String
+  error : String
+  busy : Bool
+}
+
+///|
+pub fn BotPolicyDraft::new() -> BotPolicyDraft {
+  {
+    bot_id: "",
+    create_policy: @contracts.BOT_CREATE_POLICY_AUTO,
+    agent_count_cap: "4",
+    agent_concurrency_cap: "2",
+    allowlist: "",
+    notice: "",
+    error: "",
+    busy: false,
+  }
+}
+
+///|
+pub fn BotPolicyDraft::from_bot(bot : @contracts.BotRecord) -> BotPolicyDraft {
+  {
+    bot_id: bot.id,
+    create_policy: bot.create_policy,
+    agent_count_cap: bot.agent_count_cap.to_string(),
+    agent_concurrency_cap: bot.agent_concurrency_cap.to_string(),
+    allowlist: bot.software_allowlist.join(", "),
+    notice: "",
+    error: "",
     busy: false,
   }
 }
@@ -884,6 +941,7 @@ pub struct Model {
   bot_agents_bot : String
   bot_agents_loaded : Bool
   agent_draft : AgentDraft
+  bot_policy_draft : BotPolicyDraft
   bot_project_filter : String
   bot_project_filter_open : Bool
   /// Deep-link target held until the matching projection arrives.
@@ -1414,6 +1472,7 @@ pub fn Model::new_with_preferences(
     bot_agents_bot: "",
     bot_agents_loaded: false,
     agent_draft: AgentDraft::new(),
+    bot_policy_draft: BotPolicyDraft::new(),
     bot_project_filter: "",
     bot_project_filter_open: false,
     route_target,
@@ -2073,7 +2132,15 @@ pub(all) enum Msg {
   AgentDraftSpecialty(String)
   AgentDraftSoftwarePicker(Bool)
   BotAgentCreateSubmit
+  BotAgentCreationPending(String, String, String, String)
   BotAgentMutated(@contracts.AgentRecord)
+  BotPolicyDraftPolicy(String)
+  BotPolicyDraftAgentCountCap(String)
+  BotPolicyDraftAgentConcurrencyCap(String)
+  BotPolicyDraftAllowlist(String)
+  BotPolicySave
+  BotPolicyMutated(@contracts.BotRecord)
+  BotPolicyError(String)
   SuspendBotAgent(String)
   RetireBotAgent(String)
   DeleteBotAgent(String)
@@ -2469,7 +2536,11 @@ pub(all) enum MachineCommand {
     Array[String],
     String,
     String,
+    String,
+    String,
+    String,
   )
+  BotPolicyUpdate(String, String, Int, Int, Array[String])
   BotAgentSuspend(String, String)
   BotAgentRetire(String, String)
   BotAgentDelete(String, String)
@@ -3029,6 +3100,26 @@ fn bots_with(
     out.push(record)
   }
   out
+}
+
+///|
+fn bot_policy_draft_for(
+  model : Model,
+  bot : @contracts.BotRecord,
+) -> BotPolicyDraft {
+  if model.bot_policy_draft.bot_id == bot.id {
+    model.bot_policy_draft
+  } else {
+    BotPolicyDraft::from_bot(bot)
+  }
+}
+
+///|
+fn bot_policy_draft_editable(model : Model) -> BotPolicyDraft {
+  match bot_by_id(model.bots, model.selected_bot) {
+    Some(bot) => bot_policy_draft_for(model, bot)
+    None => model.bot_policy_draft
+  }
 }
 
 ///|
@@ -4153,6 +4244,42 @@ fn split_command_args(value : String) -> Array[String] {
     }
   }
   out
+}
+
+///|
+/// Comma- or space-separated software ids for the Bot allowlist editor.
+fn parse_software_allowlist(value : String) -> Array[String] {
+  let out : Array[String] = []
+  for raw in value.split(",") {
+    for part in raw.split(" ") {
+      let trimmed = part.trim().to_owned()
+      if trimmed != "" {
+        out.push(trimmed)
+      }
+    }
+  }
+  out
+}
+
+///|
+fn agent_draft_edited(draft : AgentDraft, lang : Lang) -> AgentDraft {
+  let had_pending = draft.pending_decision_id != ""
+  {
+    ..draft,
+    message: if had_pending {
+      tr(
+        lang,
+        "Request changed. Press Create Agent again to request a fresh approval.",
+        "请求已修改。请再次点击创建 Agent 以请求新的批准。",
+      )
+    } else {
+      draft.message
+    },
+    pending_decision_id: "",
+    pending_decision_bot: "",
+    pending_agent_id: "",
+    pending_agent_created_at: "",
+  }
 }
 
 ///|
@@ -6924,7 +7051,15 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
             model.chat_draft
           },
           agent_draft: if message.has_prefix("bot.agent.") {
-            { ..model.agent_draft, busy: false, message, }
+            {
+              ..model.agent_draft,
+              busy: false,
+              message,
+              pending_decision_id: "",
+              pending_decision_bot: "",
+              pending_agent_id: "",
+              pending_agent_created_at: "",
+            }
           } else {
             model.agent_draft
           },
@@ -7515,13 +7650,22 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
         none,
       )
     AgentDraftName(value) =>
-      ({ ..model, agent_draft: { ..model.agent_draft, name: value, }, }, none)
+      (
+        {
+          ..model,
+          agent_draft: {
+            ..agent_draft_edited(model.agent_draft, model.lang),
+            name: value,
+          },
+        },
+        none,
+      )
     AgentDraftSoftware(value) =>
       (
         {
           ..model,
           agent_draft: {
-            ..model.agent_draft,
+            ..agent_draft_edited(model.agent_draft, model.lang),
             software: value,
             software_picker_open: false,
           },
@@ -7530,19 +7674,46 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
       )
     AgentDraftLaunch(value) =>
       (
-        { ..model, agent_draft: { ..model.agent_draft, launch_kind: value, }, },
+        {
+          ..model,
+          agent_draft: {
+            ..agent_draft_edited(model.agent_draft, model.lang),
+            launch_kind: value,
+          },
+        },
         none,
       )
     AgentDraftCommand(value) =>
       (
-        { ..model, agent_draft: { ..model.agent_draft, command: value, }, },
+        {
+          ..model,
+          agent_draft: {
+            ..agent_draft_edited(model.agent_draft, model.lang),
+            command: value,
+          },
+        },
         none,
       )
     AgentDraftArgs(value) =>
-      ({ ..model, agent_draft: { ..model.agent_draft, args: value, }, }, none)
+      (
+        {
+          ..model,
+          agent_draft: {
+            ..agent_draft_edited(model.agent_draft, model.lang),
+            args: value,
+          },
+        },
+        none,
+      )
     AgentDraftSpecialty(value) =>
       (
-        { ..model, agent_draft: { ..model.agent_draft, specialty: value, }, },
+        {
+          ..model,
+          agent_draft: {
+            ..agent_draft_edited(model.agent_draft, model.lang),
+            specialty: value,
+          },
+        },
         none,
       )
     AgentDraftSoftwarePicker(open) =>
@@ -7623,6 +7794,19 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           Some(record) => record.org_id
           None => ""
         }
+        let has_pending = draft.pending_decision_bot == bot_id &&
+          draft.pending_decision_id != ""
+        let pending_decision_id = if has_pending {
+          draft.pending_decision_id
+        } else {
+          ""
+        }
+        let pending_agent_id = if has_pending { draft.pending_agent_id } else { "" }
+        let pending_agent_created_at = if has_pending {
+          draft.pending_agent_created_at
+        } else {
+          ""
+        }
         let (command, args) = agent_launch_defaults(
           draft.software,
           draft.launch_kind,
@@ -7652,6 +7836,9 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
               args,
               command,
               draft.specialty,
+              pending_decision_id,
+              pending_agent_id,
+              pending_agent_created_at,
             ),
           ],
         )
@@ -7700,6 +7887,10 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
             specialty: "",
             busy: false,
             message: message_state + message_suffix,
+            pending_decision_id: "",
+            pending_decision_bot: "",
+            pending_agent_id: "",
+            pending_agent_created_at: "",
           },
           chat_notice: if deleted {
             tr(model.lang, "Agent deleted", "Agent 已删除")
@@ -7708,6 +7899,250 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           },
         },
         bot_agent_list_commands(model, model.selected_bot),
+      )
+    }
+    BotAgentCreationPending(bot_id, decision_id, requested_agent_id, requested_created_at) => {
+      if model.selected_bot == bot_id && bot_by_id(model.bots, bot_id) is Some(_) {
+        (
+          {
+            ..model,
+            agent_draft: {
+              ..model.agent_draft,
+              busy: false,
+              pending_decision_id: decision_id,
+              pending_decision_bot: bot_id,
+              pending_agent_id: requested_agent_id,
+              pending_agent_created_at: requested_created_at,
+              message: tr(
+                model.lang,
+                "Approval requested (" +
+                decision_id +
+                "). Open Today → Approvals, approve this Agent creation, then press Create Agent again.",
+                "已请求批准（" +
+                decision_id +
+                "）。请在「今日 → 审批」中批准此 Agent 创建，然后再次点击创建 Agent。",
+              ),
+            },
+          },
+          none,
+        )
+      } else {
+        (model, none)
+      }
+    }
+    BotPolicyDraftPolicy(policy) =>
+      (
+        {
+          ..model,
+          bot_policy_draft: {
+            ..bot_policy_draft_editable(model),
+            create_policy: policy,
+            notice: "",
+            error: "",
+          },
+        },
+        none,
+      )
+    BotPolicyDraftAgentCountCap(value) =>
+      (
+        {
+          ..model,
+          bot_policy_draft: {
+            ..bot_policy_draft_editable(model),
+            agent_count_cap: value,
+            notice: "",
+            error: "",
+          },
+        },
+        none,
+      )
+    BotPolicyDraftAgentConcurrencyCap(value) =>
+      (
+        {
+          ..model,
+          bot_policy_draft: {
+            ..bot_policy_draft_editable(model),
+            agent_concurrency_cap: value,
+            notice: "",
+            error: "",
+          },
+        },
+        none,
+      )
+    BotPolicyDraftAllowlist(value) =>
+      (
+        {
+          ..model,
+          bot_policy_draft: {
+            ..bot_policy_draft_editable(model),
+            allowlist: value,
+            notice: "",
+            error: "",
+          },
+        },
+        none,
+      )
+    BotPolicySave => {
+      let draft = bot_policy_draft_editable(model)
+      match bot_by_id(model.bots, model.selected_bot) {
+        Some(bot) => {
+          let policy = draft.create_policy
+          let policy_known = policy == @contracts.BOT_CREATE_POLICY_AUTO ||
+            policy == @contracts.BOT_CREATE_POLICY_ASK ||
+            policy == @contracts.BOT_CREATE_POLICY_OFF
+          if !policy_known {
+            (
+              {
+                ..model,
+                bot_policy_draft: {
+                  ..draft,
+                  busy: false,
+                  notice: "",
+                  error: tr(
+                    model.lang,
+                    "Choose Auto, Ask or Off before saving.",
+                    "保存前请选择自动、询问或关闭。",
+                  ),
+                },
+              },
+              none,
+            )
+          } else {
+            let count_cap = @string.parse_int(draft.agent_count_cap.trim().to_owned()) catch {
+              _ => -1
+            }
+            let concurrency_cap = @string.parse_int(draft.agent_concurrency_cap.trim().to_owned()) catch {
+              _ => -1
+            }
+            if count_cap < 0 || concurrency_cap < 0 {
+              (
+                {
+                  ..model,
+                  bot_policy_draft: {
+                    ..draft,
+                    bot_id: bot.id,
+                    busy: false,
+                    notice: "",
+                    error: tr(
+                      model.lang,
+                      "Caps must be whole numbers, 0 or greater.",
+                      "上限必须是大于等于 0 的整数。",
+                    ),
+                  },
+                },
+                none,
+              )
+            } else {
+              let allowlist = parse_software_allowlist(draft.allowlist)
+              (
+                {
+                  ..model,
+                  bot_policy_draft: {
+                    ..draft,
+                    bot_id: bot.id,
+                    busy: true,
+                    notice: tr(
+                      model.lang,
+                      "Saving the creation policy...",
+                      "正在保存创建策略...",
+                    ),
+                    error: "",
+                  },
+                },
+                [
+                  BotPolicyUpdate(
+                    bot.id,
+                    policy,
+                    count_cap,
+                    concurrency_cap,
+                    allowlist,
+                  ),
+                ],
+              )
+            }
+          }
+        }
+        None => (
+          {
+            ..model,
+            bot_policy_draft: {
+              ..draft,
+              busy: false,
+              notice: "",
+              error: tr(
+                model.lang,
+                "Open a Bot before changing its creation policy.",
+                "更改创建策略前请先打开一个 Bot。",
+              ),
+            },
+          },
+          none,
+        )
+      }
+    }
+    BotPolicyMutated(record) => {
+      let bots = bots_with(model.bots, record)
+      let policy_draft = if record.id == model.selected_bot ||
+        model.bot_policy_draft.bot_id == record.id {
+        let fresh = BotPolicyDraft::from_bot(record)
+        {
+          ..fresh,
+          notice: tr(
+            model.lang,
+            "Creation policy saved.",
+            "创建策略已保存。",
+          ),
+        }
+      } else {
+        model.bot_policy_draft
+      }
+      let had_pending = record.id == model.selected_bot &&
+        model.agent_draft.pending_decision_bot == record.id &&
+        model.agent_draft.pending_decision_id != ""
+      let agent_draft = if had_pending {
+        {
+          ..model.agent_draft,
+          pending_decision_id: "",
+          pending_decision_bot: "",
+          pending_agent_id: "",
+          pending_agent_created_at: "",
+          message: tr(
+            model.lang,
+            "Creation policy changed. Press Create Agent to request a fresh approval if needed.",
+            "创建策略已变更。如需创建，请再次点击创建 Agent 以请求新的批准。",
+          ),
+        }
+      } else {
+        model.agent_draft
+      }
+      (
+        {
+          ..model,
+          bots,
+          bot_policy_draft: policy_draft,
+          agent_draft,
+          chat_notice: tr(
+            model.lang,
+            "Creation policy updated",
+            "创建策略已更新",
+          ),
+        },
+        none,
+      )
+    }
+    BotPolicyError(message) => {
+      let draft = bot_policy_draft_editable(model)
+      (
+        {
+          ..model,
+          bot_policy_draft: {
+            ..draft,
+            busy: false,
+            notice: "",
+            error: message,
+          },
+        },
+        none,
       )
     }
     SuspendBotAgent(agent_id) =>

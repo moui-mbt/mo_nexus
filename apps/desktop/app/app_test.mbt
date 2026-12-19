@@ -1234,6 +1234,17 @@ test "Bot Agents and Tasks use name selectors and hide raw ids by default" {
   assert_true(harness.has_text("Ada · coding"))
   assert_true(harness.has_text("claude-code"))
   assert_false(harness.has_text("agent_1"))
+  // The policy panel and create form make this tab scrollable at 800px.
+  // Wheel down to bring the Advanced disclosure inside the scroll clip.
+  harness.dispatch(
+    @core.Pointer(
+      @core.PointerEvent::new(
+        position=@core.Point::new(x=640.0, y=500.0),
+        phase=@core.PointerPhase::Move,
+        wheel_delta=@core.Point::new(x=0.0, y=-120.0),
+      ),
+    ),
+  )
   harness.tap_text("Advanced")
   assert_true(harness.has_text("Agents / Sessions"))
   assert_true(harness.has_text("Default agent"))

@@ -58,7 +58,8 @@ fn machine_notice(command : MachineCommand, detail : String) -> String {
     ChatSend(_, _) => "chat message sent"
     ChatStop(_, _) => "chat stopped"
     BotAgentList(_) => "bot agents loaded"
-    BotAgentCreate(_, _, name, _, _, _, _, _) => "agent created: " + name
+    BotAgentCreate(_, _, name, _, _, _, _, _, _, _, _) => "agent created: " + name
+    BotPolicyUpdate(_, policy, _, _, _) => "creation policy updated: " + policy
     BotAgentSuspend(_, _) => "agent suspended"
     BotAgentRetire(_, _) => "agent retired"
     BotAgentDelete(_, _) => "agent deleted"
@@ -469,19 +470,31 @@ async fn copy_to_system_clipboard(text : String) -> Bool {
 /// one-line purpose.
 fn bot_agent_record_for_create(
   now_ms : Int64,
+  requested_agent_id : String,
+  requested_created_at : String,
   org_id : String,
   bot_id : String,
   name : String,
   specialty : String,
   runtime_binding : @contracts.RuntimeBinding,
 ) -> @contracts.AgentRecord {
+  let agent_id = if requested_agent_id == "" {
+    @contracts.new_agent_id(now_ms)
+  } else {
+    requested_agent_id
+  }
+  let created_at = if requested_created_at == "" {
+    @contracts.format_rfc3339(now_ms)
+  } else {
+    requested_created_at
+  }
   @contracts.AgentRecord::new(
-    id=@contracts.new_agent_id(now_ms),
+    id=agent_id,
     org_id~,
     bot_id~,
     name~,
     runtime_binding~,
-    created_at=@contracts.format_rfc3339(now_ms),
+    created_at~,
     specialty~,
     state=@contracts.AGENT_LIFECYCLE_ACTIVE,
   )
@@ -1652,6 +1665,9 @@ async fn execute_machine_command(
       args,
       command,
       specialty,
+      decision_id,
+      requested_agent_id,
+      requested_created_at,
     ) => {
       let now_ms = @async.now()
       let binding = @contracts.RuntimeBinding::new(
@@ -1669,6 +1685,8 @@ async fn execute_machine_command(
       }
       let agent = bot_agent_record_for_create(
         now_ms,
+        requested_agent_id,
+        requested_created_at,
         org_id,
         bot_id,
         name,
@@ -1680,19 +1698,72 @@ async fn execute_machine_command(
         client.call_json(
           id,
           @contracts.METHOD_BOT_AGENT_CREATE,
-          @contracts.bot_agent_create_params(id, bot_id, agent),
+          @contracts.bot_agent_create_params(
+            id,
+            bot_id,
+            agent,
+            decision_id~,
+            source="desktop",
+          ),
         ) {
         Ok(json) =>
-          match @contracts.agent_from_result(json) {
-            Ok(record) => {
-              dispatch(BotAgentMutated(record))
-              dispatch(ChatNotice("Agent created: " + record.name))
+          match @contracts.agent_create_pending_from_result(json) {
+            Some(decision) => {
+              dispatch(
+                BotAgentCreationPending(
+                  bot_id,
+                  decision.id,
+                  agent.id,
+                  agent.created_at,
+                ),
+              )
+              dispatch(
+                ChatNotice("Agent creation approval requested: " + decision.id),
+              )
             }
-            Err(message) =>
-              dispatch(ChatError("", "bot.agent.create: " + message))
+            None =>
+              match @contracts.agent_from_result(json) {
+                Ok(record) => {
+                  dispatch(BotAgentMutated(record))
+                  dispatch(ChatNotice("Agent created: " + record.name))
+                }
+                Err(message) =>
+                  dispatch(ChatError("", "bot.agent.create: " + message))
+              }
           }
         Err(message) =>
           dispatch(ChatError("", "bot.agent.create: " + message))
+      }
+    }
+    BotPolicyUpdate(
+      bot_id,
+      create_policy,
+      agent_count_cap,
+      agent_concurrency_cap,
+      software_allowlist,
+    ) => {
+      let id = request_id("cmd")
+      match
+        client.call_json(
+          id,
+          @contracts.METHOD_BOT_POLICY_UPDATE,
+          @contracts.bot_policy_update_params(
+            id,
+            bot_id,
+            create_policy,
+            agent_count_cap,
+            agent_concurrency_cap,
+            software_allowlist,
+          ),
+        ) {
+        Ok(json) =>
+          match @contracts.bot_from_result(json) {
+            Ok(record) => dispatch(BotPolicyMutated(record))
+            Err(message) =>
+              dispatch(BotPolicyError("bot.policy.update: " + message))
+          }
+        Err(message) =>
+          dispatch(BotPolicyError("bot.policy.update: " + message))
       }
     }
     BotAgentSuspend(agent_id, reason) => {

@@ -2258,6 +2258,9 @@ test "Agent lifecycle uses bot.agent RPC commands and name-only creation" {
       args,
       command,
       specialty,
+      decision_id,
+      pending_agent_id,
+      pending_agent_created_at,
     ) => {
       assert_eq(bot_id, "bot_a")
       assert_eq(org_id, "org_1")
@@ -2268,6 +2271,9 @@ test "Agent lifecycle uses bot.agent RPC commands and name-only creation" {
       assert_eq(command, "")
       // The form's specialty reaches the host instead of being dropped.
       assert_eq(specialty, "")
+      assert_eq(decision_id, "")
+      assert_eq(pending_agent_id, "")
+      assert_eq(pending_agent_created_at, "")
     }
     _ => fail("expected bot.agent.create")
   }
@@ -2283,7 +2289,7 @@ test "DSH Agent creation defaults to the ACP profile" {
   let (_, commands) = update_full(model, BotAgentCreateSubmit)
   assert_eq(commands.length(), 1)
   match commands[0] {
-    BotAgentCreate(_, _, _, _, launch_kind, args, command, _) => {
+    BotAgentCreate(_, _, _, _, launch_kind, args, command, _, _, _, _) => {
       assert_eq(launch_kind, @contracts.RUNTIME_LAUNCH_ACP)
       assert_eq(command, "dsh")
       assert_eq(args, ["--profile", "acp"])
