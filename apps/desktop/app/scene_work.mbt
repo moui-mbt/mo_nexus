@@ -472,9 +472,18 @@ fn scene_work_model(model : Model) -> Model {
   for team_decision in model.team.decisions {
     inbox_decisions.push(team_decision)
   }
-  {
+  let model = {
     ..model,
     team: { ..model.team, teams_loaded: true, teams_error: "" },
     inbox: { ..model.inbox, decisions: inbox_decisions },
+  }
+  // Screenshot route: open the full Decision detail sheet over the page so
+  // the sheet itself can be reviewed in both languages. It runs after the
+  // decisions are loaded, so the sheet shows the record instead of asking for
+  // a refresh.
+  match @env.get_env_var("MONEXUS_SCENE_DECISION") {
+    Some(value) if value.trim() != "" =>
+      update(model, InboxOpenDecision(value.trim().to_owned()))
+    _ => model
   }
 }

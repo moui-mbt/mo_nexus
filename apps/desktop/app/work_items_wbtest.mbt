@@ -307,7 +307,7 @@ test "an unbound Team Decision joins Today and its lead Bot's Needs you feed" {
 }
 
 ///|
-test "unbound Decisions route to their Team cockpit or the Inbox" {
+test "unbound Decisions route to their Team cockpit or the Decision sheet" {
   let model = work_test_scene()
   let plan_decision = @contracts.DecisionRecord::new(
     id="dec_plan",
@@ -347,8 +347,8 @@ test "unbound Decisions route to their Team cockpit or the Inbox" {
     { ..plan_decision, team_id: "", plan_id: "", plan_hash: "", review_hash: "" },
   )
   match work_open_msg(owner_item, SelectPage(Tasks)) {
-    SelectPage(Inbox) => ()
-    _ => fail("expected the Inbox for an unbound owner-level Decision")
+    InboxOpenDecision(decision_id) => assert_eq(decision_id, "dec_plan")
+    _ => fail("expected the Decision sheet for an unbound owner-level Decision")
   }
 }
 
@@ -372,15 +372,22 @@ test "Today shows a Team Plan Decision and routes its row and Review action" {
   harness.tap_text("Approve Plan v2: Fix CI")
   assert_true(harness.has_text("Teams / Fix CI"))
   assert_true(harness.has_text("Plan"))
-  // Review spells the whole Decision out in the Inbox.
+  // Review spells the whole Decision out in the detail sheet over Today;
+  // it does not leave Today for a separate Inbox page.
   let review_harness = work_test_harness(model)
   review_harness.tap_text("Review")
-  assert_true(review_harness.has_text("Approvals"))
+  assert_true(review_harness.has_text("Decision details"))
+  assert_true(review_harness.has_text("Approve Plan v2: Fix CI"))
+  assert_true(review_harness.has_text("nodes=3 edges=2 risk=low"))
+  assert_true(review_harness.has_text("Answer with text"))
+  assert_false(review_harness.has_text("Approvals"))
+  review_harness.tap_text("Close")
+  assert_false(review_harness.has_text("Decision details"))
   assert_true(review_harness.has_text("Approve Plan v2: Fix CI"))
 }
 
 ///|
-test "a Decision with more than two options sends the owner to the Inbox" {
+test "a Decision with more than two options opens the full detail sheet" {
   let model = work_test_scene()
   let decision = @contracts.DecisionRecord::new(
     id="dec_many",

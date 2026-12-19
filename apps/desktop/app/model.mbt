@@ -631,11 +631,15 @@ pub(all) struct InboxState {
   decisions : Array[@contracts.DecisionRecord]
   text : String
   message : String
+  /// Decision id whose full detail sheet is open. Empty when closed; the
+  /// sheet lives over Today, a Bot home, the Workroom or a Team cockpit so the
+  /// owner never leaves the work surface to read the whole Decision.
+  open_decision : String
 }
 
 ///|
 pub fn InboxState::new() -> InboxState {
-  { decisions: [], text: "", message: "", }
+  { decisions: [], text: "", message: "", open_decision: "", }
 }
 
 ///|
@@ -2055,6 +2059,9 @@ pub(all) enum Msg {
   InboxText(String)
   InboxAnswer(String, String)
   InboxSubmitText(String)
+  /// Open the full Decision detail sheet for one record, and close it.
+  InboxOpenDecision(String)
+  InboxCloseDecision
   /// Answer a Decision from a 需要你 row on 今日 or a Bot's home. It sends
   /// no text, so it never picks up whatever is typed in the Inbox.
   WorkAnswer(String, String)
@@ -4355,6 +4362,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
             Manage => RouteProjects(model.project.selected_project)
             _ => RouteWorkroom
           },
+          inbox: { ..model.inbox, open_decision: "" },
           hover_row: "",
           scroll_epoch: model.scroll_epoch + 1,
         },
@@ -4592,6 +4600,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
             {
               ..model,
               page: Workroom,
+              inbox: { ..model.inbox, open_decision: "" },
               selected_bot: chat.bot_id,
               selected_chat: chat.id,
               composing_new_chat: false,
@@ -4666,6 +4675,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           (
             {
               ..model,
+              inbox: { ..model.inbox, open_decision: "" },
               chat_error: tr(
                 model.lang,
                 "Chat is not in the loaded projection",
@@ -9318,7 +9328,8 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
       ],
     )
     InboxRefresh | InboxDecisions(_) | InboxText(_) | InboxAnswer(_, _) |
-    InboxSubmitText(_) | WorkAnswer(_, _) => update_inbox(model, msg)
+    InboxSubmitText(_) | InboxOpenDecision(_) | InboxCloseDecision |
+    WorkAnswer(_, _) => update_inbox(model, msg)
     TaskTitle(value) =>
       ({ ..model, task: { ..model.task, title: value, }, }, none)
     TaskGoal(value) =>
@@ -9896,6 +9907,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
         {
           ..model,
           page: Teams,
+          inbox: { ..model.inbox, open_decision: "" },
           route_target: RouteWorkroom,
           hover_row: "",
           scroll_epoch: model.scroll_epoch + 1,

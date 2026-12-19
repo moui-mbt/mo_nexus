@@ -53,17 +53,6 @@ fn clear_color() -> @core.Color {
 }
 
 ///|
-fn inbox_needs_count(model : Model) -> Int32 {
-  let mut count = 0
-  for decision in model.inbox.decisions {
-    if inbox_bucket_of(decision) == @contracts.INBOX_NEEDS_YOU {
-      count = count + 1
-    }
-  }
-  count
-}
-
-///|
 fn list_has(values : Array[String], value : String) -> Bool {
   for item in values {
     if item == value {
@@ -306,8 +295,9 @@ fn bot_initial(name : String) -> String {
 
 ///|
 /// Left navigation row: 29pt tall, Lucide glyph + label, accent tint when the
-/// page is open and a hover wash otherwise. 今日 and Inbox carry their needs-you
-/// count; 团队 carries the loaded Team count.
+/// page is open and a hover wash otherwise. 今日 carries the needs-you count
+/// across every Bot (Inbox is folded into it); 团队 carries the loaded Team
+/// count.
 fn nav_item(model : Model, page : Page) -> @moui.View[Msg] {
   let label = page.label_in(model.lang)
   let active = model.page == page
@@ -342,12 +332,7 @@ fn nav_item(model : Model, page : Page) -> @moui.View[Msg] {
     .foreground(tone),
     spacer(weight=1.0),
   ]
-  if page == Inbox {
-    let needs = inbox_needs_count(model)
-    if needs > 0 {
-      children.push(ui_pill(needs.to_string(), active))
-    }
-  } else if page == Today {
+  if page == Today {
     // The count is what the page opens with: work that waits for the owner,
     // across every Bot.
     let needs = work_items_count(work_today_items(model), NeedsYou)
@@ -1009,7 +994,6 @@ fn sidebar(model : Model) -> @moui.View[Msg] {
             sidebar_group_label(tr(model.lang, "Tools", "工具")),
             column(
               [
-                nav_item(model, Inbox),
                 nav_item(model, Tasks),
                 nav_item(model, Manage),
                 nav_item(model, Search),
@@ -1246,7 +1230,6 @@ fn topbar_float_trigger(model : Model) -> @moui.View[Msg] {
 fn topbar_more(model : Model) -> @moui.View[Msg] {
   row(
     [
-      topbar_icon_action("mail", SelectPage(Inbox), model.page == Inbox),
       topbar_icon_action("list", SelectPage(Tasks), model.page == Tasks),
       topbar_icon_action("columns-3", SelectPage(Manage), model.page == Manage),
       topbar_icon_action(
@@ -3208,10 +3191,6 @@ fn inbox_decision_card(
         tr(model.lang, "Chat not loaded", "对话未加载")
       }
   }
-  let agent_name = match agent_by_id_for_label(model, decision.agent_id) {
-    Some(name) => name
-    None => tr(model.lang, "Agent", "智能体")
-  }
   let team_suffix = if decision.team_id == "" {
     ""
   } else {
@@ -3226,10 +3205,13 @@ fn inbox_decision_card(
     }
     tr(model.lang, " · Team ", " · 团队 ") + team_name
   }
+  let agent_part = match decision_agent_name(model, decision) {
+    Some(name) => tr(model.lang, " · agent ", " · 智能体 ") + name
+    None => tr(model.lang, " · agent not loaded", " · 智能体未加载")
+  }
   let meta = tr(model.lang, "Chat · ", "对话 · ") +
     chat_title +
-    tr(model.lang, " · agent ", " · 智能体 ") +
-    agent_name +
+    agent_part +
     (if decision.run_id == "" {
       ""
     } else {

@@ -1698,18 +1698,35 @@ fn float_agent_pane(
       }
       if model.chat_pending_decision != "" {
         transcript_children.push(
-          @views.text(
-            tr(
-              model.lang,
-              "A Decision needs the owner. Open Inbox to review it.",
-              "有一项决策需要所有者处理。请打开收件箱查看。",
-            ),
-            width~,
-            align=@core.TextAlign::TextStart,
-            wrap=true,
-          )
-          .font(ui_font(12.0, 400))
-          .foreground(ui_warning())
+          @views.column(
+            [
+              @views.text(
+                tr(
+                  model.lang,
+                  "A Decision needs the owner. Open its detail to review it.",
+                  "有一项决策需要所有者处理。打开决策详情查看。",
+                ),
+                width~,
+                align=@core.TextAlign::TextStart,
+                wrap=true,
+              )
+              .font(ui_font(12.0, 400))
+              .foreground(ui_warning()),
+              @views.row(
+                [
+                  ui_ghost_small(
+                    tr(model.lang, "Review", "去处理"),
+                    InboxOpenDecision(model.chat_pending_decision),
+                  ),
+                  @views.spacer(weight=1.0),
+                ],
+                spacing=8.0,
+                align=@style.CrossAlign::Center,
+              ).frame(width~),
+            ],
+            spacing=4.0,
+            align=@style.CrossAlign::Start,
+          ).frame(width~)
           .key("pending-decision"),
         )
       }

@@ -936,8 +936,8 @@ fn chat_pending_label(model : Model) -> String {
   }
   tr(
     model.lang,
-    "Owner Decision required. Open Inbox to review.",
-    "需要所有者决策。请打开收件箱查看。",
+    "Owner Decision required. Open the decision detail to review.",
+    "需要所有者决策。请打开决策详情查看。",
   )
 }
 
@@ -990,8 +990,8 @@ fn workroom_pending_item(model : Model) -> @moui.View[Msg]? {
                   @views.row(
                     [
                       ui_ghost_small(
-                        tr(model.lang, "Open Inbox", "打开收件箱"),
-                        SelectPage(Inbox),
+                        tr(model.lang, "Open decision", "打开决策"),
+                        InboxOpenDecision(model.chat_pending_decision),
                       ),
                       @views.spacer(weight=1.0),
                     ],
@@ -2145,7 +2145,7 @@ fn workroom_pending_rows(model : Model) -> Array[@moui.View[Msg]] {
         border=Some(ui_edge(ui_border_soft())),
         padding=0.0,
       )
-      .on_tap(SelectPage(Inbox))
+      .on_tap(InboxOpenDecision(decision.id))
       .cursor(@core.CursorStyle::Icon(@core.CursorIcon::CursorPointer)),
     )
     shown = shown + 1
@@ -2411,7 +2411,7 @@ fn workroom_detail_rail(
       detail_row(
         tr(model.lang, "Pending", "待处理"),
         tr(model.lang, "decision in this Chat", "此对话中的决策"),
-        msg=SelectPage(Inbox),
+        msg=InboxOpenDecision(model.chat_pending_decision),
       ),
     )
   }

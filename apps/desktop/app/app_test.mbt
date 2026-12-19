@@ -13,8 +13,11 @@ test "the shell renders the Chat-first workroom" {
 ///|
 test "secondary tools and the Bot page are reachable without a top-level Bot item" {
   let harness = test_harness_for_model(Model::new())
-  harness.tap_text("Inbox")
-  assert_true(harness.has_text("No decisions yet."))
+  // Inbox is folded into Today's Needs you, so neither sidebar nor top bar
+  // keeps a separate entry for it.
+  assert_false(harness.has_text("Inbox"))
+  harness.tap_text("Today")
+  assert_true(harness.has_text("Nothing is waiting for you."))
   harness.tap_text("Tasks")
   assert_true(harness.has_text("Board"))
   harness.tap_text("Manage")

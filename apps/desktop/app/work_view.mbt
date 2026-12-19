@@ -39,7 +39,8 @@ fn work_tag(label : String, tone : @core.Color) -> @moui.View[Msg] {
 ///|
 /// Inline answers for a 需要你 row: up to two options, refusals first and the
 /// one that lets the work go on in ink. With more options, or none, the
-/// owner is sent to the Inbox, where the whole decision is spelled out.
+/// owner opens the full Decision detail sheet over this surface, where every
+/// option and the free-text answer are spelled out.
 fn work_answer_views(
   model : Model,
   decision : @contracts.DecisionRecord,
@@ -48,7 +49,10 @@ fn work_answer_views(
   let options = decision.options
   if options.is_empty() || options.length() > 2 {
     views.push(
-      ui_ghost_small(tr(model.lang, "Review", "去处理"), SelectPage(Inbox)),
+      ui_ghost_small(
+        tr(model.lang, "Review", "去处理"),
+        InboxOpenDecision(decision.id),
+      ),
     )
     return views
   }
@@ -101,7 +105,7 @@ fn work_row_detail(
 /// Where a tap on an unbound Decision goes. A Team-scoped Decision opens its
 /// Team cockpit on the tab that holds it: Plan approval on Plan, a Review or
 /// other Team Decision on Work & Review. A Decision with no Team has no
-/// cockpit, so the Inbox is where it is spelled out.
+/// cockpit, so its full detail sheet opens over the current surface.
 fn work_unbound_decision_msg(item : WorkItem) -> Msg {
   match item.decision_kind {
     @contracts.DECISION_KIND_PLAN_APPROVAL =>
@@ -114,8 +118,8 @@ fn work_unbound_decision_msg(item : WorkItem) -> Msg {
 
 ///|
 /// Where a row tap goes: the Chat it comes from, the Team cockpit for an
-/// unbound Team Decision, the Inbox for an owner-level Decision, or the Task
-/// page for a Task (`task_msg`).
+/// unbound Team Decision, the full Decision detail sheet for an owner-level
+/// Decision, or the Task page for a Task (`task_msg`).
 fn work_open_msg(item : WorkItem, task_msg : Msg) -> Msg {
   if item.chat_id != "" {
     SelectChat(item.chat_id)
@@ -123,7 +127,10 @@ fn work_open_msg(item : WorkItem, task_msg : Msg) -> Msg {
     if item.team_id != "" {
       work_unbound_decision_msg(item)
     } else {
-      SelectPage(Inbox)
+      match item.decision {
+        Some(record) => InboxOpenDecision(record.id)
+        None => SelectPage(Inbox)
+      }
     }
   } else {
     task_msg
@@ -132,8 +139,8 @@ fn work_open_msg(item : WorkItem, task_msg : Msg) -> Msg {
 
 ///|
 /// One row. A tap opens the Chat the row comes from; an unbound Decision goes
-/// to its Team cockpit or the Inbox; a Task goes where its page sends it
-/// (`task_msg`).
+/// to its Team cockpit or the Decision sheet; a Task goes where its page sends
+/// it (`task_msg`).
 fn work_row(
   model : Model,
   item : WorkItem,

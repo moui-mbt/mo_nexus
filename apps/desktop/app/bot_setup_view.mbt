@@ -696,7 +696,10 @@ fn bot_setup_layer(model : Model, shell : @moui.View[Msg]) -> @moui.View[Msg] {
 
 ///|
 /// The one full-window layer both shells end with: the floating workspace,
-/// then the Create-Bot wizard on top of it.
+/// then the Create-Bot wizard, then the Decision detail sheet.
 fn float_window_layer(model : Model, shell : @moui.View[Msg]) -> @moui.View[Msg] {
-  bot_setup_layer(model, float_window_stage(model, shell))
+  inbox_decision_layer(
+    model,
+    bot_setup_layer(model, float_window_stage(model, shell)),
+  )
 }

@@ -43,6 +43,40 @@ fn update_inbox(
     }
     InboxText(value) =>
       ({ ..model, inbox: { ..model.inbox, text: value, }, }, none)
+    InboxOpenDecision(decision_id) => {
+      let exists = inbox_decision_by_id(model, decision_id) is Some(_)
+      if exists {
+        (
+          {
+            ..model,
+            inbox: {
+              ..model.inbox,
+              open_decision: decision_id,
+              message: "",
+            },
+          },
+          none,
+        )
+      } else {
+        (
+          {
+            ..model,
+            inbox: {
+              ..model.inbox,
+              open_decision: decision_id,
+              message: tr(
+                model.lang,
+                "Decision not loaded yet.",
+                "决策尚未加载。",
+              ),
+            },
+          },
+          [DecisionList("")],
+        )
+      }
+    }
+    InboxCloseDecision =>
+      ({ ..model, inbox: { ..model.inbox, open_decision: "" }, }, none)
     InboxAnswer(decision_id, option_id) =>
       (
         {
