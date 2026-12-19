@@ -162,6 +162,96 @@ test "the Chat bar names the tracked task and offers the reviews" {
 }
 
 ///|
+test "a chat Task's lifecycle steps follow its real status" {
+  let base = match task_by_id(
+    work_test_scene().task.tasks,
+    "tsk_scene_handoff",
+  ) {
+    Some(record) => record
+    None => fail("the scene needs its chat Task")
+  }
+  let waiting = task_lifecycle_steps(base)
+  assert_eq(waiting.handoff, "done")
+  assert_eq(waiting.working, "done")
+  assert_eq(waiting.review, "now")
+  let running = task_lifecycle_steps({
+    ..base,
+    status: @contracts.TASK_STATUS_RUNNING,
+  })
+  assert_eq(running.handoff, "done")
+  assert_eq(running.working, "now")
+  assert_eq(running.review, "pending")
+  let planned = task_lifecycle_steps({
+    ..base,
+    status: @contracts.TASK_STATUS_PLANNED,
+  })
+  assert_eq(planned.working, "pending")
+  assert_eq(planned.review, "pending")
+  let accepted = task_lifecycle_steps({
+    ..base,
+    status: @contracts.TASK_STATUS_SUCCEEDED,
+    review: Some(
+      @contracts.TaskReview::new(
+        outcome=@contracts.TASK_REVIEW_ACCEPT,
+        note="",
+        by="owner",
+        at="2026-12-12T10:50:00Z",
+      ),
+    ),
+  })
+  assert_eq(accepted.working, "done")
+  assert_eq(accepted.review, "done")
+  // A rejected handoff finished its work but failed review; a plain failed
+  // Task stopped in the working step.
+  let rejected = task_lifecycle_steps({
+    ..base,
+    status: @contracts.TASK_STATUS_FAILED,
+    review: Some(
+      @contracts.TaskReview::new(
+        outcome=@contracts.TASK_REVIEW_REJECT,
+        note="Wrong source",
+        by="owner",
+        at="2026-12-12T10:50:00Z",
+      ),
+    ),
+  })
+  assert_eq(rejected.working, "done")
+  assert_eq(rejected.review, "failed")
+  let failed = task_lifecycle_steps({
+    ..base,
+    status: @contracts.TASK_STATUS_FAILED,
+  })
+  assert_eq(failed.working, "failed")
+  assert_eq(failed.review, "pending")
+  let cancelled = task_lifecycle_steps({
+    ..base,
+    status: @contracts.TASK_STATUS_CANCELLED,
+  })
+  assert_eq(cancelled.working, "stopped")
+  assert_eq(cancelled.review, "pending")
+}
+
+///|
+test "the workroom header paints the linked Task's step strip" {
+  let harness = work_test_harness(w4_chat_model())
+  assert_true(harness.has_text("Handed off"))
+  assert_true(harness.has_text("Working"))
+  assert_true(harness.has_text("Review"))
+  let zh = update(w4_chat_model(), SetLanguage(Chinese))
+  let zh_harness = work_test_harness(zh)
+  assert_true(zh_harness.has_text("已交活"))
+  assert_true(zh_harness.has_text("执行"))
+  assert_true(zh_harness.has_text("验收"))
+  // No linked Task means no strip: the header does not invent progress.
+  let base = w4_chat_model()
+  let no_task = { ..base, task: { ..base.task, tasks: [] } }
+  let none = work_test_harness(no_task)
+  assert_false(none.has_text("Handed off"))
+  assert_false(none.has_text("Working"))
+  assert_false(none.has_text("Review"))
+}
+
+///|
 test "an accepted Chat Task shows its outcome without asking again" {
   let base = match task_by_id(
     work_test_scene().task.tasks,

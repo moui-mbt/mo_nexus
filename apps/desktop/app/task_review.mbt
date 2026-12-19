@@ -69,6 +69,47 @@ fn chat_linked_task(
 }
 
 ///|
+/// The three steps the workroom header paints for a Chat's linked Task:
+/// handed off, working, then review. Each value is `done`, `now`, `pending`,
+/// `failed` or `stopped`, and the last two keep a terminal Task honest instead
+/// of pretending review is still coming.
+priv struct TaskLifecycleSteps {
+  handoff : String
+  working : String
+  review : String
+}
+
+///|
+fn task_lifecycle_steps(task : @contracts.TaskRecord) -> TaskLifecycleSteps {
+  let rejected = match task.review {
+    Some(review) => review.outcome == @contracts.TASK_REVIEW_REJECT
+    None => false
+  }
+  match task.status {
+    @contracts.TASK_STATUS_DRAFT |
+    @contracts.TASK_STATUS_PLANNED |
+    @contracts.TASK_STATUS_READY =>
+      { handoff: "done", working: "pending", review: "pending" }
+    @contracts.TASK_STATUS_RUNNING =>
+      { handoff: "done", working: "now", review: "pending" }
+    @contracts.TASK_STATUS_WAITING_APPROVAL |
+    @contracts.TASK_STATUS_WAITING_OWNER =>
+      { handoff: "done", working: "done", review: "now" }
+    @contracts.TASK_STATUS_SUCCEEDED =>
+      { handoff: "done", working: "done", review: "done" }
+    @contracts.TASK_STATUS_FAILED =>
+      if rejected {
+        { handoff: "done", working: "done", review: "failed" }
+      } else {
+        { handoff: "done", working: "failed", review: "pending" }
+      }
+    @contracts.TASK_STATUS_BLOCKED | @contracts.TASK_STATUS_CANCELLED =>
+      { handoff: "done", working: "stopped", review: "pending" }
+    _ => { handoff: "done", working: "pending", review: "pending" }
+  }
+}
+
+///|
 fn task_review_text(lang : Lang, task : @contracts.TaskRecord) -> String {
   match task.status {
     @contracts.TASK_STATUS_RUNNING => tr(lang, "Running", "进行中")

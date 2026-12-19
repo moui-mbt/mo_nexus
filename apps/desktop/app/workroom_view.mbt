@@ -141,6 +141,46 @@ fn workroom_updated(model : Model, chat : ChatIdentity?) -> String {
 }
 
 ///|
+/// A step pill for the workroom header's Task lifecycle. Completed steps carry
+/// a check in moss, the current step is ink, and terminal failures are oxide.
+/// Pending and stopped steps stay quiet so the active step reads first.
+fn ui_task_step_pill(label : String, state : String) -> @moui.View[Msg] {
+  let (foreground, border, weight) = match state {
+    "done" => (ui_success(), ui_success().multiply_alpha(0.5), 500)
+    "now" => (ui_text_color(), ui_text_color(), 600)
+    "failed" => (ui_danger(), ui_danger().multiply_alpha(0.5), 550)
+    _ => (ui_dim(), ui_border_soft(), 450)
+  }
+  let label_view = @views.text(label, align=@core.TextAlign::TextStart)
+    .font(ui_font(10.0, weight))
+    .foreground(foreground)
+  let body = match state {
+    "done" | "failed" =>
+      @views.row(
+        [
+          @views.lucide_icon(
+            if state == "failed" { "x" } else { "check" },
+            size=9.0,
+            color=foreground,
+          ),
+          label_view,
+        ],
+        spacing=3.0,
+        align=@style.CrossAlign::Center,
+      )
+    _ => label_view
+  }
+  @views.container(
+    @views.padding_xy(body, horizontal=7.0),
+    height=18.0,
+    background=clear_color(),
+    corner_radius=9.0,
+    border=Some(ui_edge(border)),
+    padding=0.0,
+  )
+}
+
+///|
 fn workroom_bot_items(model : Model) -> Array[@views.MenuItem[Msg]] {
   let items : Array[@views.MenuItem[Msg]] = []
   if model.bots.is_empty() {
@@ -338,6 +378,29 @@ fn workroom_header(
       meta.push(ui_meta("·"))
     }
     meta.push(ui_meta(updated + tr(model.lang, " updated", " 更新")))
+  }
+  let linked_task = match chat {
+    Some(record) => chat_linked_task(model, record.id)
+    None => None
+  }
+  match linked_task {
+    Some(task) => {
+      let steps = task_lifecycle_steps(task)
+      meta.push(@views.spacer(weight=1.0))
+      meta.push(
+        ui_task_step_pill(
+          tr(model.lang, "Handed off", "已交活"),
+          steps.handoff,
+        ),
+      )
+      meta.push(
+        ui_task_step_pill(tr(model.lang, "Working", "执行"), steps.working),
+      )
+      meta.push(
+        ui_task_step_pill(tr(model.lang, "Review", "验收"), steps.review),
+      )
+    }
+    None => ()
   }
   let avatar = @views.container(
     @views.text(bot_initial(bot.name), align=@core.TextAlign::TextCenter)
