@@ -1,6 +1,7 @@
 ///|
-/// Team Lite cockpit. The page lives inside Manage → Teams; it is context for
-/// existing Chat/Task/Decision surfaces, not a seventh primary destination.
+/// Team Lite cockpit. The page is the top-level Teams destination: the Team
+/// directory and the selected Team cockpit. It is context for existing
+/// Chat/Task/Decision surfaces, not a separate Team dashboard.
 
 fn team_project_name(model : Model, project_id : String) -> String {
   for project in model.project.projects {
@@ -157,7 +158,7 @@ fn team_task_ask_prompt(
       }
     None => "-"
   }
-  tr(model.lang, "[Team] ", "[协作组] ") +
+  tr(model.lang, "[Team] ", "[团队] ") +
   team_prompt_team_name(model, task.team_id) +
   plan_label +
   "\n" +
@@ -189,7 +190,7 @@ fn team_plan_ask_prompt(
   model : Model,
   plan : @contracts.PlanRecord,
 ) -> String {
-  tr(model.lang, "[Team] ", "[协作组] ") +
+  tr(model.lang, "[Team] ", "[团队] ") +
   team_prompt_team_name(model, plan.team_id) +
   tr(model.lang, " · Plan v", " · 计划 v") +
   plan.version.to_string() +
@@ -230,7 +231,7 @@ fn team_handoff_ask_prompt(
   } else {
     handoff.constraints.join("; ")
   }
-  tr(model.lang, "[Team] ", "[协作组] ") +
+  tr(model.lang, "[Team] ", "[团队] ") +
   team_prompt_team_name(model, handoff.team_id) +
   tr(model.lang, " · Handoff ", " · 交接 ") +
   handoff.id +
@@ -271,7 +272,7 @@ fn team_evidence_ask_prompt(
   } else {
     "failed"
   }
-  tr(model.lang, "[Team] Evidence ", "[协作组] 证据 ") +
+  tr(model.lang, "[Team] Evidence ", "[团队] 证据 ") +
   item.name +
   tr(model.lang, " on ", "，任务 ") +
   task_label +
@@ -402,7 +403,7 @@ fn team_header(model : Model, team : @contracts.TeamRecord) -> @moui.View[Msg] {
   }
   let actions : Array[@moui.View[Msg]] = [
     ui_ghost_compact(
-      tr(model.lang, "All Teams", "全部协作组"),
+      tr(model.lang, "All Teams", "全部团队"),
       TeamSelect(""),
       88.0,
     ),
@@ -461,8 +462,7 @@ fn team_header(model : Model, team : @contracts.TeamRecord) -> @moui.View[Msg] {
 }
 
 fn team_crumbs(model : Model, team : @contracts.TeamRecord) -> @moui.View[Msg] {
-  let here = tr(model.lang, "Manage / Teams / ", "管理 / 协作组 / ") +
-    team.name
+  let here = tr(model.lang, "Teams / ", "团队 / ") + team.name
   row(
     [
       ui_page_title(here),
@@ -649,7 +649,7 @@ fn team_board(model : Model) -> @moui.View[Msg] {
           tr(
             model.lang,
             "No Team Tasks yet. An approved Plan materializes them; the board does not invent progress.",
-            "尚无 Team Task。计划批准后才会物化任务；看板不会伪造进度。",
+            "尚无团队任务。计划批准后才会物化任务；看板不会伪造进度。",
           ),
           700.0,
         ),
@@ -1555,10 +1555,10 @@ fn team_cockpit(model : Model) -> @moui.View[Msg] {
         [
           row(
             [
-              ui_page_title(tr(model.lang, "Teams", "协作组")),
+              ui_page_title(tr(model.lang, "Teams", "团队")),
               spacer(weight=1.0),
               ui_ghost_compact(
-                tr(model.lang, "All Teams", "全部协作组"),
+                tr(model.lang, "All Teams", "全部团队"),
                 TeamSelect(""),
                 88.0,
               ),
@@ -1567,7 +1567,7 @@ fn team_cockpit(model : Model) -> @moui.View[Msg] {
           ).frame(width=960.0),
           if model.team.teams_error == "" {
             ui_muted_wrapped(
-              tr(model.lang, "Loading Team...", "正在加载协作组..."),
+              tr(model.lang, "Loading Team...", "正在加载团队..."),
               960.0,
             )
           } else {
@@ -1651,7 +1651,7 @@ fn teams_directory(model : Model) -> @moui.View[Msg] {
   let rows : Array[@moui.View[Msg]] = [
     row(
       [
-        ui_section(tr(model.lang, "Teams", "协作组")),
+        ui_page_title(tr(model.lang, "Teams", "团队")),
         spacer(weight=1.0),
         ui_ghost_compact(tr(model.lang, "Refresh", "刷新"), TeamRefresh, 72.0),
       ],
@@ -1659,6 +1659,15 @@ fn teams_directory(model : Model) -> @moui.View[Msg] {
       align=@style.CrossAlign::Center,
     ).frame(width=960.0),
   ]
+  if model.team.teams_loaded && model.team.teams_error == "" &&
+    !teams.is_empty() {
+    let unit = if teams.length() == 1 {
+      tr(model.lang, " Team", " 个团队")
+    } else {
+      tr(model.lang, " Teams", " 个团队")
+    }
+    rows.push(ui_meta(teams.length().to_string() + unit))
+  }
   if model.team.teams_error != "" {
     rows.push(
       @views.text(model.team.teams_error, align=@core.TextAlign::TextStart)
@@ -1669,7 +1678,7 @@ fn teams_directory(model : Model) -> @moui.View[Msg] {
   if !model.team.teams_loaded {
     rows.push(
       ui_muted_wrapped(
-        tr(model.lang, "Loading Teams from the host...", "正在从主机加载协作组..."),
+        tr(model.lang, "Loading Teams from the host...", "正在从主机加载团队..."),
         960.0,
       ),
     )
@@ -1677,12 +1686,12 @@ fn teams_directory(model : Model) -> @moui.View[Msg] {
     rows.push(
       ui_card(
         [
-          ui_section(tr(model.lang, "No Teams yet", "尚无协作组")),
+          ui_section(tr(model.lang, "No Teams yet", "尚无团队")),
           ui_muted_wrapped(
             tr(
               model.lang,
               "A Team is a Bot collaboration group. Create one from the host/CLI, then its Lead Bot can propose a Plan.",
-              "协作组是 Bot 的协作单元。先从主机/CLI 创建，随后 Lead Bot 才能提议计划。",
+              "团队是 Bot 的协作单元。先从主机/CLI 创建，随后 Lead Bot 才能提议计划。",
             ),
             920.0,
           ),

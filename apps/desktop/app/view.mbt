@@ -27,6 +27,7 @@ fn page_icon(page : Page) -> String {
   match page {
     Today => "sun"
     Automations => "calendar"
+    Teams => "users"
     Workroom => "message-circle"
     BotDetail => "users"
     Inbox => "mail"
@@ -305,8 +306,8 @@ fn bot_initial(name : String) -> String {
 
 ///|
 /// Left navigation row: 29pt tall, Lucide glyph + label, accent tint when the
-/// page is open and a hover wash otherwise. The 今日 and Inbox rows carry their
-/// needs-you count.
+/// page is open and a hover wash otherwise. 今日 and Inbox carry their needs-you
+/// count; 团队 carries the loaded Team count.
 fn nav_item(model : Model, page : Page) -> @moui.View[Msg] {
   let label = page.label_in(model.lang)
   let active = model.page == page
@@ -352,6 +353,11 @@ fn nav_item(model : Model, page : Page) -> @moui.View[Msg] {
     let needs = work_items_count(work_today_items(model), NeedsYou)
     if needs > 0 {
       children.push(ui_pill(needs.to_string(), active))
+    }
+  } else if page == Teams {
+    let count = model.team.teams.length()
+    if model.team.teams_loaded && model.team.teams_error == "" && count > 0 {
+      children.push(ui_pill(count.to_string(), active))
     }
   }
   container(
@@ -704,12 +710,13 @@ fn new_bot_action(model : Model) -> @moui.View[Msg] {
 }
 
 ///|
-/// Keep the active Chat visible even when it is older than the three most
-/// recent rows. The sidebar is selection-aware, not just recency-aware.
+/// Keep the active Chat visible even when it is older than the two most
+/// recent rows. The sidebar is selection-aware, not just recency-aware. Two
+/// Chat rows, four Bot rows and three primary nav rows fit above Tools at 800pt.
 fn sidebar_chat_projection_rows(model : Model) -> Array[ChatProjection] {
   let shown : Array[ChatProjection] = []
   for record in model.chats {
-    if shown.length() >= 3 {
+    if shown.length() >= 2 {
       break
     }
     shown.push(record)
@@ -725,7 +732,7 @@ fn sidebar_chat_projection_rows(model : Model) -> Array[ChatProjection] {
       if !present && !current.is_fallback {
         match chat_by_id(model.chats, current.id) {
           Some(record) => {
-            if shown.length() >= 3 {
+            if shown.length() >= 2 {
               ignore(shown.pop())
             }
             shown.push(record)
@@ -745,8 +752,9 @@ fn sidebar_bot_projection_rows(model : Model) -> Array[@contracts.BotRecord] {
   let active = active_bot_identity(model)
   for record in model.bots {
     // Bots are a primary object, so the sidebar lists more of them than it
-    // lists Chats; five rows still fit above the Tools group at 800pt.
-    if shown.length() >= 5 {
+    // lists Chats; four rows fit above the Tools group alongside the three
+    // primary nav rows and two Chats at 800pt.
+    if shown.length() >= 4 {
       break
     }
     shown.push(record)
@@ -760,7 +768,7 @@ fn sidebar_bot_projection_rows(model : Model) -> Array[@contracts.BotRecord] {
   if !present && active.id != "" {
     match bot_by_id(model.bots, active.id) {
       Some(record) => {
-        if shown.length() >= 5 {
+        if shown.length() >= 4 {
           ignore(shown.pop())
         }
         shown.push(record)
@@ -952,7 +960,11 @@ fn sidebar(model : Model) -> @moui.View[Msg] {
       ),
       padding_edges(
         column(
-          [nav_item(model, Today), nav_item(model, Automations)],
+          [
+            nav_item(model, Today),
+            nav_item(model, Automations),
+            nav_item(model, Teams),
+          ],
           spacing=1.0,
         ).frame(width=184.0),
         top=0.0,
@@ -1069,13 +1081,13 @@ fn page_refresh_msg(model : Model) -> Msg? {
   match model.page {
     Today => Some(TodayRefresh)
     Automations => Some(AutomationsRefresh)
+    Teams => Some(TeamRefresh)
     Inbox => Some(InboxRefresh)
     Tasks => Some(TasksRefresh)
     Manage =>
       match model.manage_tab {
         ManageProjects => Some(ProjectRefresh)
         ManageBots => Some(BotRefresh)
-        ManageTeams => Some(TeamRefresh)
         ManageMachines => Some(RefreshMachines)
       }
     _ => None
@@ -1266,6 +1278,17 @@ fn top_bar(model : Model) -> @moui.View[Msg] {
         topbar_crumb(
           tr(model.lang, "Automations", "自动化"),
           SelectPage(Automations),
+          true,
+        ),
+      )
+    }
+    Teams => {
+      // The top-level crumb returns to the directory even while a Team
+      // cockpit is open; the cockpit title carries the Team name.
+      crumbs.push(
+        topbar_crumb(
+          tr(model.lang, "Teams", "团队"),
+          TeamOpenNow("", TeamPlan, false, ""),
           true,
         ),
       )
@@ -2658,8 +2681,9 @@ fn projects_page(model : Model) -> @moui.View[Msg] {
 }
 
 ///|
-/// Manage is one secondary destination with Projects and Machines as tabs.
-/// Each tab keeps the full existing page and its actions intact.
+/// Manage is one secondary destination with Projects, Bots and Machines as
+/// tabs. Each tab keeps the full existing page and its actions intact; Teams
+/// is a primary destination and no longer has a tab here.
 fn manage_page(model : Model) -> @moui.View[Msg] {
   let tabs = row(
     [
@@ -2674,11 +2698,6 @@ fn manage_page(model : Model) -> @moui.View[Msg] {
         SelectManageTab(ManageBots),
       ),
       ui_choice_segment(
-        tr(model.lang, "Teams", "协作组"),
-        model.manage_tab == ManageTeams,
-        SelectManageTab(ManageTeams),
-      ),
-      ui_choice_segment(
         tr(model.lang, "Machines", "机器"),
         model.manage_tab == ManageMachines,
         SelectManageTab(ManageMachines),
@@ -2690,7 +2709,6 @@ fn manage_page(model : Model) -> @moui.View[Msg] {
   let body = match model.manage_tab {
     ManageProjects => projects_page(model)
     ManageBots => bots_page(model)
-    ManageTeams => teams_page(model)
     ManageMachines => machines_page(model)
   }
   column(
@@ -2701,8 +2719,8 @@ fn manage_page(model : Model) -> @moui.View[Msg] {
           ui_muted_wrapped(
             tr(
               model.lang,
-              "Projects, Bots, Teams and machines are the context Chats run in, not separate destinations.",
-              "项目、Bot、协作组与机器是对话运行的上下文，而不是并列的顶级页面。",
+              "Projects, Bots and machines are the context Chats run in, not separate destinations.",
+              "项目、Bot 与机器是对话运行的上下文，而不是并列的顶级页面。",
             ),
             960.0,
           ),
@@ -3196,7 +3214,7 @@ fn inbox_decision_card(
           tr(model.lang, "loading", "加载中")
         }
     }
-    tr(model.lang, " · Team ", " · 协作组 ") + team_name
+    tr(model.lang, " · Team ", " · 团队 ") + team_name
   }
   let meta = tr(model.lang, "Chat · ", "对话 · ") +
     chat_title +
@@ -3252,7 +3270,7 @@ fn inbox_decision_card(
   if decision.team_id != "" {
     answers.push(
       ui_ghost_small(
-        tr(model.lang, "Open Team", "打开协作组"),
+        tr(model.lang, "Open Team", "打开团队"),
         match decision.kind {
           @contracts.DECISION_KIND_PLAN_APPROVAL =>
             TeamOpenNow(
@@ -3473,7 +3491,7 @@ fn task_card(model : Model, record : @contracts.TaskRecord) -> @moui.View[Msg] {
     (if record.team_id == "" {
       ""
     } else {
-      tr(model.lang, " · Team ", " · 协作组 ") +
+      tr(model.lang, " · Team ", " · 团队 ") +
       team_name_or_id(model.team.teams, record.team_id)
     }) +
     (if record.parent_id == "" {
@@ -3500,7 +3518,7 @@ fn task_card(model : Model, record : @contracts.TaskRecord) -> @moui.View[Msg] {
   if record.team_id != "" {
     actions.push(
       ui_ghost_small(
-        tr(model.lang, "Open Team", "打开协作组"),
+        tr(model.lang, "Open Team", "打开团队"),
         TeamOpenTask(record.team_id, record.id),
       ),
     )
@@ -4083,13 +4101,13 @@ fn tasks_page(model : Model) -> @moui.View[Msg] {
   board.push(
     row(
       [
-        ui_meta(tr(model.lang, "Team filter", "协作组筛选")),
+        ui_meta(tr(model.lang, "Team filter", "团队筛选")),
         row(filter_chips, spacing=6.0, align=@style.CrossAlign::Center),
         spacer(weight=1.0),
         if state.team_filter != "" &&
           state.team_filter != TASK_TEAM_FILTER_UNASSIGNED {
           ui_ghost_small(
-            tr(model.lang, "Open Team", "打开协作组"),
+            tr(model.lang, "Open Team", "打开团队"),
             TeamOpenNow(state.team_filter, TeamWorkReview, false, ""),
           )
         } else {
@@ -4109,13 +4127,13 @@ fn tasks_page(model : Model) -> @moui.View[Msg] {
           tr(
             model.lang,
             "No Tasks outside a Team.",
-            "没有不属于协作组的任务。",
+            "没有不属于团队的任务。",
           )
         } else if state.team_filter != "" {
           tr(
             model.lang,
             "No Tasks for this Team yet. An approved Plan materializes them.",
-            "此协作组尚无任务。计划批准后才会物化。",
+            "此团队尚无任务。计划批准后才会物化。",
           )
         } else {
           tr(model.lang, "No tasks yet.", "暂无任务。")
@@ -4529,6 +4547,7 @@ fn page_body(model : Model) -> @moui.View[Msg] {
   match model.page {
     Today => today_page(model)
     Automations => automations_page(model)
+    Teams => teams_page(model)
     Workroom => workroom_page(model)
     BotDetail => bot_detail_page(model)
     Manage =>

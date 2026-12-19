@@ -213,7 +213,7 @@ pub fn entity_kind_label_in(kind : String, lang : Lang) -> String {
     "chat" => tr(lang, "Chat", "对话")
     "bot" => tr(lang, "Bot", "Bot")
     "decision" => tr(lang, "Decision", "决策")
-    "team" => tr(lang, "Team", "协作组")
+    "team" => tr(lang, "Team", "团队")
     "run" => tr(lang, "Run", "运行")
     "message" => tr(lang, "Message", "消息")
     "artifact" => tr(lang, "Artifact", "产出")

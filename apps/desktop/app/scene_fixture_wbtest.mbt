@@ -31,7 +31,9 @@ fn scene_fixture_has_loading_placeholder(
   harness : @test_support.WidgetHarness,
 ) -> Bool {
   harness.has_text("Loading Teams...") ||
-  harness.has_text("正在加载协作组...") ||
+  harness.has_text("正在加载团队...") ||
+  harness.has_text("Loading Teams from the host...") ||
+  harness.has_text("正在从主机加载团队...") ||
   harness.has_text("Loading Git status...") ||
   harness.has_text("正在加载 Git 状态...") ||
   harness.has_text("Loading diff...") ||
@@ -173,4 +175,57 @@ test "the Automations scene paints demo triggers with controls and no placeholde
   assert_true(zh_harness.has_text("3 个活跃 · 1 个已停用"))
   assert_true(zh_harness.has_text("停用"))
   assert_true(zh_harness.has_text("启用"))
+}
+
+///|
+test "the Teams cockpit scene is a loaded top-level page with no placeholders" {
+  scene_fixture_env_off()
+  @env.set_env_var("MONEXUS_LANG", "en")
+  @env.set_env_var("MONEXUS_SCENE_PAGE", "teams")
+  @env.set_env_var("MONEXUS_SCENE_TEAM", "demo")
+  defer @env.unset_env_var("MONEXUS_LANG")
+  defer @env.unset_env_var("MONEXUS_SCENE_PAGE")
+  defer @env.unset_env_var("MONEXUS_SCENE_TEAM")
+  let model = Model::new()
+  assert_true(model.page == Teams)
+  assert_true(model.team.teams_loaded)
+  assert_eq(model.team.teams.length(), 1)
+  assert_eq(model.team.selected, "tm_scene")
+  let harness = work_test_harness(model)
+  assert_false(scene_fixture_has_loading_placeholder(harness))
+  assert_true(harness.has_text("Teams / Fix CI"))
+  assert_true(harness.has_text("Plan"))
+  assert_true(harness.has_text("Work & Review"))
+  let zh = update(model, SetLanguage(Chinese))
+  let zh_harness = work_test_harness(zh)
+  assert_false(scene_fixture_has_loading_placeholder(zh_harness))
+  assert_true(zh_harness.has_text("团队 / Fix CI"))
+  assert_true(zh_harness.has_text("团队"))
+  assert_true(zh_harness.has_text("计划"))
+  assert_false(zh_harness.has_text("协作组"))
+}
+
+///|
+test "the Teams directory scene settles its empty state" {
+  scene_fixture_env_off()
+  @env.set_env_var("MONEXUS_LANG", "en")
+  @env.set_env_var("MONEXUS_SCENE_PAGE", "teams")
+  @env.set_env_var("MONEXUS_SCENE_TEAM", "off")
+  @env.set_env_var("MONEXUS_SCENE_WORK", "demo")
+  defer @env.unset_env_var("MONEXUS_LANG")
+  defer @env.unset_env_var("MONEXUS_SCENE_PAGE")
+  defer @env.unset_env_var("MONEXUS_SCENE_TEAM")
+  defer @env.unset_env_var("MONEXUS_SCENE_WORK")
+  let model = scene_work_model(Model::new())
+  assert_true(model.page == Teams)
+  assert_eq(model.team.selected, "")
+  assert_true(model.team.teams_loaded)
+  let harness = work_test_harness(model)
+  assert_false(scene_fixture_has_loading_placeholder(harness))
+  assert_true(harness.has_text("No Teams yet"))
+  assert_true(harness.has_text("Refresh"))
+  let zh = update(model, SetLanguage(Chinese))
+  let zh_harness = work_test_harness(zh)
+  assert_true(zh_harness.has_text("尚无团队"))
+  assert_true(zh_harness.has_text("刷新"))
 }

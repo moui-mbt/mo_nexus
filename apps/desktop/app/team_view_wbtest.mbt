@@ -25,7 +25,7 @@ fn tv_has_contains(
 }
 
 ///|
-test "Team cockpit lives under Manage and exposes Plan / Work & Review" {
+test "Team cockpit is the top-level Teams page and exposes Plan / Work & Review" {
   @env.set_env_var("MONEXUS_LANG", "en")
   @env.set_env_var("MONEXUS_SCENE_PAGE", "teams")
   @env.set_env_var("MONEXUS_SCENE_TEAM", "demo")
@@ -33,7 +33,7 @@ test "Team cockpit lives under Manage and exposes Plan / Work & Review" {
   defer @env.unset_env_var("MONEXUS_SCENE_PAGE")
   defer @env.unset_env_var("MONEXUS_SCENE_TEAM")
   let harness = tv_test_harness(Model::new())
-  assert_true(harness.has_text("Manage / Teams / Fix CI"))
+  assert_true(harness.has_text("Teams / Fix CI"))
   assert_true(harness.has_text("Plan"))
   assert_true(harness.has_text("Work & Review"))
   assert_true(tv_has_contains(harness, "21m / 30m wall"))
@@ -89,14 +89,40 @@ test "Team directory has an honest empty state" {
   defer @env.unset_env_var("MONEXUS_SCENE_TEAM")
   let model = {
     ..Model::new(),
-    page: Manage,
-    manage_tab: ManageTeams,
+    page: Teams,
     team: { ..TeamState::new(), teams_loaded: true },
   }
   let harness = tv_test_harness(model)
   assert_true(harness.has_text("No Teams yet"))
   assert_true(tv_has_contains(harness, "Lead Bot"))
   assert_true(harness.has_text("Refresh"))
+}
+
+///|
+test "Teams sidebar row opens the top-level directory" {
+  @env.set_env_var("MONEXUS_LANG", "en")
+  defer @env.unset_env_var("MONEXUS_LANG")
+  let model = update(Model::new(), TeamsLoaded([]))
+  let harness = tv_test_harness(model)
+  harness.tap_text("Teams")
+  assert_true(harness.has_text("No Teams yet"))
+  assert_true(harness.has_text("Refresh"))
+}
+
+///|
+test "Chinese Teams page uses 团队 consistently without 协作组" {
+  @env.set_env_var("MONEXUS_LANG", "zh")
+  @env.set_env_var("MONEXUS_SCENE_PAGE", "teams")
+  @env.set_env_var("MONEXUS_SCENE_TEAM", "demo")
+  defer @env.unset_env_var("MONEXUS_LANG")
+  defer @env.unset_env_var("MONEXUS_SCENE_PAGE")
+  defer @env.unset_env_var("MONEXUS_SCENE_TEAM")
+  let harness = tv_test_harness(Model::new())
+  assert_true(harness.has_text("团队 / Fix CI"))
+  assert_true(harness.has_text("团队"))
+  assert_true(harness.has_text("计划"))
+  assert_true(harness.has_text("工作与审阅"))
+  assert_false(tv_has_contains(harness, "协作组"))
 }
 
 ///|

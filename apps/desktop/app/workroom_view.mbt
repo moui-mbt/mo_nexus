@@ -2340,12 +2340,12 @@ fn workroom_detail_rail(
     ),
   )
   let teams_section : Array[@moui.View[Msg]] = [
-    detail_label(tr(model.lang, "Teams", "协作组")),
+    detail_label(tr(model.lang, "Teams", "团队")),
   ]
   if !model.team.teams_loaded {
     teams_section.push(
       @views.text(
-        tr(model.lang, "Loading Teams...", "正在加载协作组..."),
+        tr(model.lang, "Loading Teams...", "正在加载团队..."),
         width=250.0,
         align=@core.TextAlign::TextStart,
         wrap=true,
@@ -2361,7 +2361,7 @@ fn workroom_detail_rail(
           tr(
             model.lang,
             "No Team membership recorded for this Bot.",
-            "此 Bot 尚无协作组成员关系。",
+            "此 Bot 尚无团队成员关系。",
           ),
           width=250.0,
           align=@core.TextAlign::TextStart,

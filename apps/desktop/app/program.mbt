@@ -268,9 +268,7 @@ pub fn team_cockpit_commands(
   model : Model,
 ) -> Array[@core.ProgramCommand[Msg]] {
   let commands : Array[@core.ProgramCommand[Msg]] = []
-  if model.page != Manage ||
-    model.manage_tab != ManageTeams ||
-    model.team.selected == "" {
+  if model.page != Teams || model.team.selected == "" {
     return commands
   }
   if model.team.review_open {
@@ -285,7 +283,7 @@ pub fn team_cockpit_commands(
           description=tr(
             model.lang,
             "Close the Team Review sheet and return to the cockpit.",
-            "关闭协作组审阅面板并返回工作台。",
+            "关闭团队审阅面板并返回工作台。",
           ),
         ),
         message=TeamReviewOpen(false),
@@ -301,12 +299,12 @@ pub fn team_cockpit_commands(
       @core.ProgramCommand::new(
         command=@core.ActionCommand::new(
           intent=@core.Activate,
-          label=tr(model.lang, "Team Plan tab", "协作组计划页"),
+          label=tr(model.lang, "Team Plan tab", "团队计划页"),
           shortcut=Some(@core.KeyboardShortcut::new(key="1", modifiers~)),
           description=tr(
             model.lang,
             "Switch the Team cockpit to Plan.",
-            "切换到协作组计划页。",
+            "切换到团队计划页。",
           ),
         ),
         message=TeamTabSelect(TeamPlan),
@@ -316,12 +314,12 @@ pub fn team_cockpit_commands(
       @core.ProgramCommand::new(
         command=@core.ActionCommand::new(
           intent=@core.Activate,
-          label=tr(model.lang, "Team Work & Review tab", "协作组工作与审阅页"),
+          label=tr(model.lang, "Team Work & Review tab", "团队工作与审阅页"),
           shortcut=Some(@core.KeyboardShortcut::new(key="2", modifiers~)),
           description=tr(
             model.lang,
             "Switch the Team cockpit to Work & Review.",
-            "切换到协作组工作与审阅页。",
+            "切换到团队工作与审阅页。",
           ),
         ),
         message=TeamTabSelect(TeamWorkReview),

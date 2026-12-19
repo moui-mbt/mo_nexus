@@ -241,19 +241,19 @@ fn bot_team_lines(
         tr(
           lang,
           "Teams are managed per Bot. Open a Bot to see its Teams.",
-          "协作组按 Bot 管理。打开一个 Bot 后可以看到它的协作组。",
+          "团队按 Bot 管理。打开一个 Bot 后可以看到它的团队。",
         ),
         width,
       ),
     )
   } else if !model.team.teams_loaded {
-    lines.push(bot_context_note(tr(lang, "Loading Teams...", "正在加载协作组..."), width))
+    lines.push(bot_context_note(tr(lang, "Loading Teams...", "正在加载团队..."), width))
   } else {
     let teams = teams_for_bot(model.team.teams, bot.id)
     if teams.is_empty() {
       lines.push(
         bot_context_note(
-          tr(lang, "This Bot is not in a Team yet.", "这个 Bot 还没有加入协作组。"),
+          tr(lang, "This Bot is not in a Team yet.", "这个 Bot 还没有加入团队。"),
           width,
         ),
       )
@@ -452,7 +452,7 @@ fn bot_context_views(
   let out : Array[@moui.View[Msg]] = []
   let sections = [
     (tr(model.lang, "Projects", "项目"), bot_project_lines(model, bot, width)),
-    (tr(model.lang, "Teams", "协作组"), bot_team_lines(model, bot, width)),
+    (tr(model.lang, "Teams", "团队"), bot_team_lines(model, bot, width)),
     (
       tr(model.lang, "Automations", "自动化"),
       bot_automation_lines(model, bot, width),

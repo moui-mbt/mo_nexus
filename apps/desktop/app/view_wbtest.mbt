@@ -81,16 +81,18 @@ test "the sidebar keeps the active Chat and Bot beyond the recency cut" {
   let model = update(model, SelectChat("chat_0"))
   let model = update(model, OpenBotDetail("bot_6"))
   let chat_rows = sidebar_chat_projection_rows(model)
-  assert_eq(chat_rows.length(), 3)
+  assert_eq(chat_rows.length(), 2)
   assert_true(chat_rows.any(row => row.id == "chat_0"))
   assert_true(chat_rows.any(row => row.id == "chat_3"))
   assert_false(chat_rows.any(row => row.id == "chat_1"))
-  // Bots get five rows; the active one takes the place of the fifth.
+  assert_false(chat_rows.any(row => row.id == "chat_2"))
+  // Bots get four rows; the active one takes the place of the fourth.
   let bot_rows = sidebar_bot_projection_rows(model)
-  assert_eq(bot_rows.length(), 5)
+  assert_eq(bot_rows.length(), 4)
   assert_true(bot_rows.any(row => row.id == "bot_6"))
   assert_true(bot_rows.any(row => row.id == "bot_0"))
   assert_true(bot_rows.any(row => row.id == "bot_2"))
+  assert_false(bot_rows.any(row => row.id == "bot_3"))
   assert_false(bot_rows.any(row => row.id == "bot_4"))
   assert_false(bot_rows.any(row => row.id == "bot_5"))
 }

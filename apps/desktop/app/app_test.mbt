@@ -123,10 +123,12 @@ test "legacy deep-link labels map to the workroom destinations" {
   assert_true(Page::from_label("machines") == Manage)
   assert_true(Page::from_label("agents") == BotDetail)
   assert_true(Page::from_label("bot-detail") == BotDetail)
+  assert_true(Page::from_label("teams") == Teams)
+  assert_true(Page::from_label("team") == Teams)
 }
 
 ///|
-test "Manage keeps Projects and Machines as tabs of one destination" {
+test "Manage keeps Projects, Bots and Machines as tabs of one destination" {
   let (projects, project_commands) = update_full(
     Model::new(),
     SelectPage(Manage),
@@ -134,8 +136,19 @@ test "Manage keeps Projects and Machines as tabs of one destination" {
   assert_true(projects.page == Manage)
   assert_true(projects.manage_tab == ManageProjects)
   assert_eq(project_commands.length(), 5)
-  let (machines, machine_commands) = update_full(
+  let (bots, bot_commands) = update_full(
     projects,
+    SelectManageTab(ManageBots),
+  )
+  assert_true(bots.page == Manage)
+  assert_true(bots.manage_tab == ManageBots)
+  assert_eq(bot_commands.length(), 2)
+  match bot_commands[0] {
+    BotList => ()
+    _ => fail("expected BotList")
+  }
+  let (machines, machine_commands) = update_full(
+    bots,
     SelectManageTab(ManageMachines),
   )
   assert_true(machines.page == Manage)

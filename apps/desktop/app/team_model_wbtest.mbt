@@ -58,8 +58,7 @@ fn tm_test_task(
 fn tm_test_model(state : TeamState) -> Model {
   {
     ..Model::new(),
-    page: Manage,
-    manage_tab: ManageTeams,
+    page: Teams,
     team: state,
   }
 }
@@ -284,14 +283,13 @@ test "Team selection clears cockpit-scoped projections and intents" {
 }
 
 ///|
-test "Team cockpit deep links navigate without creating a seventh route" {
+test "Team cockpit deep links open the top-level Teams page" {
   let model = Model::new()
   let (opened, commands) = update_full(
     model,
     TeamOpenNow("tm_1", TeamPlan, true, "pln_1"),
   )
-  assert_true(opened.page == Manage)
-  assert_true(opened.manage_tab == ManageTeams)
+  assert_true(opened.page == Teams)
   assert_true(opened.team.tab == TeamPlan)
   assert_eq(opened.team.selected, "tm_1")
   assert_true(opened.team.review_when_ready)
@@ -301,10 +299,54 @@ test "Team cockpit deep links navigate without creating a seventh route" {
     model,
     TeamOpenTask("tm_1", "tsk_1"),
   )
-  assert_true(task_opened.page == Manage)
+  assert_true(task_opened.page == Teams)
   assert_true(task_opened.team.tab == TeamWorkReview)
   assert_eq(task_opened.team.selected_task, "tsk_1")
   assert_eq(task_commands.length(), 6)
+}
+
+///|
+test "Teams nav and refresh load the directory and cockpit" {
+  let empty = {
+    ..Model::new(),
+    page: Today,
+    team: { ..TeamState::new(), teams_loaded: true },
+  }
+  let (selected, nav_commands) = update_full(empty, SelectPage(Teams))
+  assert_true(selected.page == Teams)
+  assert_eq(nav_commands.length(), 5)
+  match nav_commands[0] {
+    TeamList => ()
+    _ => fail("expected team.list when entering Teams")
+  }
+  let (_, refresh_commands) = update_full(empty, TeamRefresh)
+  assert_eq(refresh_commands.length(), 1)
+  match refresh_commands[0] {
+    TeamList => ()
+    _ => fail("expected team.list to reload the Team directory")
+  }
+  let state = scene_team_state("demo")
+  let cockpit = tm_test_model(state)
+  let (selected_cockpit, cockpit_commands) = update_full(
+    cockpit,
+    SelectPage(Teams),
+  )
+  assert_true(selected_cockpit.page == Teams)
+  assert_eq(cockpit_commands.length(), 6)
+  match cockpit_commands[4] {
+    TeamCockpit(team_id) => assert_eq(team_id, cockpit.team.selected)
+    _ => fail("expected team cockpit load when a Team is selected")
+  }
+  let (cockpit_refreshed, cockpit_refresh) = update_full(
+    cockpit,
+    TeamRefresh,
+  )
+  assert_eq(cockpit_refresh.length(), 2)
+  match cockpit_refresh[1] {
+    TeamCockpit(team_id) => assert_eq(team_id, cockpit.team.selected)
+    _ => fail("expected TeamRefresh to reload the selected cockpit")
+  }
+  assert_true(cockpit_refreshed.page == Teams)
 }
 
 ///|
@@ -585,7 +627,7 @@ test "Team cockpit keyboard commands are scoped to the cockpit" {
   assert_eq(team_cockpit_commands(cockpit).length(), 4)
   let review_open = tm_test_model({ ..state, review_open: true })
   assert_eq(team_cockpit_commands(review_open).length(), 5)
-  let elsewhere = { ..Model::new(), page: Tasks, manage_tab: ManageTeams }
+  let elsewhere = { ..Model::new(), page: Tasks }
   assert_eq(team_cockpit_commands(elsewhere).length(), 0)
   let directory = tm_test_model({ ..TeamState::new(), selected: "" })
   assert_eq(team_cockpit_commands(directory).length(), 0)

@@ -9,6 +9,8 @@ pub(all) enum Page {
   Today
   /// 自动化: the host's trigger projection, with enable/disable controls.
   Automations
+  /// 团队: the top-level Team directory and cockpit.
+  Teams
   Workroom
   BotDetail
   Inbox
@@ -23,6 +25,7 @@ pub fn Page::label(self : Page) -> String {
   match self {
     Today => "Today"
     Automations => "Automations"
+    Teams => "Teams"
     Workroom => "Workroom"
     BotDetail => "Bot"
     Inbox => "Inbox"
@@ -40,6 +43,7 @@ pub fn Page::label_in(self : Page, lang : Lang) -> String {
   match self {
     Today => tr(lang, "Today", "今日")
     Automations => tr(lang, "Automations", "自动化")
+    Teams => tr(lang, "Teams", "团队")
     Workroom => tr(lang, "Chats", "对话")
     BotDetail => tr(lang, "Bot", "Bot")
     Inbox => tr(lang, "Inbox", "收件箱")
@@ -58,9 +62,10 @@ pub fn Page::from_label(value : String) -> Page {
   match value.to_lower() {
     "today" => Today
     "automations" | "automation" | "triggers" => Automations
+    "teams" | "team" => Teams
     "home" | "chat" | "chats" | "workroom" => Workroom
     "agents" | "bot" | "botdetail" | "bot-detail" => BotDetail
-    "bots" | "machines" | "projects" | "teams" | "manage" => Manage
+    "bots" | "machines" | "projects" | "manage" => Manage
     "inbox" => Inbox
     "tasks" => Tasks
     "search" => Search
@@ -70,13 +75,13 @@ pub fn Page::from_label(value : String) -> Page {
 }
 
 ///|
-/// Secondary destination inside Manage. Projects and Machines are tabs of one
-/// tools page, not peer top-level destinations.
+/// Secondary destination inside Manage. Projects, Bots and Machines are tabs
+/// of one tools page, not peer top-level destinations. Teams is a primary
+/// destination and no longer lives here.
 #derive(Eq)
 pub(all) enum ManageTab {
   ManageProjects
   ManageBots
-  ManageTeams
   ManageMachines
 }
 
@@ -85,7 +90,6 @@ pub fn ManageTab::label(self : ManageTab) -> String {
   match self {
     ManageProjects => "Projects"
     ManageBots => "Bots"
-    ManageTeams => "Teams"
     ManageMachines => "Machines"
   }
 }
@@ -95,7 +99,6 @@ pub fn ManageTab::label_in(self : ManageTab, lang : Lang) -> String {
   match self {
     ManageProjects => tr(lang, "Projects", "项目")
     ManageBots => tr(lang, "Bots", "Bot")
-    ManageTeams => tr(lang, "Teams", "协作组")
     ManageMachines => tr(lang, "Machines", "机器")
   }
 }
@@ -105,7 +108,6 @@ fn manage_tab_from_label(value : String) -> ManageTab {
   match value.to_lower() {
     "machines" => ManageMachines
     "bots" | "bot" => ManageBots
-    "teams" | "team" => ManageTeams
     _ => ManageProjects
   }
 }
@@ -2100,8 +2102,9 @@ pub(all) enum Msg {
   TeamsLoaded(Array[@contracts.TeamRecord])
   TeamsLoadError(String)
   TeamSelect(String)
-  /// Deep link into the cockpit from Tasks/Inbox/Bot/Workroom. The cockpit
-  /// remains inside Manage → Teams; this message only changes context.
+  /// Deep link into the cockpit from Tasks/Inbox/Bot/Workroom. It opens the
+  /// top-level Teams page and selects the Team; an empty id lands on the
+  /// directory.
   TeamOpenNow(String, TeamTab, Bool, String)
   TeamOpenTask(String, String)
   /// Open an existing single-Bot Chat or a New Chat for the assignee and
@@ -4358,6 +4361,19 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
               TaskRefresh(model.task.event_seq),
             ]
           Automations => [TriggerList, ProjectCatalog, ProjectList]
+          Teams => {
+            let commands : Array[MachineCommand] = [
+              TeamList,
+              BotList,
+              ProjectList,
+              ProjectCatalog,
+            ]
+            if model.team.selected != "" {
+              commands.push(TeamCockpit(model.team.selected))
+            }
+            commands.push(TaskRefresh(model.task.event_seq))
+            commands
+          }
           Workroom =>
             [
               AgentList,
@@ -4401,13 +4417,6 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
                   RefreshMachines,
                 ]
               ManageBots => [BotList, ChatList("", "")]
-              ManageTeams => [
-                TeamList,
-                BotList,
-                ProjectList,
-                ProjectCatalog,
-                TaskRefresh(model.task.event_seq),
-              ]
               ManageMachines => [RefreshMachines]
             }
           _ => none
@@ -4423,7 +4432,6 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
             ManageProjects => RouteProjects(model.project.selected_project)
             ManageMachines => RouteWorkroom
             ManageBots => RouteWorkroom
-            ManageTeams => RouteWorkroom
           },
           hover_row: "",
           scroll_epoch: model.scroll_epoch + 1,
@@ -4438,13 +4446,6 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
               RefreshMachines,
             ]
           ManageBots => [BotList, ChatList("", "")]
-          ManageTeams => [
-            TeamList,
-            BotList,
-            ProjectList,
-            ProjectCatalog,
-            TaskRefresh(model.task.event_seq),
-          ]
           ManageMachines => [RefreshMachines]
         },
       )
@@ -9865,8 +9866,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
       (
         {
           ..model,
-          page: Manage,
-          manage_tab: ManageTeams,
+          page: Teams,
           route_target: RouteWorkroom,
           hover_row: "",
           scroll_epoch: model.scroll_epoch + 1,
@@ -10318,9 +10318,9 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
       (
         model,
         if model.team.selected == "" {
-          none
+          [TeamList]
         } else {
-          [TeamCockpit(model.team.selected)]
+          [TeamList, TeamCockpit(model.team.selected)]
         },
       )
     TeamPlanApprove => {
@@ -10512,7 +10512,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
             action_notice: tr(
               model.lang,
               "Archiving Team...",
-              "正在归档协作组...",
+              "正在归档团队...",
             ),
             action_error: "",
           },
