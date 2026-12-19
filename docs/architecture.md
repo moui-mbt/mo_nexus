@@ -358,6 +358,7 @@ MoSpace `services/remote` 已验证的模式（Apache-2.0，可复用并注明�
 - **降级**：不支持 ACP 的 CLI 用逐行 stdout 模式，输出进 `agent.session.output` 事件，退出码决定结果。
 - **隔离**：同一 Workspace 上并发 Agent 必须各自使用 Git Worktree（`git worktree add ../<branch>`），Workspace 租约由 host 管理。
 - **会话所有权**：Adapter 拥有进程；host 拥有元数据、心跳、取消与恢复请求；桌面端只是观察者。
+- **同 Chat 切换 Agent**：`chat.agent.switch` 先准备目标 runtime，再在同一事务中结束旧 AgentSession、写 `chat.agent.switched` 与 system 交接边界、开始新 AgentSession；五条事件共享 `correlation_id`，提交前重新评估权限快照。准备/提交失败丢弃新 runtime 并保留旧 session；同 `client_request_id` 重试返回既有交接（ADR-0017 §3.5，2026-12-19）。
 
 ### 9.1 机管 Agent（`ops`，V0.1 种子角色）
 

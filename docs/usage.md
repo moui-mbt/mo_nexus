@@ -256,6 +256,39 @@ digest; the body cap is 262144 bytes; identical content is a no-op; a change
 writes `bot.memory.write.requested` and `bot.memory.write.committed` plus an
 immutable snapshot-diff Artifact under `<state_dir>/bots/<bot_id>/artifacts/`.
 
+### Same-Chat Agent switch
+
+Desktop: with an active or waiting AgentSession, choose another Agent of the
+same Bot in the composer's Agent selector. The desktop sends `chat.agent.switch`
+for the selected Chat, workspace and worktree. While the host prepares the
+target runtime, the composer and floating Agent pane show a bilingual switching
+state and notice; a success keeps the Chat and transcript, ends the old
+AgentSession (`end_reason=agent_switch`), starts a new AgentSession and inserts a
+`role=system`, `actor=host` handoff boundary into the timeline, then lets the new
+runtime answer in the same Chat. A preparation or commit failure keeps the old
+AgentSession active and reports the reason. Targets with the same runtime
+binding as the current Agent are rejected before commit; the target must be
+active, belong to the Chat's Bot and pass the Bot allowlist and permission
+re-evaluation.
+
+```bash
+monexus host rpc --method chat.agent.switch --params '{
+  "client_request_id":"switch-1","chat_id":"cht_...","agent_id":"agw_...",
+  "workspace_id":"wsp_..."}'
+```
+
+`workspace_root` may be omitted or empty when `workspace_id` resolves the root;
+`worktree_id` defaults empty. The result returns the updated `ChatDetail`, the
+old and new `AgentSession`, the target `Agent`, `boundary_id` and the old/new
+permission snapshot hashes. The commit writes five correlated events —
+`chat.agent_session.updated`, `chat.agent_session.ended`, `chat.agent.switched`,
+`chat.agent_session.started`, and the boundary `chat.message.appended` — sharing
+`correlation_id=boundary_id`; the base idempotency key is
+`chat.agent.switch:<chat_id>:<from_session_id>:<to_agent_id>:<client_request_id>`
+with `/ending`, `/ended`, `/started`, `/boundary` suffixes. Retrying with the
+same `client_request_id` returns the same handoff result without a second
+boundary or session, even after the response cache is gone or the host restarts.
+
 ### Chat continuation and restart recovery
 
 - The Chat timeline is built from `ChatMessage` and is the only user-visible
@@ -366,9 +399,11 @@ The Chat details rail shows Project, Workspace, Worktree (or **Workspace
 root**), Git status and diff, a terminal entry, and the latest execution
 result. The Git panes call `workspace.gitStatus`/`workspace.gitDiff` with the
 session's `worktree_id`, so the diff contains only that worktree's changes and
-does not mix in uncommitted changes from the main checkout. M1 does not allow
-switching the Agent inside one Chat; start a new Chat instead. Ending the Chat
-session is required before `worktree.remove` will accept that worktree.
+does not mix in uncommitted changes from the main checkout. Switching to another
+Agent of the same Bot inside this Chat uses `chat.agent.switch` (see Same-Chat
+Agent switch) and keeps the Chat and transcript; it does not create a new Chat.
+Ending the Chat session is required before `worktree.remove` will accept that
+worktree.
 Environment/container-backed workspaces do not support worktree Chat review
 in M1; their Git panes reject a `worktree_id` with an explicit unsupported
 error.
@@ -868,9 +903,11 @@ monexus-host rpc --method agent.start --params '{
 Every mutating call carries `client_request_id`; the primary caches responses
 for a bounded window and the node keeps a durable idempotency record. To
 retry, send the **same** id and parameters. A replay returns the original
-`run_id`/`started_at` and does not start a second process. Note that
-`monexus-host rpc` generates a fresh id each time and therefore cannot replay;
-use a client that pins `client_request_id` (the harness uses
+`run_id`/`started_at` and does not start a second process. When `--params`
+contains an explicit `client_request_id`, `monexus-host rpc` uses it as the
+request id and keeps it in the params, so repeating the same call replays; when
+it is absent the CLI generates a fresh `req_` id. A pinned client can also use
+`client_request_id` directly (the runtime harness uses
 `tests/runtime/rpc_client.mjs`).
 
 - **Node restart:** Runs that were still executing are finalized as `lost`
@@ -1655,7 +1692,7 @@ no orphan can ever exist.
 | `MONEXUS_RECOVERY_POLL_MS` | durable Run poll interval |
 | `MONEXUS_RECOVERY_UNVERIFIABLE_MS` | transport-error window before `unverifiable` |
 | `MONEXUS_LINK_TRACE=1` | desktop stdout trace of link connecting/online/offline |
-| `MONEXUS_SCENE_PAGE`, `MONEXUS_SCENE_HOST`, `MONEXUS_SCENE_MACHINES`, `MONEXUS_SCENE_FLOAT`, `MONEXUS_SCENE_TERMINAL`, `MONEXUS_SCENE_DECISION`, `MONEXUS_SCENE_WORK`, `MONEXUS_SCENE_BOTS`, `MONEXUS_SCENE_BOT_TAB` | deterministic `moui screenshot` scenes (tests); `MONEXUS_SCENE_TERMINAL=running` injects a live PTY transcript for focused or floating terminal captures; `MONEXUS_SCENE_DECISION=<decision id>` opens the Decision detail sheet over the page in the demo work scene; `MONEXUS_SCENE_WORK=demo` seeds the Bot home work feed, recent output and shared memory, and `MONEXUS_SCENE_BOT_TAB=memory` opens the Bot Memory tab editor on that seeded memory |
+| `MONEXUS_SCENE_PAGE`, `MONEXUS_SCENE_HOST`, `MONEXUS_SCENE_MACHINES`, `MONEXUS_SCENE_FLOAT`, `MONEXUS_SCENE_TERMINAL`, `MONEXUS_SCENE_DECISION`, `MONEXUS_SCENE_WORK`, `MONEXUS_SCENE_BOTS`, `MONEXUS_SCENE_BOT_TAB`, `MONEXUS_SCENE_CHAT`, `MONEXUS_SCENE_CHAT_SWITCH` | deterministic `moui screenshot` scenes (tests); `MONEXUS_SCENE_TERMINAL=running` injects a live PTY transcript for focused or floating terminal captures; `MONEXUS_SCENE_DECISION=<decision id>` opens the Decision detail sheet over the page in the demo work scene; `MONEXUS_SCENE_WORK=demo` seeds the Bot home work feed, recent output and shared memory, and `MONEXUS_SCENE_BOT_TAB=memory` opens the Bot Memory tab editor on that seeded memory; `MONEXUS_SCENE_CHAT=demo` seeds a live Chat with two switchable Agents, and `MONEXUS_SCENE_CHAT_SWITCH=switching|handoff` paints the in-flight switch or the settled handoff boundary |
 | `TMUX_TMPDIR` | isolate the tmux server used by tests |
 | `ACCEPTANCE_SKIP_PACKAGE=1` | acceptance uses repo binaries instead of a tarball |
 | `M7_REAL_ACP=1` | acceptance also probes a real ACP adapter |

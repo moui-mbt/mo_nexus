@@ -13,7 +13,7 @@ shell spec that implements it.
 | Skin | One: paper/ink/stone tokens, two islands, a list plus a detail pane | Shipped (W6): one `Palette`, one shell and one skin. The Classic/Compact preset split is gone |
 | Primary navigation | 今日 · Bots · 自动化 · 团队, with Settings at the bottom | 今日, 自动化 and 团队 are sidebar rows above Chats; the Bot list follows Chats; Tasks, Manage, Search and the floating workspace stay under 工具. 团队 opens the top-level Team directory and cockpit; Manage holds Projects, Bots and Machines. Inbox has no sidebar or top-bar entry: Decisions live in 需要你 and open the full Decision detail sheet |
 | First screen | 今日: needs you, in progress, recent outputs | Shipped on `wzzc-dev/bot-first-workbench` (W3): 需要你 → 进行中 → 已计划 → 已关闭 across every Bot; the rail lists each Bot's state and each Task's latest saved output (`artifact.recent`); tapping an output routes to its Chat and opens the creation desk. No date (no local clock), and this week's numbers wait until the host projects them |
-| Chat | The Bot's side of a job's progress view | The full transcript and composer, now reached from a 今日 row or the sidebar; W4 (ADR-0022) adds 交活 in the composer and a tracked-Task bar with 通过 / 要改 / 驳回; W5 adds 产出 on that bar, which opens the creation desk (336pt conversation + host-backed Markdown output); committed Bot replies render as Markdown blocks in the transcript and floating Agent pane, while streaming replies stay plain until the reveal finishes (2026-12-19) |
+| Chat | The Bot's side of a job's progress view | The full transcript and composer, now reached from a 今日 row or the sidebar; W4 (ADR-0022) adds 交活 in the composer and a tracked-Task bar with 通过 / 要改 / 驳回; W5 adds 产出 on that bar, which opens the creation desk (336pt conversation + host-backed Markdown output); committed Bot replies render as Markdown blocks in the transcript and floating Agent pane, while streaming replies stay plain until the reveal finishes; the composer's Agent selector hands off a live Chat to another Agent of the Bot through `chat.agent.switch` with an in-flight switching state, a visible handoff boundary card, and failure keeping the old session (2026-12-19) |
 | Bot home | What this Bot is doing, what it is for, and its work ledger | Shipped (W2, reworked): identity header, tabs 主页 / 聊天 / 记忆 / Agents / 文件, work column and a 现在 / 职责 / 记忆 / 最近的产出 / 高级 rail. 记忆 reads the Bot's host-backed shared MEMORY.md (`bot.memory.read`), and the Memory tab edits it through `bot.memory.write` (2026-12-19) |
 | Create a Bot | Three steps: template → name and a one-line purpose → running; the first Chat opens with the first job sent | Shipped on `wzzc-dev/bot-first-workbench` (W2): the sidebar's `New Bot` button opens the wizard (see Creating a Bot) |
 | Engineering detail | Behind Advanced | The wizard folds the launch command under Advanced and shows a host's reason without the RPC method; Bot rows and the Bot summary no longer show the home folder. Machines, ids and workspace paths still sit in primary surfaces elsewhere |
@@ -307,10 +307,17 @@ Teams, Automation/Automations/Triggers → Automations; `today` opens Today.
   and project/workspace/updated as secondary meta.
 - Thread: date divider, user entries, continuous assistant text, inline
   activity, and pending Decision rows opening the full Decision detail sheet.
-  With no Chat or session, an honest empty state; no invented history.
-- Composer: full-height 3-line text caret, Bot-name selector, project/workspace
-  name selector, attach/tools, stop when a session exists, and an ink send
-  button. The visible selector values are names, never ids.
+  A `chat.agent.switch` system boundary renders as a distinct 智能体交接 card in
+  the thread and the floating Agent pane: old/new Agent and session, permission
+  re-evaluation and the inherit / not-inherit lines. With no Chat or session, an
+  honest empty state; no invented history.
+- Composer: full-height 3-line text caret, Bot-name selector, Agent selector,
+  project/workspace name selector, attach/tools, stop when a session exists, and
+  an ink send button. The visible selector values are names, never ids. Choosing
+  another Agent of the Bot for an active/waiting session starts `chat.agent.switch`;
+  while the host prepares the runtime the composer and floating pane show a
+  bilingual Switching Agent state and lock sending, and a failure reports the
+  reason while the old Agent session remains active.
 - Status bar: host status at the left; event sequence or `MoNexus · workroom`
   at the right.
 
@@ -672,7 +679,11 @@ shared memory with the wireframe's three facts, so the Today rail finds its
 recent output, the Bot home rail paints Memory 3, and adding
 `MONEXUS_SCENE_PAGE=bot` with `MONEXUS_SCENE_BOT_TAB=memory` opens the loaded
 Memory tab editor instead of the Home rail; the standalone Bot scene settles
-its rail as honest empty outputs and empty shared memory.
+its rail as honest empty outputs and empty shared memory. The live Chat switch
+scene uses `MONEXUS_SCENE_CHAT=demo`, `MONEXUS_SCENE_PAGE=Workroom` and
+`MONEXUS_SCENE_CHAT_SWITCH=switching` for the in-flight busy composer, or
+`MONEXUS_SCENE_CHAT_SWITCH=handoff` for the switched binding with the visible
+智能体交接 / Agent handoff boundary card in the thread.
 
 Scene review renders the real desktop scenes at 1280×800 in both modes for the
 workroom, legacy Inbox, Manage (Projects/Bots/Machines), Teams, Tasks and

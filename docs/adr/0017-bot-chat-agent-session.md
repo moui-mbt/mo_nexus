@@ -198,6 +198,15 @@ V1 的 Chat 写入守卫：
 4. 新 AgentSession 只能继承 Chat transcript/summary、Bot 长期记忆和当前 Project/Workspace 范围；不得继承旧 session 的隐藏上下文、临时工具状态、runtime 进程、session token、旧审批或旧权限快照。host 在 `started` 前重新调用策略评估并写入新的权限快照哈希。
 5. 事务失败则 runtime 准备被丢弃；不允许出现旧 session 已结束但新 session 无记录、或两个 active AgentSession 并存。
 
+##### 实现增补（2026-12-19）
+
+- 契约：`chat.agent.switch` 参数 `{client_request_id, chat_id, agent_id, workspace_id, workspace_root?, worktree_id?}`；`workspace_root` 可省略/为空，由 `workspace_id` 解析 Workspace 或 ready Worktree 根；结果含 `chat`（ChatDetail）、`from_session`、`to_session`、`agent`、`boundary_id`、`old_permission_snapshot_hash`、`new_permission_snapshot_hash`。
+- host：校验 Chat active、目标 Agent active 且属于当前 Chat 的 Bot participant、`runtime_binding` 与旧 Agent 不同、软件在 Bot allowlist 内；在事务提交前完成目标 runtime readiness/启动参数准备；随后持锁重读 Chat、active AgentSession、Agent、Workspace 根、participants、memberships 与权限快照并计算 `new_hash`。任一校验或准备失败丢弃 prepared runtime，旧 AgentSession 保持原状态，不写事件或边界。
+- 事务提交：同一 SQLite 事务按序写 `chat.agent_session.updated`（旧 session 进入 ending）、`chat.agent_session.ended`（`end_reason=agent_switch`，带 `next_session_id`）、`chat.agent.switched`、`chat.agent_session.started`（新 session 为 starting）、`chat.message.appended`（系统交接边界）。五条共享 `correlation_id=boundary_id`，幂等键为 `<base>` 及 `/ending`、`/ended`、`/started`、`/boundary` 后缀；提交成功后停旧 runtime、激活新 session 并写一条非关联的 active 更新事件。
+- 交接边界：`role=system`、`actor=host`、`agent_session_id=""`、`body_ref=boundary_id`；正文写明旧/新 Agent 与 session、`end_reason=agent_switch`、权限哈希重评（`old_hash → new_hash`）、继承（可见 Chat transcript/摘要、Bot 共享记忆、当前 Project/Workspace 范围）与不继承（旧 runtime 进程与 session token、隐藏上下文/临时工具状态、旧审批、旧权限快照）。
+- 幂等：响应缓存命中原样返回结果；缓存失效或 host 重启后按基础键查询已提交的 `chat.agent.switched` 事件，核对 chat/from_session/to_agent/boundary 后重放同一交接结果，不再次准备 runtime、不写新事件或边界。`monexus-host rpc` 会透传 `--params` 中显式的 `client_request_id` 作为请求 id 与参数，便于 shell 重试验证幂等；缺省时仍生成新 `req_` id。
+- 桌面：活跃或等待中的 AgentSession 可在 composer 的 Agent 选择器切换到同一 Bot 的另一个 Agent；在途显示双语 “Switching Agent” 状态与通知，锁住 composer 与浮动 Agent 面板；成功后 `ChatAgentSwitched` 归并 ChatDetail、清空旧 runtime live/cursor、从 cursor 0 重读并前向拉取边界消息、重载 Worktree/Git 状态；失败 `ChatAgentSwitchFailed` 保留旧 session 并显示原因。已有切换在途时拒绝并行切换，STARTING/ENDING 状态提示等待；交接期间旧 runtime 的迟到 `chat.read` 回答被忽略。
+
 #### 3.6 Project 与 ProjectMembership
 
 | 对象 | 当前状态 | 允许转换为 | 说明 |
@@ -282,7 +291,7 @@ host 仍是唯一策略判定点；节点只执行由主控签发的策略快照
 - 写规则：`base_digest` 不匹配当前文件即 Conflict，并记录 `bot.memory.write.denied`；内容先脱敏再检查 262144 字节上限，落盘、事件与 digest 都不含秘密原文；内容未变化为 no-op（`artifact_id=""`，不写假审计事件）；变更写入先落不可变快照 diff `<state_dir>/bots/<bot_id>/artifacts/<artifact_id>.diff` 再写 MEMORY.md，并记录 `bot.memory.write.requested` 与 `bot.memory.write.committed`（owner 路径 `decision_id=""`）。
 - 注入：Bot-owned Agent 的会话注入有界 `AGENTS.md` + Bot 共享记忆；Chat 的 AgentSession 把记忆上下文块推迟到首条 `agent.send` 时注入，避免启动前消耗上下文。
 - 桌面：Bot 主页右栏「记忆」显示条目数、最多三条与 `+N`，进入 Memory tab；Memory tab 用受控 Markdown 编辑器，Refresh 重载并丢弃草稿，Save memory 带已载入 digest 调 `bot.memory.write`，保存结果直接采用 host 已脱敏内容；后台刷新遇到脏草稿时保留草稿与旧 base 并警告，保存冲突给出双语提示，保存期间继续输入不会被回答覆盖，迟到回答按当前 Bot 丢弃；legacy fallback 如实说明没有共享记忆文件。
-- 验证：`moon check --target native $(bash scripts/native_packages.sh)` 无警告；contracts 119、host 128、desktop 377、全量 1050 个测试全绿；`scripts/chat_task_smoke.sh` 在真实 host 上 45 项全绿（含重启后共享记忆与 diff Artifact 仍在、第二版 diff 不可变、Chat 注入）；`scripts/agent_smoke.sh` legacy 路径 80 项通过、1 项跳过；双语 1280×800 Bot 主页与 Memory tab 场景截图已走查。
+- 验证（2026-12-19）：`moon check --target native $(bash scripts/native_packages.sh)` 无警告；contracts 120、machines 80、host 131、desktop 385 共 716 个测试全绿；`scripts/chat_task_smoke.sh` 在真实 host 上 59 项全绿（含共享记忆、diff Artifact 不可变、Chat 注入、`chat.agent.switch` 准备/拒绝/边界/关联事件/幂等重试/新 runtime 回复，以及重启后仍可读）；`scripts/agent_smoke.sh` legacy 路径 80 项通过、1 项跳过；双语 1280×800 Bot 主页、Memory tab、Chat switching/handoff 场景截图已走查。
 
 #### 5.2 Agent 工作上下文与交接
 
@@ -352,6 +361,7 @@ causation_id, correlation_id, idempotency_key, payload
 - 同一键但不同 payload 返回 `conflict`，不覆盖既有事件。状态迁移失败也返回 conflict，不能为了幂等而把非法迁移写成成功。
 - `chat.agent_session.started` 在 V1 由 `(chat_id, nonterminal)` 唯一约束保证最多一个 active session；并发 start 只有一个成功，另一个返回 conflict/既有结果。
 - 切换的三事件（ended/switched/started）在同一事务中；任何一步失败全部回滚。重试同一 `client_request_id` 返回同一三事件结果，不产生双重交接。
+- `chat.agent.switch` 在响应缓存失效或 host 重启后仍从已提交的 `chat.agent.switched` 事件按基础幂等键重放既有交接结果，不再次准备 runtime 或写事件（2026-12-19 实现增补）。
 - participant、membership、alias 都使用 `UNIQUE` 守卫 active/alias 唯一性；重复移除/重复添加返回同一投影结果。
 - 迁移事件按 `migration_run_id` 和阶段确定；重跑已提交阶段返回既有结果。迁移期间 host 进入排他迁移模式，普通写 RPC 返回 `migration_in_progress`，避免正常写入与迁移交错。
 - 投影重建只读事件，不产生业务副作用；outbox 消费者按事件 id/幂等键去重，不能因 replay 重复发送通知或重复创建 Run。
