@@ -155,11 +155,7 @@ fn bot_manage_row(
     " · " +
     chat_count.to_string() +
     tr(model.lang, " Chats", " 个 Chat")
-  let state = if record.state == "" {
-    tr(model.lang, "idle", "空闲")
-  } else {
-    record.state
-  }
+  let state = if record.state == "" { "idle" } else { record.state }
   let content = @views.row(
     [
       @views.container(
@@ -184,7 +180,7 @@ fn bot_manage_row(
               )
               .font(ui_font(14.0, 600))
               .foreground(ui_text_color()),
-              ui_tag(state),
+              ui_status_tag(state, model.lang),
             ],
             spacing=8.0,
             align=@style.CrossAlign::Center,

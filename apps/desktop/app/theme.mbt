@@ -656,7 +656,7 @@ fn ui_field_style() -> @style.TextFieldStyle {
 /// hairline, while moss remains reserved for success/online states.
 fn status_tone(status : String) -> @core.Color {
   match status {
-    "running" | "verifying" | "queued" | "starting" =>
+    "running" | "verifying" | "queued" | "starting" | "submitted" =>
       ui_info()
     "waiting_approval" |
     "waiting_owner" |
@@ -664,20 +664,27 @@ fn status_tone(status : String) -> @core.Color {
     "waiting_decision" |
     "needs_you" |
     "degraded" |
-    "interrupted" =>
+    "interrupted" |
+    "proposed" |
+    "changes_requested" =>
       ui_warning()
     "succeeded" |
     "verified" |
     "answered" |
     "online" |
-    "ready" =>
+    "ready" |
+    "active" |
+    "approved" |
+    "accepted" =>
       ui_success()
     "failed" |
     "policy_denied" |
     "denied" |
     "offline" |
     "lost" |
-    "expired" =>
+    "expired" |
+    "blocked" |
+    "rejected" =>
       ui_danger()
     _ => ui_muted()
   }

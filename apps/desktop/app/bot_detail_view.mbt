@@ -274,12 +274,9 @@ fn bot_directory_row(
                   )
                   .font(ui_font(11.0, if selected { 620 } else { 540 }))
                   .foreground(ui_text_color()),
-                  ui_tag(
-                    if record.state == "" {
-                      tr(model.lang, "idle", "空闲")
-                    } else {
-                      record.state
-                    },
+                  ui_tag_toned(
+                    agent_lifecycle_label(model, record.state),
+                    status_tone(record.state),
                   ),
                 ],
                 spacing=7.0,
@@ -468,7 +465,7 @@ fn bot_task_detail(
             )
             .font(ui_font(17.0, 640))
             .foreground(ui_text_color()),
-            ui_tag(task.status),
+            ui_task_status_tag(task.status, model.lang),
             @views.spacer(weight=1.0),
           ],
           spacing=8.0,
@@ -1129,7 +1126,10 @@ fn bot_agent_row(
                   )
                   .font(ui_font(11.0, 580))
                   .foreground(ui_text_color()),
-                  ui_tag(agent_lifecycle_label(model, state)),
+                  ui_tag_toned(
+                    agent_lifecycle_label(model, state),
+                    status_tone(state),
+                  ),
                   if software == "" {
                     ui_meta("")
                   } else {

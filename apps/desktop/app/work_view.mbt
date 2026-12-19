@@ -54,11 +54,11 @@ fn work_answer_views(
   }
   let allow : Array[@moui.View[Msg]] = []
   for option in options {
-    let label = if option.name.trim() == "" {
-      option.option_id
-    } else {
-      option.name
-    }
+    let label = decision_option_label_in(
+      option.option_id,
+      option.name,
+      model.lang,
+    )
     let answer = WorkAnswer(decision.id, option.option_id)
     if work_option_allows(option.option_id) {
       allow.push(ui_primary(label, answer))

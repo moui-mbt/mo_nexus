@@ -38,7 +38,7 @@ test "Team cockpit lives under Manage and exposes Plan / Work & Review" {
   assert_true(harness.has_text("Work & Review"))
   assert_true(tv_has_contains(harness, "21m / 30m wall"))
   assert_true(harness.has_text("Workers"))
-  assert_true(tv_has_contains(harness, "handoff_missing"))
+  assert_true(tv_has_contains(harness, "Handoff missing"))
   assert_true(harness.has_text("Ask Bot"))
   assert_true(harness.has_text("Fix the failing test"))
   assert_false(harness.has_text("New destination"))

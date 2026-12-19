@@ -424,7 +424,7 @@ fn team_header(model : Model, team : @contracts.TeamRecord) -> @moui.View[Msg] {
           @views.text(team.name, align=@core.TextAlign::TextStart)
           .font(ui_font(18.0, 650))
           .foreground(ui_text_color()),
-          ui_state_pill(team.status, status_tone),
+          ui_state_pill(status_label_in(team.status, model.lang), status_tone),
           spacer(weight=1.0),
         ],
         spacing=10.0,
@@ -513,7 +513,7 @@ fn team_plan_selector(model : Model) -> @moui.View[Msg] {
     let label = "v" +
       plan.version.to_string() +
       " · " +
-      plan.status
+      status_label_in(plan.status, model.lang)
     buttons.push(
       ui_choice_segment(label, selected, TeamPlanVersionSelect(plan.version)),
     )
@@ -531,11 +531,11 @@ fn team_task_meta(model : Model, task : @contracts.TaskRecord) -> String {
   " # " +
   team_bot_label(model, task.assignee_bot_id) +
   " · " +
-  task.status +
+  task_status_label_in(task.status, model.lang) +
   (if task.failure_kind == "" {
     ""
   } else {
-    " · " + task.failure_kind
+    " · " + failure_kind_label_in(task.failure_kind, model.lang)
   }) +
   (if task.depends_on.is_empty() {
     ""
@@ -574,9 +574,9 @@ fn team_task_row(
         [
           ui_dot(tone),
           ui_row_title_wrapped(label, 430.0),
-          ui_tag(task.status),
+          ui_task_status_tag(task.status, model.lang),
           spacer(weight=1.0),
-          @views.text(evidence, align=@core.TextAlign::TextStart)
+          @views.text(status_label_in(evidence, model.lang), align=@core.TextAlign::TextStart)
           .font(ui_font(10.5, 500))
           .foreground(team_task_evidence_tone(evidence)),
           ui_ghost_small(tr(model.lang, "Select", "选择"), TeamTaskSelect(task.id)),
@@ -600,7 +600,7 @@ fn team_task_row(
   if blocker != "" {
     rows.push(
       @views.text(
-        tr(model.lang, "blocked · ", "已阻塞 · ") + blocker,
+        tr(model.lang, "blocked · ", "已阻塞 · ") + blocker_label_in(blocker, model.lang),
         align=@core.TextAlign::TextStart,
       )
       .font(ui_font(10.5, 500))
@@ -713,7 +713,10 @@ fn team_dag_plan(
             [
               ui_mono(node.node_id, 10.0),
               ui_row_title_wrapped(node.title, 380.0),
-              ui_tag(node.risk),
+              ui_tag_toned(
+                risk_label_in(node.risk, lang),
+                status_tone(node.risk),
+              ),
               spacer(weight=1.0),
               ui_meta(
                 tr(lang, "budget ", "预算 ") +
@@ -809,11 +812,14 @@ fn team_plan_side(model : Model, plan : @contracts.PlanRecord) -> @moui.View[Msg
         tr(model.lang, "Lead ", "Lead ") +
         team_bot_label(model, plan.created_by_bot_id),
       ),
-      ui_state_pill(plan.status, team_plan_status_tone(plan.status)),
+      ui_state_pill(
+        status_label_in(plan.status, model.lang),
+        team_plan_status_tone(plan.status),
+      ),
       ui_meta(
         tr(model.lang, "Budget ", "预算 ") + team_plan_budget_text(plan),
       ),
-      ui_meta(tr(model.lang, "Risk ", "风险 ") + plan.risk),
+      ui_meta(tr(model.lang, "Risk ", "风险 ") + risk_label_in(plan.risk, model.lang)),
       ui_meta(
         tr(model.lang, "Hash ", "哈希 ") +
         (if plan.hash.length() > 18 {
@@ -920,7 +926,9 @@ fn team_task_detail(model : Model) -> @moui.View[Msg] {
   let handoffs : Array[@moui.View[Msg]] = []
   for handoff in model.team.handoffs {
     if handoff.to_task_id == task.id || handoff.from_task_id == task.id {
-      let label = handoff.status + " · " + handoff.summary
+      let label = status_label_in(handoff.status, model.lang) +
+        " · " +
+        handoff.summary
       let actions : Array[@moui.View[Msg]] = []
       let ask_bot_id = if handoff.to_bot_id != "" {
         handoff.to_bot_id
@@ -977,13 +985,16 @@ fn team_task_detail(model : Model) -> @moui.View[Msg] {
                 ui_mono(
                   item.name +
                   " · " +
-                  (if item.waived {
-                    "waived"
-                  } else if item.passed {
-                    "verified"
-                  } else {
-                    "failed"
-                  }),
+                  status_label_in(
+                    if item.waived {
+                      "waived"
+                    } else if item.passed {
+                      "verified"
+                    } else {
+                      "failed"
+                    },
+                    model.lang,
+                  ),
                   10.0,
                 ),
                 ui_mono(item.command, 9.5),
@@ -1016,7 +1027,7 @@ fn team_task_detail(model : Model) -> @moui.View[Msg] {
       tr(model.lang, "Assignee ", "负责人 ") +
       team_bot_label(model, task.assignee_bot_id) +
       " · " +
-      task.status,
+      task_status_label_in(task.status, model.lang),
     ),
     match node {
       Some(value) =>
@@ -1322,15 +1333,14 @@ fn team_review_sheet(model : Model) -> @moui.View[Msg] {
     evidence_rows.push(ui_meta(tr(model.lang, "No Evidence yet.", "尚无证据。")))
   } else {
     for item in review.evidence {
-      let tone = team_task_evidence_tone(
-        if item.waived {
-          "waived"
-        } else if item.passed {
-          "verified"
-        } else {
-          "failed"
-        },
-      )
+      let evidence_status = if item.waived {
+        "waived"
+      } else if item.passed {
+        "verified"
+      } else {
+        "failed"
+      }
+      let tone = team_task_evidence_tone(evidence_status)
       let ask_bot_id = match team_review_task_by_id(review, item.task_id) {
         Some(task) => task.assignee_bot_id
         None => ""
@@ -1350,13 +1360,7 @@ fn team_review_sheet(model : Model) -> @moui.View[Msg] {
                 .foreground(ui_text_color()),
                 spacer(weight=1.0),
                 @views.text(
-                  if item.waived {
-                    "waived"
-                  } else if item.passed {
-                    "verified"
-                  } else {
-                    "failed"
-                  },
+                  status_label_in(evidence_status, model.lang),
                   align=@core.TextAlign::TextStart,
                 )
                 .font(ui_font(10.5, 500))
@@ -1410,7 +1414,11 @@ fn team_review_sheet(model : Model) -> @moui.View[Msg] {
         column(
           [
             ui_mono(
-              handoff.from_task_id + " -> " + handoff.to_task_id + " · " + handoff.status,
+              handoff.from_task_id +
+              " -> " +
+              handoff.to_task_id +
+              " · " +
+              status_label_in(handoff.status, model.lang),
               10.0,
             ),
             @views.text(
@@ -1502,8 +1510,12 @@ fn team_review_sheet(model : Model) -> @moui.View[Msg] {
           )
           .font(ui_font(16.0, 650))
           .foreground(ui_text_color()),
-          ui_tag(review.state),
-          if review.stale { ui_tag("stale") } else { ui_meta("") },
+          ui_status_tag(review.state, model.lang),
+          if review.stale {
+            ui_tag_toned(status_label_in("stale", model.lang), ui_warning())
+          } else {
+            ui_meta("")
+          },
           spacer(weight=1.0),
           ui_ghost_small(
             tr(model.lang, "Close", "关闭"),
@@ -1600,7 +1612,10 @@ fn team_directory_row(model : Model, team : @contracts.TeamRecord) -> @moui.View
           @views.text(team.name, align=@core.TextAlign::TextStart)
           .font(ui_font(14.0, 600))
           .foreground(ui_text_color()),
-          ui_state_pill(team.status, team_team_status_tone(team.status)),
+          ui_state_pill(
+            status_label_in(team.status, model.lang),
+            team_team_status_tone(team.status),
+          ),
           spacer(weight=1.0),
           ui_ghost_small(tr(model.lang, "Open", "打开"), TeamSelect(team.id)),
         ],

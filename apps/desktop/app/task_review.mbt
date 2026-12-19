@@ -212,7 +212,10 @@ fn chat_task_bar_view(
     )
     .font(ui_font(12.0, 600))
     .foreground(ui_text_color()),
-    ui_tag(task_review_text(model.lang, task)),
+    ui_tag_toned(
+      task_review_text(model.lang, task),
+      status_tone(task.status),
+    ),
     // ADR-0023: open the Task's output beside the Chat.
     ui_ghost_small(tr(model.lang, "Output", "产出"), DeskOpen(task.id)),
     @views.spacer(weight=1.0),
@@ -269,7 +272,10 @@ fn task_review_detail(
         )
         .font(ui_font(12.0, 600))
         .foreground(ui_text_color()),
-        ui_tag(task_review_text(model.lang, task)),
+        ui_tag_toned(
+      task_review_text(model.lang, task),
+      status_tone(task.status),
+    ),
         @views.spacer(weight=1.0),
       ],
       spacing=8.0,
@@ -281,7 +287,7 @@ fn task_review_detail(
       rows.push(
         @views.text(
           tr(model.lang, "Last review: ", "最近评审：") +
-          review.outcome +
+          decision_option_label_in(review.outcome, review.outcome, model.lang) +
           (if review.note == "" { "" } else { " · " + review.note }),
           width~,
           align=@core.TextAlign::TextStart,

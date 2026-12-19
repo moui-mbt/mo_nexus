@@ -199,7 +199,7 @@ fn session_menu_items(model : Model) -> Array[@views.MenuItem[Msg]] {
     let label = tr(model.lang, "Session ", "会话 ") +
       index.to_string() +
       " · " +
-      record.state +
+      status_label_in(record.state, model.lang) +
       tr(model.lang, " · turns ", " · 轮次 ") +
       record.turns.to_string()
     items.push(
@@ -1428,7 +1428,7 @@ fn machine_card(
           align=@style.CrossAlign::Start,
         ),
         spacer(weight=1.0),
-        ui_tag(status),
+        ui_tag_toned(status, status_tone(record.status)),
       ],
       spacing=12.0,
       align=@style.CrossAlign::Center,
@@ -2192,7 +2192,11 @@ fn project_chat_row(model : Model, record : ChatProjection) -> @moui.View[Msg] {
     tr(model.lang, "No Agent bound", "未绑定 Agent")
   } else {
     chat.agent_name +
-    (if chat.agent_state == "" { "" } else { " · " + chat.agent_state })
+    (if chat.agent_state == "" {
+      ""
+    } else {
+      " · " + status_label_in(chat.agent_state, model.lang)
+    })
   }
   container(
     padding_edges(
@@ -2228,12 +2232,9 @@ fn project_chat_row(model : Model, record : ChatProjection) -> @moui.View[Msg] {
           )
           .font(ui_font(9.0, 400))
           .foreground(ui_muted()),
-          ui_tag(
-            if chat.status == "" {
-              tr(model.lang, "idle", "空闲")
-            } else {
-              chat.status
-            },
+          ui_status_tag(
+            if chat.status == "" { "idle" } else { chat.status },
+            model.lang,
           ),
           @views.spacer(weight=1.0),
           @views.text(
@@ -2978,7 +2979,7 @@ fn agents_page(model : Model) -> @moui.View[Msg] {
       session.push(
         row(
           [
-            ui_tag(state),
+            ui_status_tag(state, model.lang),
             ui_meta(
               tr(model.lang, "turns ", "轮次 ") +
               record.turns.to_string() +
@@ -3100,10 +3101,10 @@ fn agents_page(model : Model) -> @moui.View[Msg] {
                   tr(model.lang, "Session ", "会话 ") +
                   index.to_string() +
                   " · " +
-                  record.state,
+                  status_label_in(record.state, model.lang),
                   620.0,
                 ),
-                ui_tag(record.state),
+                ui_status_tag(record.state, model.lang),
                 spacer(weight=1.0),
                 ui_ghost_small(
                   tr(model.lang, "Open", "打开"),
@@ -3198,9 +3199,9 @@ fn inbox_decision_card(
     row(
       [
         ui_dot(status_tone(bucket)),
-        ui_mono(decision.kind.to_upper(), 10.0),
-        ui_tag(decision.status),
-        ui_tag(bucket),
+        ui_mono(decision_kind_label_in(decision.kind, model.lang), 10.0),
+        ui_status_tag(decision.status, model.lang),
+        ui_status_tag(bucket, model.lang),
         spacer(weight=1.0),
         ui_mono(if decision.run_id == "" { "" } else { decision.run_id }, 10.5),
       ],
@@ -3268,7 +3269,10 @@ fn inbox_decision_card(
   if actionable {
     for option in decision.options {
       answers.push(
-        ui_ghost_small(option.name, InboxAnswer(decision.id, option.option_id)),
+        ui_ghost_small(
+          decision_option_label_in(option.option_id, option.name, model.lang),
+          InboxAnswer(decision.id, option.option_id),
+        ),
       )
     }
     answers.push(
@@ -3295,7 +3299,7 @@ fn inbox_decision_card(
         (if decision.option_id == "" {
           ""
         } else {
-          " · " + decision.option_id
+          " · " + decision_option_label_in(decision.option_id, "", model.lang)
         }) +
         (if decision.answer_text == "" {
           ""
@@ -3488,7 +3492,7 @@ fn task_card(model : Model, record : @contracts.TaskRecord) -> @moui.View[Msg] {
       row(
         [
           ui_row_title_wrapped(record.title, 500.0),
-          ui_tag(record.status),
+          ui_task_status_tag(record.status, model.lang),
           spacer(weight=1.0),
           row(actions, spacing=6.0, align=@style.CrossAlign::Center),
         ],
@@ -3550,7 +3554,7 @@ fn run_row(model : Model, record : @contracts.RunRecord) -> @moui.View[Msg] {
           )
           .font(mono_font(11.0, 400))
           .foreground(ui_text_color()),
-          ui_tag(record.status),
+          ui_run_status_tag(record.status, model.lang),
           spacer(weight=1.0),
           ui_ghost_small(tr(model.lang, "Open", "打开"), RunSelect(record.id)),
           ui_ghost_small(
@@ -3596,7 +3600,7 @@ fn run_detail_view(model : Model) -> @moui.View[Msg] {
             )
             .font(ui_font(14.0, 600))
             .foreground(ui_text_color()),
-            ui_tag(run.status),
+            ui_run_status_tag(run.status, model.lang),
             spacer(weight=1.0),
             ui_ghost_small(
               tr(model.lang, "Copy ID", "复制 ID"),
@@ -3664,13 +3668,20 @@ fn run_detail_view(model : Model) -> @moui.View[Msg] {
                 .font(ui_font(13.0, 600))
                 .foreground(ui_text_color()),
                 spacer(weight=1.0),
-                ui_tag(
+                ui_tag_toned(
                   if evidence.passed {
                     tr(model.lang, "passed", "通过")
                   } else if evidence.waived {
                     tr(model.lang, "waived", "已豁免")
                   } else {
                     tr(model.lang, "failed", "失败")
+                  },
+                  if evidence.passed {
+                    ui_success()
+                  } else if evidence.waived {
+                    ui_warning()
+                  } else {
+                    ui_danger()
                   },
                 ),
               ],
@@ -4313,7 +4324,7 @@ fn search_page(model : Model) -> @moui.View[Msg] {
           [
             row(
               [
-                ui_tag(hit.kind),
+                ui_tag(entity_kind_label_in(hit.kind, model.lang)),
                 text(
                   hit.title,
                   width=700.0,

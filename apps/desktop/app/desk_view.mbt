@@ -399,7 +399,10 @@ fn desk_header(
               )
               .font(ui_font(16.0, 650))
               .foreground(ui_text_color()),
-              ui_tag(workroom_status(model)),
+              ui_tag_toned(
+                workroom_status_label(model),
+                workroom_status_tone(model),
+              ),
             ],
             spacing=8.0,
             align=@style.CrossAlign::Center,
@@ -701,7 +704,10 @@ fn desk_output_footer(
         )
         .font(ui_font(11.5, 650))
         .foreground(ui_text_color()),
-        ui_tag(task_review_text(model.lang, task)),
+        ui_tag_toned(
+          task_review_text(model.lang, task),
+          status_tone(task.status),
+        ),
         @views.spacer(weight=1.0),
       ],
       spacing=8.0,

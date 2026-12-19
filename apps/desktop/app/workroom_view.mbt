@@ -89,16 +89,32 @@ fn workroom_clock(value : String) -> String {
 }
 
 ///|
-fn workroom_status(model : Model) -> String {
+/// Display label of the workroom status; host link states already localize
+/// themselves, machine session states go through the shared vocabulary.
+fn workroom_status_label(model : Model) -> String {
   if model.selected_chat != "" && model.chat_session_state != "" {
-    return model.chat_session_state
+    return status_label_in(model.chat_session_state, model.lang)
   }
   if model.agent.state_text != "" {
-    return model.agent.state_text
+    return status_label_in(model.agent.state_text, model.lang)
   }
   match model.agent.session {
-    Some(record) => record.state
+    Some(record) => status_label_in(record.state, model.lang)
     None => model.host.link.label_in(model.lang)
+  }
+}
+
+///|
+fn workroom_status_tone(model : Model) -> @core.Color {
+  if model.selected_chat != "" && model.chat_session_state != "" {
+    return status_tone(model.chat_session_state)
+  }
+  if model.agent.state_text != "" {
+    return status_tone(model.agent.state_text)
+  }
+  match model.agent.session {
+    Some(record) => status_tone(record.state)
+    None => link_tone(model.host.link)
   }
 }
 
@@ -377,7 +393,10 @@ fn workroom_header(
               )
               .font(ui_font(18.0, 650))
               .foreground(ui_text_color()),
-              ui_tag(workroom_status(model)),
+              ui_tag_toned(
+                workroom_status_label(model),
+                workroom_status_tone(model),
+              ),
               @views.spacer(weight=1.0),
               bot_chip,
             ],
@@ -2134,7 +2153,7 @@ fn workroom_detail_rail(
 ) -> @moui.View[Msg] {
   let status_rows : Array[@moui.View[Msg]] = [
     detail_label(tr(model.lang, "Status", "状态")),
-    detail_row(tr(model.lang, "Current", "当前"), workroom_status(model)),
+    detail_row(tr(model.lang, "Current", "当前"), workroom_status_label(model)),
     detail_row(
       tr(model.lang, "Updated", "最近更新"),
       match workroom_updated(model, chat) {
@@ -2249,7 +2268,7 @@ fn workroom_detail_rail(
     detail_row(
       tr(model.lang, "AgentSession", "智能体会话"),
       if model.chat_session_state != "" {
-        model.chat_session_state
+        status_label_in(model.chat_session_state, model.lang)
       } else if session_id == "" {
         tr(model.lang, "none", "无")
       } else {
@@ -2411,7 +2430,7 @@ fn workroom_detail_rail(
       if model.chat_session_state == "" {
         tr(model.lang, "not recorded", "未记录")
       } else {
-        model.chat_session_state
+        status_label_in(model.chat_session_state, model.lang)
       },
     ),
     @views.padding_edges(
@@ -2459,7 +2478,7 @@ fn workroom_detail_rail(
         if bot.status == "" {
           tr(model.lang, "Bot identity", "Bot 身份")
         } else {
-          bot.status
+          status_label_in(bot.status, model.lang)
         },
         true,
         msg=OpenBotDetail(bot.id),

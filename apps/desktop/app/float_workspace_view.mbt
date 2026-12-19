@@ -1381,9 +1381,9 @@ fn float_agent_status(model : Model) -> (String, @core.Color) {
     Some(chat) => {
       let state = float_agent_chat_state(model, chat)
       if state != "" {
-        (state, status_tone(state))
+        (status_label_in(state, model.lang), status_tone(state))
       } else if chat.state != "" {
-        (chat.state, status_tone(chat.state))
+        (status_label_in(chat.state, model.lang), status_tone(chat.state))
       } else {
         (tr(model.lang, "idle", "空闲"), ui_muted())
       }
@@ -1394,7 +1394,7 @@ fn float_agent_status(model : Model) -> (String, @core.Color) {
           if record.state == "" {
             (tr(model.lang, "session", "会话"), ui_muted())
           } else {
-            (record.state, ui_success())
+            (status_label_in(record.state, model.lang), ui_success())
           }
         None => (tr(model.lang, "no session", "无会话"), ui_muted())
       }

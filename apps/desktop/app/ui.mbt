@@ -377,9 +377,10 @@ fn ui_dot(color : @core.Color) -> @moui.View[Msg] {
 }
 
 ///|
-/// Outlined status tag sized to its label, so `waiting_approval` never clips.
-fn ui_tag(label : String) -> @moui.View[Msg] {
-  let tone = status_tone(label)
+/// Outlined tag sized to its label with an explicit tone. Callers that show a
+/// localized label pass the tone of the raw machine state, so translation never
+/// changes the colour.
+fn ui_tag_toned(label : String, tone : @core.Color) -> @moui.View[Msg] {
   @views.container(
     @views.padding_xy(
       @views.text(label, align=@core.TextAlign::TextStart)
@@ -393,6 +394,30 @@ fn ui_tag(label : String) -> @moui.View[Msg] {
     border=Some(ui_edge(tone.multiply_alpha(0.5))),
     padding=0.0,
   )
+}
+
+///|
+/// Outlined status tag sized to its label, so `waiting_approval` never clips.
+fn ui_tag(label : String) -> @moui.View[Msg] {
+  ui_tag_toned(label, status_tone(label))
+}
+
+///|
+/// Status tag for a raw host state token: localized label, raw-state tone.
+fn ui_status_tag(status : String, lang : Lang) -> @moui.View[Msg] {
+  ui_tag_toned(status_label_in(status, lang), status_tone(status))
+}
+
+///|
+/// Task status tag with the acceptance-aware task vocabulary.
+fn ui_task_status_tag(status : String, lang : Lang) -> @moui.View[Msg] {
+  ui_tag_toned(task_status_label_in(status, lang), status_tone(status))
+}
+
+///|
+/// Run status tag.
+fn ui_run_status_tag(status : String, lang : Lang) -> @moui.View[Msg] {
+  ui_tag_toned(run_status_label_in(status, lang), status_tone(status))
 }
 
 ///|
