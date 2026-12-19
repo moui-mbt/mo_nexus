@@ -301,6 +301,55 @@ pub fn chat_message_digest(body : String, body_ref : String) -> String {
   bots_canonical_hash(json_string(if body != "" { body } else { body_ref }))
 }
 
+///|
+/// Visible handoff boundary body for `chat.agent.switch` (ADR-0017 §8.2).
+/// States which old session ended, which new session started in the same Chat,
+/// that permissions were re-evaluated, and what is and is not inherited.
+pub fn chat_agent_switch_boundary_body(
+  from_agent_name : String,
+  from_agent_id : String,
+  from_session_id : String,
+  to_agent_name : String,
+  to_agent_id : String,
+  to_session_id : String,
+  old_permission_snapshot_hash : String,
+  new_permission_snapshot_hash : String,
+) -> String {
+  let from_label = if from_agent_name.trim() != "" {
+    from_agent_name
+  } else {
+    from_agent_id
+  }
+  let to_label = if to_agent_name.trim() != "" {
+    to_agent_name
+  } else {
+    to_agent_id
+  }
+  let body = "智能体交接边界\n" +
+    "旧 AgentSession 已结束：" +
+    from_label +
+    " (" +
+    from_agent_id +
+    ") · " +
+    from_session_id +
+    " · end_reason=agent_switch\n" +
+    "新 AgentSession 已在同一 Chat 开始：" +
+    to_label +
+    " (" +
+    to_agent_id +
+    ") · " +
+    to_session_id +
+    "\n" +
+    "权限已重新评估：" +
+    old_permission_snapshot_hash +
+    " → " +
+    new_permission_snapshot_hash +
+    "\n" +
+    "继承：可见 Chat 聊天记录与摘要、Bot 共享记忆、当前 Project/Workspace 范围\n" +
+    "不继承：旧运行时进程与会话令牌、隐藏上下文与临时工具状态、旧审批、旧权限快照"
+  chat_message_body_bounded(body)
+}
+
 // ---------------------------------------------------------------------------
 // Bot
 // ---------------------------------------------------------------------------

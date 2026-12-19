@@ -1960,3 +1960,548 @@ test "a Bot name belongs to one Bot per org" {
   }
   store.close()
 }
+
+///|
+fn bots_test_switch_target(
+  bot : @contracts.BotRecord,
+  now : String,
+) -> @contracts.AgentRecord {
+  {
+    ..bots_test_agent(bot, "Handoff Worker", now),
+    id: @contracts.new_agent_id(1_004L),
+    runtime_binding: {
+      ..bots_test_binding("sha256:binding-b"),
+      model_profile: "handoff",
+    },
+  }
+}
+
+///|
+fn bots_test_switch_session(
+  chat : @contracts.ChatRecord,
+  target : @contracts.AgentRecord,
+  from_session_id : String,
+  now : String,
+) -> @contracts.AgentSession {
+  @contracts.AgentSession::new(
+    id=@contracts.new_agent_session_id(1_005L),
+    chat_id=chat.id,
+    agent_id=target.id,
+    permission_snapshot_hash="sha256:permission-b",
+    started_at=now,
+    workspace_id="wsp_1",
+    workspace_root="/tmp/ws",
+    handoff_from_session_id=from_session_id,
+    project_id=chat.project_id,
+  )
+}
+
+///|
+fn bots_test_switch_boundary(
+  chat : @contracts.ChatRecord,
+  from_agent : @contracts.AgentRecord,
+  from_session : @contracts.AgentSession,
+  target : @contracts.AgentRecord,
+  to_session : @contracts.AgentSession,
+  boundary_id : String,
+) -> @contracts.ChatMessage {
+  let body = @contracts.chat_agent_switch_boundary_body(
+    from_agent.name,
+    from_agent.id,
+    from_session.id,
+    target.name,
+    target.id,
+    to_session.id,
+    from_session.permission_snapshot_hash,
+    to_session.permission_snapshot_hash,
+  )
+  @contracts.ChatMessage::new(
+    id=@contracts.new_id("msg", 1_006L),
+    chat_id=chat.id,
+    role=@contracts.CHAT_MESSAGE_ROLE_SYSTEM,
+    body_ref=boundary_id,
+    body~,
+    digest=@contracts.chat_message_digest(body, boundary_id),
+    created_at="",
+    actor="host",
+  )
+}
+
+///|
+fn bots_test_active_session(
+  store : MachineStore,
+  chat : @contracts.ChatRecord,
+  agent : @contracts.AgentRecord,
+  runtime_id : String,
+  now : String,
+) -> @contracts.AgentSession raise {
+  let session = match
+    store.start_chat_agent_session(
+      bots_test_session(chat, agent, now),
+      "owner",
+      now,
+    ) {
+    Ok(value) => value
+    Err(message) => fail("start_chat_agent_session failed: " + message)
+  }
+  match
+    store.update_chat_agent_session(
+      session.id,
+      @contracts.AGENT_SESSION_STATE_ACTIVE,
+      runtime_id,
+      "",
+      0,
+      0,
+      now,
+    ) {
+    Ok(value) => value
+    Err(message) => fail("activate AgentSession failed: " + message)
+  }
+}
+
+///|
+test "chat.agent.switch commits ended, switched, started and boundary as one transaction" {
+  let store = bots_test_open()
+  let now = "2026-11-27T03:20:00Z"
+  let (bot, agent, chat) = bots_test_seed(store, now)
+  let target_record = bots_test_switch_target(bot, now)
+  let target = match
+    store.create_agent(target_record, "", "owner", "test", now) {
+    Ok(value) => value
+    Err(message) => fail("create switch target failed: " + message)
+  }
+  let old = bots_test_active_session(store, chat, agent, "agt_old", now)
+  let switch_now = "2026-11-27T03:21:00Z"
+  let new_session = bots_test_switch_session(chat, target, old.id, switch_now)
+  let boundary_id = @contracts.new_handoff_id(1_007L)
+  let boundary = bots_test_switch_boundary(
+    chat,
+    agent,
+    old,
+    target,
+    new_session,
+    boundary_id,
+  )
+  let before = match store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  let switched = match
+    store.switch_chat_agent_session(
+      old.id,
+      new_session,
+      boundary_id,
+      boundary,
+      "owner",
+      "req-switch-1",
+      switch_now,
+    ) {
+    Ok(value) => value
+    Err(message) => fail("switch_chat_agent_session failed: " + message)
+  }
+  let (old_ended, new_started, boundary_record) = switched
+  assert_eq(old_ended.state, @contracts.AGENT_SESSION_STATE_ENDED)
+  assert_eq(
+    old_ended.end_reason,
+    @contracts.AGENT_SESSION_END_REASON_AGENT_SWITCH,
+  )
+  assert_eq(old_ended.ended_at, switch_now)
+  assert_eq(new_started.state, @contracts.AGENT_SESSION_STATE_STARTING)
+  assert_eq(new_started.handoff_from_session_id, old.id)
+  assert_eq(new_started.runtime_session_id, "")
+  assert_eq(boundary_record.actor, "host")
+  assert_true(boundary_record.digest != "")
+  assert_eq(boundary_record.body_ref, boundary_id)
+  let stored_old = match store.get_bot_agent_session(old.id) {
+    Ok(Some(value)) => value
+    Ok(None) => fail("old AgentSession missing")
+    Err(message) => fail("get old AgentSession failed: " + message)
+  }
+  assert_eq(stored_old.state, @contracts.AGENT_SESSION_STATE_ENDED)
+  assert_eq(
+    stored_old.end_reason,
+    @contracts.AGENT_SESSION_END_REASON_AGENT_SWITCH,
+  )
+  let stored_new = match store.get_bot_agent_session(new_session.id) {
+    Ok(Some(value)) => value
+    Ok(None) => fail("new AgentSession missing")
+    Err(message) => fail("get new AgentSession failed: " + message)
+  }
+  assert_eq(stored_new.state, @contracts.AGENT_SESSION_STATE_STARTING)
+  assert_eq(stored_new.handoff_from_session_id, old.id)
+  assert_eq(
+    stored_new.permission_snapshot_hash,
+    "sha256:permission-b",
+  )
+  let stored_boundary = match store.get_chat_message(boundary.id) {
+    Ok(Some(value)) => value
+    Ok(None) => fail("boundary ChatMessage missing")
+    Err(message) => fail("get boundary ChatMessage failed: " + message)
+  }
+  assert_eq(stored_boundary.role, @contracts.CHAT_MESSAGE_ROLE_SYSTEM)
+  assert_eq(stored_boundary.agent_session_id, "")
+  assert_eq(stored_boundary.body_ref, boundary_id)
+  assert_eq(stored_boundary.actor, "host")
+  assert_true(stored_boundary.body.contains("不继承"))
+  assert_true(stored_boundary.body.contains(old.id))
+  assert_true(stored_boundary.body.contains(new_session.id))
+  let session_list = match store.list_chat_agent_sessions(chat.id) {
+    Ok(value) => value
+    Err(message) => fail("list sessions failed: " + message)
+  }
+  assert_eq(session_list.length(), 2)
+  let mut nonterminal = 0
+  for session in session_list {
+    if @bots.agent_session_is_nonterminal(session.state) {
+      nonterminal = nonterminal + 1
+    }
+  }
+  assert_eq(nonterminal, 1)
+  // Event trail: ending update, ended, switched, started, visible boundary.
+  let events = match store.load_events_since(before, 50) {
+    Ok(value) => value
+    Err(message) => fail("load_events_since failed: " + message)
+  }
+  let relevant : Array[@contracts.EventEnvelope] = []
+  for event in events {
+    if event.event_type == @contracts.EVENT_CHAT_AGENT_SESSION_UPDATED ||
+      event.event_type == @contracts.EVENT_CHAT_AGENT_SESSION_ENDED ||
+      event.event_type == @contracts.EVENT_CHAT_AGENT_SWITCHED ||
+      event.event_type == @contracts.EVENT_CHAT_AGENT_SESSION_STARTED ||
+      event.event_type == @contracts.EVENT_CHAT_MESSAGE_APPENDED {
+      relevant.push(event)
+    }
+  }
+  assert_eq(relevant.length(), 5)
+  assert_eq(
+    relevant[0].event_type,
+    @contracts.EVENT_CHAT_AGENT_SESSION_UPDATED,
+  )
+  assert_eq(relevant[1].event_type, @contracts.EVENT_CHAT_AGENT_SESSION_ENDED)
+  assert_eq(relevant[2].event_type, @contracts.EVENT_CHAT_AGENT_SWITCHED)
+  assert_eq(
+    relevant[3].event_type,
+    @contracts.EVENT_CHAT_AGENT_SESSION_STARTED,
+  )
+  assert_eq(relevant[4].event_type, @contracts.EVENT_CHAT_MESSAGE_APPENDED)
+  let base_key = @contracts.chat_agent_switch_idempotency_key(
+    chat.id,
+    old.id,
+    target.id,
+    "req-switch-1",
+  )
+  assert_eq(relevant[2].idempotency_key, base_key)
+  assert_true(relevant[0].seq < relevant[1].seq)
+  assert_true(relevant[1].seq < relevant[2].seq)
+  assert_true(relevant[2].seq < relevant[3].seq)
+  assert_true(relevant[3].seq < relevant[4].seq)
+  for event in relevant {
+    assert_eq(event.subject, @contracts.chat_event_subject(chat.id))
+    assert_eq(event.correlation_id, boundary_id)
+  }
+  assert_false(relevant[0].idempotency_key == relevant[1].idempotency_key)
+  assert_false(relevant[1].idempotency_key == relevant[2].idempotency_key)
+  assert_false(relevant[2].idempotency_key == relevant[3].idempotency_key)
+  assert_false(relevant[3].idempotency_key == relevant[4].idempotency_key)
+  assert_true(
+    relevant[2].payload.stringify().contains(boundary_id) &&
+    relevant[2].payload.stringify().contains(new_session.id) &&
+    relevant[2].payload.stringify().contains(old.id),
+  )
+  assert_eq(
+    match @contracts.chat_agent_session_ended_record(relevant[1].payload) {
+      Some(value) => value.id
+      None => ""
+    },
+    old.id,
+  )
+  // Replay rebuilds the same terminal/starting pair and boundary message.
+  let _ = match store.reconcile_bots_projection() {
+    Ok(_) => ()
+    Err(message) => fail("reconcile failed: " + message)
+  }
+  let replay_old = match store.get_bot_agent_session(old.id) {
+    Ok(Some(value)) => value
+    Ok(None) => fail("old AgentSession missing after replay")
+    Err(message) => fail("replay old failed: " + message)
+  }
+  let replay_new = match store.get_bot_agent_session(new_session.id) {
+    Ok(Some(value)) => value
+    Ok(None) => fail("new AgentSession missing after replay")
+    Err(message) => fail("replay new failed: " + message)
+  }
+  assert_eq(
+    replay_old.to_json().stringify(),
+    stored_old.to_json().stringify(),
+  )
+  assert_eq(
+    replay_new.to_json().stringify(),
+    stored_new.to_json().stringify(),
+  )
+  let replay_boundary = match store.get_chat_message(boundary.id) {
+    Ok(Some(value)) => value
+    Ok(None) => fail("boundary ChatMessage missing after replay")
+    Err(message) => fail("replay boundary failed: " + message)
+  }
+  assert_eq(replay_boundary.body, stored_boundary.body)
+  store.close()
+}
+
+///|
+test "chat.agent.switch requires a different runtime binding and leaves the old session active" {
+  let store = bots_test_open()
+  let now = "2026-11-27T03:30:00Z"
+  let (bot, agent, chat) = bots_test_seed(store, now)
+  let old = bots_test_active_session(store, chat, agent, "agt_old", now)
+  let same_binding_record = {
+    ..bots_test_agent(bot, "Same Binding", now),
+    id: @contracts.new_agent_id(1_008L),
+  }
+  let same_binding = match
+    store.create_agent(same_binding_record, "", "owner", "test", now) {
+    Ok(value) => value
+    Err(message) => fail("create same binding target failed: " + message)
+  }
+  let switch_now = "2026-11-27T03:31:00Z"
+  let new_session = bots_test_switch_session(
+    chat,
+    same_binding,
+    old.id,
+    switch_now,
+  )
+  let boundary_id = @contracts.new_handoff_id(1_009L)
+  let boundary = bots_test_switch_boundary(
+    chat,
+    agent,
+    old,
+    same_binding,
+    new_session,
+    boundary_id,
+  )
+  let before = match store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  match
+    store.switch_chat_agent_session(
+      old.id,
+      new_session,
+      boundary_id,
+      boundary,
+      "owner",
+      "req-switch-same",
+      switch_now,
+    ) {
+    Ok(_) => fail("same runtime binding switch was accepted")
+    Err(message) => assert_true(message.contains("different runtime binding"))
+  }
+  let still_old = match store.get_bot_agent_session(old.id) {
+    Ok(Some(value)) => value
+    Ok(None) => fail("old AgentSession missing")
+    Err(message) => fail("get old failed: " + message)
+  }
+  assert_eq(still_old.state, @contracts.AGENT_SESSION_STATE_ACTIVE)
+  assert_eq(still_old.runtime_session_id, "agt_old")
+  match store.get_bot_agent_session(new_session.id) {
+    Ok(Some(_)) => fail("new AgentSession appeared after refusal")
+    Ok(None) => assert_true(true)
+    Err(message) => fail("get new failed: " + message)
+  }
+  match store.get_chat_message(boundary.id) {
+    Ok(Some(_)) => fail("boundary ChatMessage appeared after refusal")
+    Ok(None) => assert_true(true)
+    Err(message) => fail("get boundary failed: " + message)
+  }
+  let events = match store.load_events_since(before, 200) {
+    Ok(value) => value
+    Err(message) => fail("load events failed: " + message)
+  }
+  assert_eq(events.length(), 0)
+  store.close()
+}
+
+///|
+test "chat.agent.switch refuses a partial transaction key before writing any state" {
+  let store = bots_test_open()
+  let now = "2026-11-27T03:40:00Z"
+  let (bot, agent, chat) = bots_test_seed(store, now)
+  let target = match
+    store.create_agent(bots_test_switch_target(bot, now), "", "owner", "test", now) {
+    Ok(value) => value
+    Err(message) => fail("create target failed: " + message)
+  }
+  let old = bots_test_active_session(store, chat, agent, "agt_old", now)
+  let switch_now = "2026-11-27T03:41:00Z"
+  let new_session = bots_test_switch_session(chat, target, old.id, switch_now)
+  let boundary_id = @contracts.new_handoff_id(1_010L)
+  let boundary = bots_test_switch_boundary(
+    chat,
+    agent,
+    old,
+    target,
+    new_session,
+    boundary_id,
+  )
+  let base_key = @contracts.chat_agent_switch_idempotency_key(
+    chat.id,
+    old.id,
+    target.id,
+    "req-switch-partial",
+  )
+  let seq = match store.last_seq() {
+    Ok(value) => value + 1L
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  let seeded = @contracts.EventEnvelope::new(
+    id=@contracts.new_id("evt", seq),
+    org_id=chat.org_id,
+    event_type="chat.agent.switch.seeded",
+    ts=now,
+    subject=@contracts.chat_event_subject(chat.id),
+    seq~,
+    payload=@contracts.json_object([]),
+    correlation_id=boundary_id,
+    idempotency_key=base_key + "/boundary",
+  )
+  match store.append_bot_event(seeded) {
+    Ok(_) => ()
+    Err(message) => fail("seed event failed: " + message)
+  }
+  match
+    store.switch_chat_agent_session(
+      old.id,
+      new_session,
+      boundary_id,
+      boundary,
+      "owner",
+      "req-switch-partial",
+      switch_now,
+    ) {
+    Ok(_) => fail("partial transaction key was ignored")
+    Err(message) => assert_true(message.contains("already exists"))
+  }
+  let still_old = match store.get_bot_agent_session(old.id) {
+    Ok(Some(value)) => value
+    Ok(None) => fail("old AgentSession missing")
+    Err(message) => fail("get old failed: " + message)
+  }
+  assert_eq(still_old.state, @contracts.AGENT_SESSION_STATE_ACTIVE)
+  match store.get_bot_agent_session(new_session.id) {
+    Ok(Some(_)) => fail("new AgentSession appeared after key conflict")
+    Ok(None) => assert_true(true)
+    Err(message) => fail("get new failed: " + message)
+  }
+  match store.get_chat_message(boundary.id) {
+    Ok(Some(_)) => fail("boundary ChatMessage appeared after key conflict")
+    Ok(None) => assert_true(true)
+    Err(message) => fail("get boundary failed: " + message)
+  }
+  // Nothing else was appended except the seeded key row.
+  assert_eq(
+    match store.last_seq() {
+      Ok(value) => value
+      Err(_) => 0L
+    },
+    seq,
+  )
+  store.close()
+}
+
+///|
+test "chat.agent.switch rejects a starting session and malformed boundary without partial state" {
+  let store = bots_test_open()
+  let now = "2026-11-27T03:50:00Z"
+  let (bot, agent, chat) = bots_test_seed(store, now)
+  let target = match
+    store.create_agent(bots_test_switch_target(bot, now), "", "owner", "test", now) {
+    Ok(value) => value
+    Err(message) => fail("create target failed: " + message)
+  }
+  let starting = match
+    store.start_chat_agent_session(
+      bots_test_session(chat, agent, now),
+      "owner",
+      now,
+    ) {
+    Ok(value) => value
+    Err(message) => fail("start session failed: " + message)
+  }
+  let new_session = bots_test_switch_session(
+    chat,
+    target,
+    starting.id,
+    now,
+  )
+  let boundary_id = @contracts.new_handoff_id(1_011L)
+  let boundary = bots_test_switch_boundary(
+    chat,
+    agent,
+    starting,
+    target,
+    new_session,
+    boundary_id,
+  )
+  match
+    store.switch_chat_agent_session(
+      starting.id,
+      new_session,
+      boundary_id,
+      boundary,
+      "owner",
+      "req-switch-starting",
+      now,
+    ) {
+    Ok(_) => fail("switch from a starting session was accepted")
+    Err(message) => assert_true(message.contains("not active"))
+  }
+  match store.get_bot_agent_session(starting.id) {
+    Ok(Some(value)) => assert_eq(value.state, @contracts.AGENT_SESSION_STATE_STARTING)
+    Ok(None) => fail("starting AgentSession missing")
+    Err(message) => fail("get starting failed: " + message)
+  }
+  // Activate the old session, then pass a boundary whose body_ref does not
+  // match the handoff id. Validation must leave the old session active.
+  let active = match
+    store.update_chat_agent_session(
+      starting.id,
+      @contracts.AGENT_SESSION_STATE_ACTIVE,
+      "agt_old",
+      "",
+      0,
+      0,
+      now,
+    ) {
+    Ok(value) => value
+    Err(message) => fail("activate failed: " + message)
+  }
+  let wrong_boundary = { ..boundary, body_ref: "hnd_other" }
+  match
+    store.switch_chat_agent_session(
+      active.id,
+      new_session,
+      boundary_id,
+      wrong_boundary,
+      "owner",
+      "req-switch-bad-boundary",
+      now,
+    ) {
+    Ok(_) => fail("malformed boundary was accepted")
+    Err(message) => assert_true(message.contains("invalid boundary ChatMessage body_ref"))
+  }
+  match store.get_bot_agent_session(active.id) {
+    Ok(Some(value)) => assert_eq(value.state, @contracts.AGENT_SESSION_STATE_ACTIVE)
+    Ok(None) => fail("active AgentSession missing")
+    Err(message) => fail("get active failed: " + message)
+  }
+  match store.get_bot_agent_session(new_session.id) {
+    Ok(Some(_)) => fail("new AgentSession appeared after malformed boundary")
+    Ok(None) => assert_true(true)
+    Err(message) => fail("get new failed: " + message)
+  }
+  match store.get_chat_message(boundary.id) {
+    Ok(Some(_)) => fail("boundary ChatMessage appeared after malformed boundary")
+    Ok(None) => assert_true(true)
+    Err(message) => fail("get boundary failed: " + message)
+  }
+  store.close()
+}

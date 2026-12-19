@@ -474,6 +474,7 @@ async fn handle_request(
     | @contracts.METHOD_CHAT_CREATE
     | @contracts.METHOD_CHAT_AGENT_SESSION_START
     | @contracts.METHOD_CHAT_AGENT_SESSION_END
+    | @contracts.METHOD_CHAT_AGENT_SWITCH
     | @contracts.METHOD_CHAT_SEND
     | @contracts.METHOD_CHAT_READ
     | @contracts.METHOD_CHAT_STOP

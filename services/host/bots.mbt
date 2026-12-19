@@ -103,6 +103,8 @@ async fn handle_bots_rpc(
       handle_chat_agent_session_start(state, sink, request, client_request_id)
     @contracts.METHOD_CHAT_AGENT_SESSION_END =>
       handle_chat_agent_session_end(state, sink, request, client_request_id)
+    @contracts.METHOD_CHAT_AGENT_SWITCH =>
+      handle_chat_agent_switch(state, sink, request, client_request_id)
     @contracts.METHOD_CHAT_SEND =>
       handle_chat_send(state, sink, request, client_request_id)
     @contracts.METHOD_CHAT_READ =>
@@ -1139,6 +1141,119 @@ fn chat_agent_launch_binding(
 }
 
 ///|
+/// Resolve and verify the Workspace/Worktree range a Chat AgentSession or
+/// Agent switch will launch in. Caller holds `state.mutex`.
+fn chat_session_workspace_root(
+  state : HostState,
+  workspace_id : String,
+  requested_root : String,
+  worktree_id : String,
+) -> Result[String, @contracts.RpcError] {
+  let workspace = match state.store.get_workspace(workspace_id) {
+    Ok(Some(value)) => value
+    Ok(None) => return Err(
+      @contracts.bots_error(
+        @contracts.BOTS_ERR_NOT_FOUND,
+        "Workspace not found: " + workspace_id,
+      ),
+    )
+    Err(message) => return Err(@contracts.bots_error_from_message(message))
+  }
+  if workspace.state != @contracts.WORKSPACE_STATE_AVAILABLE ||
+    workspace.root == "" {
+    return Err(
+      @contracts.bots_error(
+        @contracts.BOTS_ERR_CONFLICT,
+        "Workspace is not available",
+      ),
+    )
+  }
+  let mut session_root = workspace.root
+  if worktree_id != "" {
+    let worktree = match state.store.get_worktree(worktree_id) {
+      Ok(Some(value)) => value
+      Ok(None) => return Err(
+        @contracts.bots_error(
+          @contracts.BOTS_ERR_NOT_FOUND,
+          "Worktree not found: " + worktree_id,
+        ),
+      )
+      Err(message) => return Err(@contracts.bots_error_from_message(message))
+    }
+    if worktree.workspace_id != workspace_id {
+      return Err(
+        @contracts.bots_error(
+          @contracts.BOTS_ERR_CONFLICT,
+          "Worktree does not belong to workspace " + workspace_id,
+        ),
+      )
+    }
+    if worktree.state != @contracts.WORKTREE_STATE_READY {
+      return Err(
+        @contracts.bots_error(
+          @contracts.BOTS_ERR_CONFLICT,
+          "Worktree is not ready: " + worktree.state,
+        ),
+      )
+    }
+    if worktree.path == "" || !worktree.path.has_prefix("/") {
+      return Err(
+        @contracts.bots_error(
+          @contracts.BOTS_ERR_INVALID,
+          "Worktree path must be absolute and non-empty",
+        ),
+      )
+    }
+    if worktree.machine_id != workspace.machine_id {
+      return Err(
+        @contracts.bots_error(
+          @contracts.BOTS_ERR_CONFLICT,
+          "Worktree machine does not match the Workspace machine",
+        ),
+      )
+    }
+    if requested_root != "" && requested_root != worktree.path {
+      return Err(
+        @contracts.bots_error(
+          @contracts.BOTS_ERR_INVALID,
+          "workspace_root does not match the selected worktree",
+        ),
+      )
+    }
+    session_root = worktree.path
+  } else if requested_root != "" && requested_root != workspace.root {
+    return Err(
+      @contracts.bots_error(
+        @contracts.BOTS_ERR_INVALID,
+        "workspace_root does not match the Workspace record",
+      ),
+    )
+  }
+  Ok(session_root)
+}
+
+///|
+/// Drop a runtime prepared for a switch that did not commit (or failed to
+/// activate), then send the switch error.
+async fn chat_switch_abort_runtime(
+  state : HostState,
+  sink : Sink,
+  request : @contracts.RpcRequest,
+  client_request_id : String,
+  runtime_id : String,
+  error : @contracts.RpcError,
+) -> Unit {
+  match bot_runtime_stop(state, runtime_id) {
+    Ok(_) => ()
+    Err(message) =>
+      println(
+        "monexus-host: cannot stop abandoned Agent switch runtime: " + message,
+      )
+  }
+  send_machine_error(state, sink, request, client_request_id, error)
+}
+
+///|
 async fn handle_chat_agent_session_start(
   state : HostState,
   sink : Sink,
@@ -1578,6 +1693,1049 @@ async fn handle_chat_agent_session_start(
       let failed_before = bots_last_seq_or_zero(state)
       let _ = state.store.end_chat_agent_session(
         starting.id,
+        @contracts.AGENT_SESSION_STATE_FAILED,
+        @contracts.AGENT_SESSION_END_REASON_ERROR,
+        "",
+        "",
+        failed_at,
+      )
+      state.sync_bots_events_after(failed_before)
+      state.mutex.release()
+      bots_domain_error(state, sink, request, client_request_id, message)
+    }
+  }
+}
+
+///|
+/// Durable replay for `chat.agent.switch` when the in-memory response cache
+/// no longer holds `client_request_id` (eviction or a host restart). The
+/// committed `chat.agent.switched` event is keyed by chat, old session, target
+/// Agent and client request id; finding it returns the recorded handoff without
+/// preparing a runtime or writing another boundary. Caller holds `state.mutex`.
+fn chat_switch_replay_locked(
+  state : HostState,
+  chat : @contracts.ChatRecord,
+  sessions : Array[@contracts.AgentSession],
+  agent_id : String,
+  client_request_id : String,
+) -> Result[@contracts.ChatAgentSwitchResult?, String] {
+  let target_agent = match state.store.get_agent(agent_id) {
+    Ok(Some(value)) => value
+    Ok(None) => return Ok(None)
+    Err(message) => return Err(message)
+  }
+  for session in sessions {
+    let base_key = @contracts.chat_agent_switch_idempotency_key(
+      chat.id,
+      session.id,
+      target_agent.id,
+      client_request_id,
+    )
+    let found = match state.store.get_bot_event_by_idempotency_key(base_key) {
+      Ok(value) => value
+      Err(message) => return Err(message)
+    }
+    match found {
+      Some(event) => {
+        if event.event_type == @contracts.EVENT_CHAT_AGENT_SWITCHED {
+          let payload = match @contracts.as_object(event.payload) {
+            Some(value) => value
+            None => return Err("malformed chat.agent.switched payload")
+          }
+          let from_id = @contracts.string_field_or(
+            payload,
+            "from_session_id",
+            "",
+          )
+          let to_id = @contracts.string_field_or(payload, "to_session_id", "")
+          let boundary_id = @contracts.string_field_or(
+            payload,
+            "boundary_id",
+            "",
+          )
+          let payload_chat = @contracts.string_field_or(payload, "chat_id", "")
+          let payload_agent = @contracts.string_field_or(
+            payload,
+            "to_agent_id",
+            "",
+          )
+          if payload_chat == chat.id &&
+            payload_agent == target_agent.id &&
+            from_id == session.id &&
+            to_id != "" &&
+            boundary_id != "" {
+            let from_session = match
+              state.store.get_bot_agent_session(from_id) {
+              Ok(Some(value)) => value
+              Ok(None) =>
+                return Err("switch replay AgentSession not found: " + from_id)
+              Err(message) => return Err(message)
+            }
+            let to_session = match state.store.get_bot_agent_session(to_id) {
+              Ok(Some(value)) => value
+              Ok(None) =>
+                return Err("switch replay AgentSession not found: " + to_id)
+              Err(message) => return Err(message)
+            }
+            let old_hash = @contracts.string_field_or(
+              payload,
+              "old_permission_snapshot_hash",
+              "",
+            )
+            let new_hash = @contracts.string_field_or(
+              payload,
+              "new_permission_snapshot_hash",
+              "",
+            )
+            let detail = match state.chat_detail_locked(chat) {
+              Ok(value) => value
+              Err(message) => return Err(message)
+            }
+            return Ok(
+              Some(
+                @contracts.ChatAgentSwitchResult::new(
+                  chat=detail,
+                  from_session~,
+                  to_session~,
+                  agent=target_agent,
+                  boundary_id~,
+                  old_permission_snapshot_hash=old_hash,
+                  new_permission_snapshot_hash=new_hash,
+                ),
+              ),
+            )
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  Ok(None)
+}
+
+///|
+/// ADR-0017 §3.5 `chat.agent.switch`. Resolve the target Agent, validate the
+/// Bot allowlist and different runtime binding, prepare the target runtime
+/// before any canonical commit, then re-evaluate permissions/scope and commit
+/// ended -> switched -> started in one store transaction. Runtime prep failure
+/// or commit failure leaves the old AgentSession active and discards the
+/// prepared runtime.
+async fn handle_chat_agent_switch(
+  state : HostState,
+  sink : Sink,
+  request : @contracts.RpcRequest,
+  client_request_id : String,
+) -> Unit {
+  let chat_id = match @contracts.chat_id_param(request.params) {
+    Ok(value) => value
+    Err(message) => {
+      bots_param_error(state, sink, request, client_request_id, message)
+      return
+    }
+  }
+  let agent_id = match @contracts.chat_filter_runtime(request.params) {
+    value if value != "" => value
+    _ => {
+      bots_param_error(state, sink, request, client_request_id, "missing agent_id")
+      return
+    }
+  }
+  let workspace_id = @contracts.chat_scope_param(request.params)
+  if workspace_id == "" {
+    bots_param_error(state, sink, request, client_request_id, "missing workspace_id")
+    return
+  }
+  let requested_root = @contracts.chat_workspace_root_param(request.params)
+  let worktree_id = @contracts.chat_worktree_id_param(request.params)
+  let now_ms = @async.now()
+  let now = @contracts.format_rfc3339(now_ms)
+
+  state.mutex.acquire()
+  let chat = match state.store.get_chat(chat_id) {
+    Ok(Some(value)) => value
+    Ok(None) => {
+      state.mutex.release()
+      send_machine_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        @contracts.bots_error(
+          @contracts.BOTS_ERR_NOT_FOUND,
+          "Chat not found: " + chat_id,
+        ),
+      )
+      return
+    }
+    Err(message) => {
+      state.mutex.release()
+      bots_domain_error(state, sink, request, client_request_id, message)
+      return
+    }
+  }
+  if chat.state != @contracts.CHAT_STATE_ACTIVE {
+    state.mutex.release()
+    send_machine_error(
+      state,
+      sink,
+      request,
+      client_request_id,
+      @contracts.bots_error(@contracts.BOTS_ERR_CONFLICT, "Chat is archived"),
+    )
+    return
+  }
+  let existing_sessions = match state.store.list_chat_agent_sessions(chat.id) {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      bots_domain_error(state, sink, request, client_request_id, message)
+      return
+    }
+  }
+  let replayed = match
+    chat_switch_replay_locked(
+      state,
+      chat,
+      existing_sessions,
+      agent_id,
+      client_request_id,
+    ) {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      bots_domain_error(state, sink, request, client_request_id, message)
+      return
+    }
+  }
+  match replayed {
+    Some(result) => {
+      state.mutex.release()
+      send_machine_result(
+        state,
+        sink,
+        request,
+        client_request_id,
+        @contracts.chat_agent_switch_result(result),
+      )
+      return
+    }
+    None => ()
+  }
+  let from_session = match bots_active_session_of(existing_sessions) {
+    Some(value) => value
+    None => {
+      state.mutex.release()
+      send_machine_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        @contracts.bots_error(
+          @contracts.BOTS_ERR_CONFLICT,
+          "Chat has no active AgentSession to switch",
+        ),
+      )
+      return
+    }
+  }
+  if from_session.state != @contracts.AGENT_SESSION_STATE_ACTIVE &&
+    from_session.state != @contracts.AGENT_SESSION_STATE_WAITING {
+    state.mutex.release()
+    send_machine_error(
+      state,
+      sink,
+      request,
+      client_request_id,
+      @contracts.bots_error(
+        @contracts.BOTS_ERR_CONFLICT,
+        "AgentSession is not active: " + from_session.state,
+      ),
+    )
+    return
+  }
+  let from_agent = match state.store.get_agent(from_session.agent_id) {
+    Ok(Some(value)) => value
+    Ok(None) => {
+      state.mutex.release()
+      send_machine_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        @contracts.bots_error(
+          @contracts.BOTS_ERR_NOT_FOUND,
+          "Agent not found: " + from_session.agent_id,
+        ),
+      )
+      return
+    }
+    Err(message) => {
+      state.mutex.release()
+      bots_domain_error(state, sink, request, client_request_id, message)
+      return
+    }
+  }
+  let target_agent = match state.store.get_agent(agent_id) {
+    Ok(Some(value)) => value
+    Ok(None) => {
+      state.mutex.release()
+      send_machine_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        @contracts.bots_error(
+          @contracts.BOTS_ERR_NOT_FOUND,
+          "Agent not found: " + agent_id,
+        ),
+      )
+      return
+    }
+    Err(message) => {
+      state.mutex.release()
+      bots_domain_error(state, sink, request, client_request_id, message)
+      return
+    }
+  }
+  let bot = match state.store.get_bot(target_agent.bot_id) {
+    Ok(Some(value)) => value
+    Ok(None) => {
+      state.mutex.release()
+      send_machine_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        @contracts.bots_error(
+          @contracts.BOTS_ERR_NOT_FOUND,
+          "Bot not found: " + target_agent.bot_id,
+        ),
+      )
+      return
+    }
+    Err(message) => {
+      state.mutex.release()
+      bots_domain_error(state, sink, request, client_request_id, message)
+      return
+    }
+  }
+  if bot.state != @contracts.BOT_STATE_ACTIVE {
+    state.mutex.release()
+    send_machine_error(
+      state,
+      sink,
+      request,
+      client_request_id,
+      @contracts.bots_error(
+        @contracts.BOTS_ERR_CONFLICT,
+        "Bot is not active: " + bot.state,
+      ),
+    )
+    return
+  }
+  if from_agent.bot_id != bot.id {
+    state.mutex.release()
+    send_machine_error(
+      state,
+      sink,
+      request,
+      client_request_id,
+      @contracts.bots_error(
+        @contracts.BOTS_ERR_CONFLICT,
+        "target Agent belongs to a different Bot than the current Agent",
+      ),
+    )
+    return
+  }
+  if target_agent.id == from_agent.id {
+    state.mutex.release()
+    send_machine_error(
+      state,
+      sink,
+      request,
+      client_request_id,
+      @contracts.bots_error(
+        @contracts.BOTS_ERR_CONFLICT,
+        "target Agent must be a different Agent from the current Agent",
+      ),
+    )
+    return
+  }
+  if target_agent.state != @contracts.AGENT_LIFECYCLE_ACTIVE {
+    state.mutex.release()
+    send_machine_error(
+      state,
+      sink,
+      request,
+      client_request_id,
+      @contracts.bots_error(
+        @contracts.BOTS_ERR_CONFLICT,
+        "target Agent is not active: " + target_agent.state,
+      ),
+    )
+    return
+  }
+  if target_agent.runtime_binding.same_as(from_agent.runtime_binding) {
+    state.mutex.release()
+    send_machine_error(
+      state,
+      sink,
+      request,
+      client_request_id,
+      @contracts.bots_error(
+        @contracts.BOTS_ERR_CONFLICT,
+        "target Agent runtime binding must differ from the current Agent; choose an Agent with a different runtime binding",
+      ),
+    )
+    return
+  }
+  if bot.software_allowlist.length() > 0 &&
+    !bot.software_allowlist.contains(target_agent.runtime_binding.software_id) {
+    state.mutex.release()
+    send_machine_error(
+      state,
+      sink,
+      request,
+      client_request_id,
+      @contracts.bots_error(
+        @contracts.BOTS_ERR_INVALID,
+        "Agent software is not in the Bot allowlist: " +
+        target_agent.runtime_binding.software_id,
+      ),
+    )
+    return
+  }
+  let session_root = match
+    chat_session_workspace_root(state, workspace_id, requested_root, worktree_id) {
+    Ok(value) => value
+    Err(error) => {
+      state.mutex.release()
+      send_machine_error(state, sink, request, client_request_id, error)
+      return
+    }
+  }
+  let participants = match state.store.list_chat_participants(chat.id) {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      bots_domain_error(state, sink, request, client_request_id, message)
+      return
+    }
+  }
+  if !@bots.chat_has_active_bot_participant(chat.id, bot.id, participants) {
+    state.mutex.release()
+    send_machine_error(
+      state,
+      sink,
+      request,
+      client_request_id,
+      @contracts.bots_error(
+        @contracts.BOTS_ERR_CONFLICT,
+        "target Agent Bot is not an active Chat participant",
+      ),
+    )
+    return
+  }
+  let memberships = if chat.project_id == "" {
+    []
+  } else {
+    match state.store.list_project_memberships(chat.project_id) {
+      Ok(value) => value
+      Err(message) => {
+        state.mutex.release()
+        bots_domain_error(state, sink, request, client_request_id, message)
+        return
+      }
+    }
+  }
+  let permissions = match
+    bots_permission_snapshot(bot, target_agent, chat.project_id, memberships) {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      send_machine_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        @contracts.bots_error(@contracts.BOTS_ERR_UNAUTHORIZED, message),
+      )
+      return
+    }
+  }
+  let permission_hash = @contracts.bots_permission_set_hash(permissions)
+  let boundary_id = @contracts.new_handoff_id(now_ms)
+  let pending = @contracts.AgentSession::new(
+    id=bots_new_session_id(now_ms),
+    chat_id=chat.id,
+    agent_id=target_agent.id,
+    permission_snapshot_hash=permission_hash,
+    started_at=now,
+    handoff_from_session_id=from_session.id,
+    project_id=chat.project_id,
+    workspace_id~,
+    workspace_root=session_root,
+    worktree_id~,
+  )
+  state.mutex.release()
+
+  // Runtime preparation precedes the canonical commit. If it fails, the old
+  // AgentSession stays active and no switch event or boundary is written.
+  let mode = if agent_runtime_uses_acp(target_agent) {
+    @contracts.AGENT_MODE_ACP
+  } else {
+    @contracts.AGENT_MODE_STDOUT
+  }
+  let (launch_command, launch_args) = chat_agent_launch_binding(target_agent)
+  let runtime_request_id = "chat-switch-" + pending.id
+  let start_params = @contracts.agent_start_params(
+    runtime_request_id,
+    target_agent.id,
+    mode,
+    launch_command,
+    launch_args,
+    session_root,
+    workspace_id,
+    worktree_id,
+    "",
+    4_096,
+    Map([]),
+  )
+  let runtime = match
+    bot_runtime_start(
+      state,
+      pending.id,
+      start_params,
+      runtime_request_id,
+      chat_session_id=pending.id,
+    ) {
+    Ok(value) => value
+    Err(message) => {
+      send_machine_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        @contracts.bots_error(
+          @contracts.BOTS_ERR_INTERNAL,
+          "runtime start failed: " + message,
+        ),
+      )
+      return
+    }
+  }
+
+  // Revalidate under the host lock after async preparation so a concurrent
+  // stop, project change or workspace move cannot commit a stale handoff.
+  let commit_now = @contracts.format_rfc3339(@async.now())
+  state.mutex.acquire()
+  let chat_now = match state.store.get_chat(chat_id) {
+    Ok(Some(value)) => value
+    Ok(None) => {
+      state.mutex.release()
+      chat_switch_abort_runtime(
+        state,
+        sink,
+        request,
+        client_request_id,
+        runtime.id,
+        @contracts.bots_error(
+          @contracts.BOTS_ERR_CONFLICT,
+          "Chat disappeared during Agent switch preparation",
+        ),
+      )
+      return
+    }
+    Err(message) => {
+      state.mutex.release()
+      chat_switch_abort_runtime(
+        state,
+        sink,
+        request,
+        client_request_id,
+        runtime.id,
+        @contracts.bots_error_from_message(message),
+      )
+      return
+    }
+  }
+  if chat_now.state != @contracts.CHAT_STATE_ACTIVE {
+    state.mutex.release()
+    chat_switch_abort_runtime(
+      state,
+      sink,
+      request,
+      client_request_id,
+      runtime.id,
+      @contracts.bots_error(@contracts.BOTS_ERR_CONFLICT, "Chat is archived"),
+    )
+    return
+  }
+  if chat_now.project_id != pending.project_id {
+    state.mutex.release()
+    chat_switch_abort_runtime(
+      state,
+      sink,
+      request,
+      client_request_id,
+      runtime.id,
+      @contracts.bots_error(
+        @contracts.BOTS_ERR_CONFLICT,
+        "Chat project scope changed during Agent switch preparation",
+      ),
+    )
+    return
+  }
+  let sessions_now = match state.store.list_chat_agent_sessions(chat_now.id) {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      chat_switch_abort_runtime(
+        state,
+        sink,
+        request,
+        client_request_id,
+        runtime.id,
+        @contracts.bots_error_from_message(message),
+      )
+      return
+    }
+  }
+  let still_active = match bots_active_session_of(sessions_now) {
+    Some(session) =>
+      session.id == from_session.id &&
+      (session.state == @contracts.AGENT_SESSION_STATE_ACTIVE ||
+        session.state == @contracts.AGENT_SESSION_STATE_WAITING)
+    None => false
+  }
+  if !still_active {
+    state.mutex.release()
+    chat_switch_abort_runtime(
+      state,
+      sink,
+      request,
+      client_request_id,
+      runtime.id,
+      @contracts.bots_error(
+        @contracts.BOTS_ERR_CONFLICT,
+        "Chat AgentSession changed during Agent switch preparation",
+      ),
+    )
+    return
+  }
+  let from_session_now = match state.store.get_bot_agent_session(from_session.id) {
+    Ok(Some(value)) => value
+    Ok(None) => {
+      state.mutex.release()
+      chat_switch_abort_runtime(
+        state,
+        sink,
+        request,
+        client_request_id,
+        runtime.id,
+        @contracts.bots_error(
+          @contracts.BOTS_ERR_CONFLICT,
+          "AgentSession changed during Agent switch preparation",
+        ),
+      )
+      return
+    }
+    Err(message) => {
+      state.mutex.release()
+      chat_switch_abort_runtime(
+        state,
+        sink,
+        request,
+        client_request_id,
+        runtime.id,
+        @contracts.bots_error_from_message(message),
+      )
+      return
+    }
+  }
+  let target_now = match state.store.get_agent(target_agent.id) {
+    Ok(Some(value)) => value
+    Ok(None) => {
+      state.mutex.release()
+      chat_switch_abort_runtime(
+        state,
+        sink,
+        request,
+        client_request_id,
+        runtime.id,
+        @contracts.bots_error(
+          @contracts.BOTS_ERR_NOT_FOUND,
+          "Agent not found: " + target_agent.id,
+        ),
+      )
+      return
+    }
+    Err(message) => {
+      state.mutex.release()
+      chat_switch_abort_runtime(
+        state,
+        sink,
+        request,
+        client_request_id,
+        runtime.id,
+        @contracts.bots_error_from_message(message),
+      )
+      return
+    }
+  }
+  let from_agent_now = match state.store.get_agent(from_session_now.agent_id) {
+    Ok(Some(value)) => value
+    Ok(None) => {
+      state.mutex.release()
+      chat_switch_abort_runtime(
+        state,
+        sink,
+        request,
+        client_request_id,
+        runtime.id,
+        @contracts.bots_error(
+          @contracts.BOTS_ERR_NOT_FOUND,
+          "Agent not found: " + from_session_now.agent_id,
+        ),
+      )
+      return
+    }
+    Err(message) => {
+      state.mutex.release()
+      chat_switch_abort_runtime(
+        state,
+        sink,
+        request,
+        client_request_id,
+        runtime.id,
+        @contracts.bots_error_from_message(message),
+      )
+      return
+    }
+  }
+  let bot_now = match state.store.get_bot(target_now.bot_id) {
+    Ok(Some(value)) => value
+    Ok(None) => {
+      state.mutex.release()
+      chat_switch_abort_runtime(
+        state,
+        sink,
+        request,
+        client_request_id,
+        runtime.id,
+        @contracts.bots_error(
+          @contracts.BOTS_ERR_NOT_FOUND,
+          "Bot not found: " + target_now.bot_id,
+        ),
+      )
+      return
+    }
+    Err(message) => {
+      state.mutex.release()
+      chat_switch_abort_runtime(
+        state,
+        sink,
+        request,
+        client_request_id,
+        runtime.id,
+        @contracts.bots_error_from_message(message),
+      )
+      return
+    }
+  }
+  if bot_now.state != @contracts.BOT_STATE_ACTIVE ||
+    target_now.state != @contracts.AGENT_LIFECYCLE_ACTIVE ||
+    from_agent_now.bot_id != bot_now.id ||
+    target_now.id == from_agent_now.id ||
+    target_now.runtime_binding.same_as(from_agent_now.runtime_binding) {
+    state.mutex.release()
+    chat_switch_abort_runtime(
+      state,
+      sink,
+      request,
+      client_request_id,
+      runtime.id,
+      @contracts.bots_error(
+        @contracts.BOTS_ERR_CONFLICT,
+        "target Agent no longer qualifies for Agent switch preparation",
+      ),
+    )
+    return
+  }
+  if bot_now.software_allowlist.length() > 0 &&
+    !bot_now.software_allowlist.contains(target_now.runtime_binding.software_id) {
+    state.mutex.release()
+    chat_switch_abort_runtime(
+      state,
+      sink,
+      request,
+      client_request_id,
+      runtime.id,
+      @contracts.bots_error(
+        @contracts.BOTS_ERR_INVALID,
+        "Agent software is not in the Bot allowlist: " +
+        target_now.runtime_binding.software_id,
+      ),
+    )
+    return
+  }
+  let session_root_now = match
+    chat_session_workspace_root(state, workspace_id, requested_root, worktree_id) {
+    Ok(value) => value
+    Err(error) => {
+      state.mutex.release()
+      chat_switch_abort_runtime(
+        state,
+        sink,
+        request,
+        client_request_id,
+        runtime.id,
+        error,
+      )
+      return
+    }
+  }
+  if session_root_now != pending.workspace_root {
+    state.mutex.release()
+    chat_switch_abort_runtime(
+      state,
+      sink,
+      request,
+      client_request_id,
+      runtime.id,
+      @contracts.bots_error(
+        @contracts.BOTS_ERR_CONFLICT,
+        "Workspace scope changed during Agent switch preparation",
+      ),
+    )
+    return
+  }
+  let participants_now = match state.store.list_chat_participants(chat_now.id) {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      chat_switch_abort_runtime(
+        state,
+        sink,
+        request,
+        client_request_id,
+        runtime.id,
+        @contracts.bots_error_from_message(message),
+      )
+      return
+    }
+  }
+  if !@bots.chat_has_active_bot_participant(
+    chat_now.id,
+    bot_now.id,
+    participants_now,
+  ) {
+    state.mutex.release()
+    chat_switch_abort_runtime(
+      state,
+      sink,
+      request,
+      client_request_id,
+      runtime.id,
+      @contracts.bots_error(
+        @contracts.BOTS_ERR_CONFLICT,
+        "target Agent Bot is not an active Chat participant",
+      ),
+    )
+    return
+  }
+  let memberships_now = if chat_now.project_id == "" {
+    []
+  } else {
+    match state.store.list_project_memberships(chat_now.project_id) {
+      Ok(value) => value
+      Err(message) => {
+        state.mutex.release()
+        chat_switch_abort_runtime(
+          state,
+          sink,
+          request,
+          client_request_id,
+          runtime.id,
+          @contracts.bots_error_from_message(message),
+        )
+        return
+      }
+    }
+  }
+  let permissions_now = match
+    bots_permission_snapshot(
+      bot_now,
+      target_now,
+      chat_now.project_id,
+      memberships_now,
+    ) {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      chat_switch_abort_runtime(
+        state,
+        sink,
+        request,
+        client_request_id,
+        runtime.id,
+        @contracts.bots_error(@contracts.BOTS_ERR_UNAUTHORIZED, message),
+      )
+      return
+    }
+  }
+  let new_hash = @contracts.bots_permission_set_hash(permissions_now)
+  let old_hash = from_session_now.permission_snapshot_hash
+  let pending_commit = {
+    ..pending,
+    project_id: chat_now.project_id,
+    workspace_root: session_root_now,
+    permission_snapshot_hash: new_hash,
+    updated_at: commit_now,
+  }
+  let boundary_body = @contracts.chat_agent_switch_boundary_body(
+    from_agent_now.name,
+    from_agent_now.id,
+    from_session_now.id,
+    target_now.name,
+    target_now.id,
+    pending.id,
+    old_hash,
+    new_hash,
+  )
+  let boundary_message = @contracts.ChatMessage::new(
+    id=bots_new_message_id(@async.now()),
+    chat_id=chat_now.id,
+    role=@contracts.CHAT_MESSAGE_ROLE_SYSTEM,
+    body_ref=boundary_id,
+    body=boundary_body,
+    digest=@contracts.chat_message_digest(boundary_body, boundary_id),
+    agent_session_id="",
+    created_at=commit_now,
+    actor="host",
+  )
+  let before = match state.store.last_seq() {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      chat_switch_abort_runtime(
+        state,
+        sink,
+        request,
+        client_request_id,
+        runtime.id,
+        @contracts.bots_error_from_message(message),
+      )
+      return
+    }
+  }
+  let committed = match state.store.switch_chat_agent_session(
+    from_session_now.id,
+    pending_commit,
+    boundary_id,
+    boundary_message,
+    "owner",
+    client_request_id,
+    commit_now,
+  ) {
+    Ok(value) => {
+      state.sync_bots_events_after(before)
+      state.mutex.release()
+      value
+    }
+    Err(message) => {
+      state.mutex.release()
+      chat_switch_abort_runtime(
+        state,
+        sink,
+        request,
+        client_request_id,
+        runtime.id,
+        @contracts.bots_error_from_message(message),
+      )
+      return
+    }
+  }
+  let (old_ended, new_started, _boundary_record) = committed
+
+  // The canonical switch is committed. Stop the previous runtime, then bind
+  // the prepared runtime id to the new canonical session.
+  let old_runtime_id = old_ended.runtime_session_id
+  if old_runtime_id != "" {
+    state.mutex.acquire()
+    let old_runtime_present = state.agent_sessions.contains(old_runtime_id)
+    state.mutex.release()
+    if old_runtime_present {
+      match bot_runtime_stop(state, old_runtime_id) {
+        Ok(_) => ()
+        Err(message) =>
+          println(
+            "monexus-host: cannot stop previous Agent runtime during switch: " +
+            message,
+          )
+      }
+    }
+  }
+  let active_at = @contracts.format_rfc3339(@async.now())
+  state.mutex.acquire()
+  let active_before = bots_last_seq_or_zero(state)
+  let active_result = state.store.update_chat_agent_session(
+    new_started.id,
+    @contracts.AGENT_SESSION_STATE_ACTIVE,
+    runtime.id,
+    "",
+    0,
+    0,
+    active_at,
+  )
+  state.sync_bots_events_after(active_before)
+  state.mutex.release()
+  match active_result {
+    Ok(active_record) => {
+      state.mutex.acquire()
+      let detail_result = match state.store.get_chat(chat_id) {
+        Ok(Some(chat_final)) => state.chat_detail_locked(chat_final)
+        Ok(None) => Err("Chat not found: " + chat_id)
+        Err(message) => Err(message)
+      }
+      state.mutex.release()
+      match detail_result {
+        Ok(detail) =>
+          send_machine_result(
+            state,
+            sink,
+            request,
+            client_request_id,
+            @contracts.chat_agent_switch_result(
+              @contracts.ChatAgentSwitchResult::new(
+                chat=detail,
+                from_session=old_ended,
+                to_session=active_record,
+                agent=target_now,
+                boundary_id~,
+                old_permission_snapshot_hash=old_hash,
+                new_permission_snapshot_hash=new_hash,
+              ),
+            ),
+          )
+        Err(message) =>
+          bots_domain_error(state, sink, request, client_request_id, message)
+      }
+    }
+    Err(message) => {
+      match bot_runtime_stop(state, runtime.id) {
+        Ok(_) => ()
+        Err(stop_message) =>
+          println(
+            "monexus-host: cannot stop prepared Agent switch runtime: " +
+            stop_message,
+          )
+      }
+      let failed_at = @contracts.format_rfc3339(@async.now())
+      state.mutex.acquire()
+      let failed_before = bots_last_seq_or_zero(state)
+      let _ = state.store.end_chat_agent_session(
+        new_started.id,
         @contracts.AGENT_SESSION_STATE_FAILED,
         @contracts.AGENT_SESSION_END_REASON_ERROR,
         "",

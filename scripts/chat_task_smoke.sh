@@ -13,7 +13,9 @@
 # global and bot_id-scoped recent projection, a stale base_version refused),
 # Bot shared memory (bot.memory.read/write, base_digest conflict, injection
 # into the Bot Agent session, diff Artifact, surviving a host restart),
-# and the records surviving a host restart.
+# atomic chat.agent.switch handoff (runtime prep, same-binding rejection,
+# visible boundary, correlated canonical events, idempotent retry, new runtime
+# reply), and the records surviving a host restart.
 #
 # Usage:
 #   bash scripts/chat_task_smoke.sh
@@ -72,6 +74,17 @@ check() { # label jq filter json
     fail "$1" "$3"
   fi
 }
+check_args() { # label jq filter json jq --arg args...
+  local label="$1"
+  local filter="$2"
+  local json="$3"
+  shift 3
+  if printf '%s' "$json" | jq -e "$@" "(.result // .) | $filter" >/dev/null 2>&1; then
+    pass "$label"
+  else
+    fail "$label" "$json"
+  fi
+}
 
 if [ ! -x "$HOST_BIN" ]; then
   printf 'host binary missing: %s\nrun: moon build --target native\n' "$HOST_BIN" >&2
@@ -104,7 +117,8 @@ WS_ROOT_RESOLVED="$(pick "$WS" 'workspace.root')"
 
 BOT="$(rpc bot.create "$(jq -cn --arg id "$BOT_ID" \
   '{bot:{id:$id,org_id:"org_local",name:"W4 smoke",
-    create_policy:"auto",software_allowlist:["mock-agent"],state:"active"},
+    create_policy:"auto",software_allowlist:["mock-agent"],
+    permission_ceiling:["repo:read"],state:"active"},
     actor:"owner",source:"w4-smoke"}')")"
 check "bot.create makes the Bot" ".bot.id == \"$BOT_ID\"" "$BOT"
 
@@ -116,8 +130,8 @@ AGENT="$(rpc bot.agent.create "$(jq -cn --arg bot "$BOT_ID" \
   --arg id "$AGENT_ID" --argjson binding "$BINDING" \
   '{bot_id:$bot,agent:{id:$id,org_id:"org_local",bot_id:$bot,
     name:"W4 Agent",specialty:"",tags:[],runtime_binding:$binding,
-    permission_scope:[],state:"active",created_at:"",updated_at:"",
-    retired_at:""},actor:"owner",source:"w4-smoke"}')")"
+    permission_scope:["repo:read"],state:"active",created_at:"",
+    updated_at:"",retired_at:""},actor:"owner",source:"w4-smoke"}')")"
 check "bot.agent.create makes the mock Agent" ".agent.id == \"$AGENT_ID\"" "$AGENT"
 
 CHAT="$(rpc chat.create "$(jq -cn --arg bot "$BOT_ID" --arg id "$CHAT_ID" \
@@ -346,6 +360,170 @@ if printf '%s' "$STALE" | grep -q 'changed to version 2'; then
   pass "a stale base_version is refused"
 else
   fail "a stale base_version is refused" "$STALE"
+fi
+
+# ADR-0017 §3.5: chat.agent.switch prepares the target runtime before commit,
+# ends the old session, records a visible handoff boundary, starts one new
+# session, and never lets two sessions stay active. A target with the same
+# runtime binding is refused before touching the old session.
+AGENT2_ID="agw_${SUFFIX%0}1"
+AGENT_SAME_ID="agw_${SUFFIX%0}2"
+BINDING2="$(jq -cn --arg cmd "$NODE_BIN" --arg script "$MOCK_ACP" \
+  '{software_id:"mock-agent",adapter_id:"mock-acp",launch_kind:"acp",
+    command:$cmd,args:[$script],model_profile:"handoff",tools:[],skills:[],
+    version:"0.1.0-smoke",hash:"sha256:w4-smoke-handoff"}')"
+AGENT2="$(rpc bot.agent.create "$(jq -cn --arg bot "$BOT_ID" \
+  --arg id "$AGENT2_ID" --argjson binding "$BINDING2" \
+  '{bot_id:$bot,agent:{id:$id,org_id:"org_local",bot_id:$bot,
+    name:"W4 Handoff Agent",specialty:"",tags:[],runtime_binding:$binding,
+    permission_scope:[],state:"active",created_at:"",updated_at:"",
+    retired_at:""},actor:"owner",source:"w4-smoke"}')")"
+check "bot.agent.create makes the distinct-binding handoff Agent" \
+  ".agent.id == \"$AGENT2_ID\"" "$AGENT2"
+AGENT_SAME="$(rpc bot.agent.create "$(jq -cn --arg bot "$BOT_ID" \
+  --arg id "$AGENT_SAME_ID" --argjson binding "$BINDING" \
+  '{bot_id:$bot,agent:{id:$id,org_id:"org_local",bot_id:$bot,
+    name:"W4 Same Binding",specialty:"",tags:[],runtime_binding:$binding,
+    permission_scope:["repo:read"],state:"active",created_at:"",
+    updated_at:"",retired_at:""},actor:"owner",source:"w4-smoke"}')")"
+check "bot.agent.create makes the same-binding rejection Agent" \
+  ".agent.id == \"$AGENT_SAME_ID\"" "$AGENT_SAME"
+
+SWITCH_SAME_PARAMS="$(jq -cn --arg chat "$CHAT_ID" \
+  --arg agent "$AGENT_SAME_ID" --arg ws "$WS_ID" \
+  --arg root "$WS_ROOT_RESOLVED" \
+  '{client_request_id:"cid_w4_switch_same",chat_id:$chat,agent_id:$agent,
+    workspace_id:$ws,workspace_root:$root,worktree_id:""}')"
+SWITCH_SAME="$(rpc chat.agent.switch "$SWITCH_SAME_PARAMS")"
+if printf '%s' "$SWITCH_SAME" | grep -q 'different runtime binding'; then
+  pass "a same-binding target Agent is refused before commit"
+else
+  fail "a same-binding target Agent is refused before commit" "$SWITCH_SAME"
+fi
+GET_AFTER_SAME="$(rpc chat.get "$(jq -cn --arg chat "$CHAT_ID" \
+  '{chat_id:$chat}')")"
+check "a rejected switch leaves the old AgentSession active" \
+  '.chat.state == "active" and .agent.id == "'"$AGENT_ID"'" and
+   .active_agent_session.id == "'"$SID"'" and .active_agent_session.state == "active"' \
+  "$GET_AFTER_SAME"
+
+SWITCH_PARAMS="$(jq -cn --arg chat "$CHAT_ID" --arg agent "$AGENT2_ID" \
+  --arg ws "$WS_ID" --arg root "$WS_ROOT_RESOLVED" \
+  '{client_request_id:"cid_w4_switch_1",chat_id:$chat,agent_id:$agent,
+    workspace_id:$ws,workspace_root:$root,worktree_id:""}')"
+SWITCH="$(rpc chat.agent.switch "$SWITCH_PARAMS")"
+check "chat.agent.switch commits the handoff and activates the new runtime" \
+  '(.boundary_id | startswith("hnd_")) and
+   .from_session.id == "'"$SID"'" and .from_session.state == "ended" and
+   .from_session.end_reason == "agent_switch" and
+   .to_session.id != "'"$SID"'" and .to_session.state == "active" and
+   .to_session.agent_id == "'"$AGENT2_ID"'" and
+   .to_session.handoff_from_session_id == "'"$SID"'" and
+   .to_session.workspace_id == "'"$WS_ID"'" and
+   .to_session.runtime_session_id != "" and
+   .agent.id == "'"$AGENT2_ID"'" and
+   .old_permission_snapshot_hash == .from_session.permission_snapshot_hash and
+   .new_permission_snapshot_hash == .to_session.permission_snapshot_hash and
+   .new_permission_snapshot_hash != .old_permission_snapshot_hash' "$SWITCH"
+BOUNDARY_ID="$(pick "$SWITCH" 'boundary_id')"
+TO_SID="$(pick "$SWITCH" 'to_session.id')"
+GET_SWITCHED="$(rpc chat.get "$(jq -cn --arg chat "$CHAT_ID" \
+  '{chat_id:$chat}')")"
+check "chat.get binds the Chat to the handoff Agent and one active session" \
+  '.agent.id == "'"$AGENT2_ID"'" and
+   .active_agent_session.id == "'"$TO_SID"'" and
+   .active_agent_session.state == "active" and
+   .active_agent_session.agent_id == "'"$AGENT2_ID"'" and
+   .active_agent_session.handoff_from_session_id == "'"$SID"'"' \
+  "$GET_SWITCHED"
+MSGS_SWITCHED="$(rpc chat.messages "$(jq -cn --arg chat "$CHAT_ID" \
+  '{chat_id:$chat,after:"",limit:50}')")"
+check "chat.messages exposes the system handoff boundary" \
+  '([ .messages[] | select(.body_ref == "'"$BOUNDARY_ID"'") ] | length) == 1 and
+   ([ .messages[] | select(.body_ref == "'"$BOUNDARY_ID"'") ][0] |
+    (.role == "system" and .agent_session_id == "" and .actor == "host" and
+     (.body | contains("权限已重新评估")) and
+     (.body | contains("Bot 共享记忆")) and
+     (.body | contains("不继承")) and
+     (.body | contains("W4 Agent")) and
+     (.body | contains("W4 Handoff Agent")) and
+     (.body | contains("'"$SID"'"))))' "$MSGS_SWITCHED"
+EVENTS_SWITCH="$(rpc events.list '{"since":0,"limit":3000}')"
+check_args "the switch writes one correlated canonical event trail" \
+  '([ .events[] | select(.correlation_id == $boundary) | .type ]) ==
+   ["chat.agent_session.updated","chat.agent_session.ended",
+    "chat.agent.switched","chat.agent_session.started",
+    "chat.message.appended"] and
+   (([ .events[] | select(.correlation_id == $boundary and .type == "chat.agent.switched") ][0].payload) |
+    (.from_agent_id == $agent and
+     .to_agent_id == $target and
+     .from_session_id == $sid and .to_session_id == $to_sid and
+     .boundary_id == $boundary))' "$EVENTS_SWITCH" \
+  --arg boundary "$BOUNDARY_ID" --arg agent "$AGENT_ID" \
+  --arg target "$AGENT2_ID" --arg sid "$SID" --arg to_sid "$TO_SID"
+BASE_SWITCH_KEY="chat.agent.switch:$CHAT_ID:$SID:$AGENT2_ID:cid_w4_switch_1"
+check_args "the canonical switch events share the base idempotency key" \
+  '([ .events[] | select(.correlation_id == $boundary) ] | length) == 5 and
+   ([ .events[] | select(.correlation_id == $boundary) |
+      select((.idempotency_key | startswith($base)) | not) ] | length) == 0' \
+  "$EVENTS_SWITCH" --arg boundary "$BOUNDARY_ID" --arg base "$BASE_SWITCH_KEY"
+
+SWITCH_RETRY="$(rpc chat.agent.switch "$SWITCH_PARAMS")"
+if [ "$(printf '%s' "$SWITCH" | jq -S -c '(.result // .)')" = \
+     "$(printf '%s' "$SWITCH_RETRY" | jq -S -c '(.result // .)')" ]; then
+  pass "a retried chat.agent.switch returns the cached result"
+else
+  fail "a retried chat.agent.switch returns the cached result" "$SWITCH_RETRY"
+fi
+EVENTS_RETRY="$(rpc events.list '{"since":0,"limit":3000}')"
+EVENTS_SWITCH_COUNT="$(printf '%s' "$EVENTS_SWITCH" | jq -r \
+  '(.result // .).events | length')"
+EVENTS_RETRY_COUNT="$(printf '%s' "$EVENTS_RETRY" | jq -r \
+  '(.result // .).events | length')"
+EVENTS_SWITCH_NEXT="$(printf '%s' "$EVENTS_SWITCH" | jq -r \
+  '(.result // .).next_seq')"
+EVENTS_RETRY_NEXT="$(printf '%s' "$EVENTS_RETRY" | jq -r \
+  '(.result // .).next_seq')"
+if [ "$EVENTS_SWITCH_COUNT" = "$EVENTS_RETRY_COUNT" ] &&
+   [ "$EVENTS_SWITCH_NEXT" = "$EVENTS_RETRY_NEXT" ]; then
+  pass "a retried switch appends no events"
+else
+  fail "a retried switch appends no events" \
+    "before=$EVENTS_SWITCH_COUNT/$EVENTS_SWITCH_NEXT after=$EVENTS_RETRY_COUNT/$EVENTS_RETRY_NEXT"
+fi
+MSGS_RETRY="$(rpc chat.messages "$(jq -cn --arg chat "$CHAT_ID" \
+  '{chat_id:$chat,after:"",limit:50}')")"
+check "a retried switch does not append a second boundary" \
+  '([ .messages[] | select(.body_ref == "'"$BOUNDARY_ID"'") ] | length) == 1' \
+  "$MSGS_RETRY"
+
+ASST_BEFORE_SWITCH="$(printf '%s' "$MSGS_SWITCHED" | jq -r \
+  '(.result // .) | [.messages[]? | select(.role == "assistant")] | length')"
+SEND_AFTER_SWITCH="$(rpc chat.send "$(jq -cn --arg chat "$CHAT_ID" \
+  '{chat_id:$chat,text:"Hello after handoff.",actor:"owner"}')")"
+check "the switched Agent session accepts a new chat.send" \
+  '.message.body == "Hello after handoff."' "$SEND_AFTER_SWITCH"
+replied2=0
+LAST_AFTER=""
+MSGS_AFTER=""
+for _ in $(seq 1 200); do
+  MSGS_AFTER="$(rpc chat.messages "$(jq -cn --arg chat "$CHAT_ID" \
+    '{chat_id:$chat,after:"",limit:50}')")"
+  ASST_AFTER="$(printf '%s' "$MSGS_AFTER" | jq -r \
+    '(.result // .) | [.messages[]? | select(.role == "assistant")] | length')"
+  if [ "${ASST_AFTER:-0}" -gt "$ASST_BEFORE_SWITCH" ]; then
+    replied2=1
+    LAST_AFTER="$(printf '%s' "$MSGS_AFTER" | jq -r \
+      '(.result // .) | [.messages[]? | select(.role == "assistant")][-1].body // empty')"
+    break
+  fi
+  sleep 0.1
+done
+if [ "$replied2" -eq 1 ] && printf '%s' "$LAST_AFTER" | grep -q 'MEMORY_SEEN'; then
+  pass "the switched runtime answers the next prompt with Bot shared memory"
+else
+  fail "the switched runtime answers the next prompt with Bot shared memory" \
+    "$LAST_AFTER"
 fi
 
 # The acceptance is a stored projection, not memory: it survives a restart.

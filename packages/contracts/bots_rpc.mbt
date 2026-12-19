@@ -69,6 +69,12 @@ pub const METHOD_CHAT_AGENT_SESSION_START : String = "chat.agent_session.start"
 pub const METHOD_CHAT_AGENT_SESSION_END : String = "chat.agent_session.end"
 
 ///|
+/// ADR-0017 §3.5 atomic Agent handoff command. The host prepares the target
+/// runtime first, then commits ended -> switched -> started in one store
+/// transaction. A UI never edits AgentSession fields directly to switch.
+pub const METHOD_CHAT_AGENT_SWITCH : String = "chat.agent.switch"
+
+///|
 pub const METHOD_CHAT_SEND : String = "chat.send"
 
 ///|
@@ -257,6 +263,125 @@ pub fn chat_detail_from_json(json : @json.Json) -> ChatDetail? {
     None => None
   }
   Some({ chat, participants, active_agent_session, agent, })
+}
+
+///|
+/// Result of `chat.agent.switch`: the Chat after the handoff, both sessions,
+/// the target Agent, the visible boundary reference and both permission
+/// snapshot hashes (ADR-0017 §3.5).
+pub(all) struct ChatAgentSwitchResult {
+  chat : ChatDetail
+  from_session : AgentSession
+  to_session : AgentSession
+  agent : AgentRecord
+  boundary_id : String
+  old_permission_snapshot_hash : String
+  new_permission_snapshot_hash : String
+}
+
+///|
+pub fn ChatAgentSwitchResult::new(
+  chat~ : ChatDetail,
+  from_session~ : AgentSession,
+  to_session~ : AgentSession,
+  agent~ : AgentRecord,
+  boundary_id~ : String,
+  old_permission_snapshot_hash~ : String,
+  new_permission_snapshot_hash~ : String,
+) -> ChatAgentSwitchResult {
+  {
+    chat,
+    from_session,
+    to_session,
+    agent,
+    boundary_id,
+    old_permission_snapshot_hash,
+    new_permission_snapshot_hash,
+  }
+}
+
+///|
+pub fn ChatAgentSwitchResult::to_json(
+  self : ChatAgentSwitchResult,
+) -> @json.Json {
+  json_object([
+    ("chat", self.chat.to_json()),
+    ("from_session", self.from_session.to_json()),
+    ("to_session", self.to_session.to_json()),
+    ("agent", self.agent.to_json()),
+    ("boundary_id", json_string(self.boundary_id)),
+    (
+      "old_permission_snapshot_hash",
+      json_string(self.old_permission_snapshot_hash),
+    ),
+    (
+      "new_permission_snapshot_hash",
+      json_string(self.new_permission_snapshot_hash),
+    ),
+  ])
+}
+
+///|
+pub fn chat_agent_switch_result_from_json(
+  json : @json.Json,
+) -> ChatAgentSwitchResult? {
+  let object = match as_object(json) {
+    Some(value) => value
+    None => return None
+  }
+  let chat = match object.get("chat") {
+    Some(value) =>
+      match chat_detail_from_json(value) {
+        Some(record) => record
+        None => return None
+      }
+    None => return None
+  }
+  let from_session = match object.get("from_session") {
+    Some(value) =>
+      match chat_agent_session_from_json(value) {
+        Some(record) => record
+        None => return None
+      }
+    None => return None
+  }
+  let to_session = match object.get("to_session") {
+    Some(value) =>
+      match chat_agent_session_from_json(value) {
+        Some(record) => record
+        None => return None
+      }
+    None => return None
+  }
+  let agent = match object.get("agent") {
+    Some(value) =>
+      match agent_from_json(value) {
+        Some(record) => record
+        None => return None
+      }
+    None => return None
+  }
+  let boundary_id = match string_field(object, "boundary_id") {
+    Some(value) => value
+    None => return None
+  }
+  let old_hash = match string_field(object, "old_permission_snapshot_hash") {
+    Some(value) => value
+    None => return None
+  }
+  let new_hash = match string_field(object, "new_permission_snapshot_hash") {
+    Some(value) => value
+    None => return None
+  }
+  Some({
+    chat,
+    from_session,
+    to_session,
+    agent,
+    boundary_id,
+    old_permission_snapshot_hash: old_hash,
+    new_permission_snapshot_hash: new_hash,
+  })
 }
 
 ///|
@@ -594,6 +719,25 @@ pub fn chat_create_params(
 
 ///|
 pub fn chat_agent_session_start_params(
+  client_request_id : String,
+  chat_id : String,
+  agent_id : String,
+  workspace_id : String,
+  workspace_root : String,
+  worktree_id~ : String = "",
+) -> Map[String, @json.Json] {
+  Map([
+    ("client_request_id", json_string(client_request_id)),
+    ("chat_id", json_string(chat_id)),
+    ("agent_id", json_string(agent_id)),
+    ("workspace_id", json_string(workspace_id)),
+    ("workspace_root", json_string(workspace_root)),
+    ("worktree_id", json_string(worktree_id)),
+  ])
+}
+
+///|
+pub fn chat_agent_switch_params(
   client_request_id : String,
   chat_id : String,
   agent_id : String,
@@ -1274,6 +1418,21 @@ pub fn chat_agent_session_from_result(
         None => Err("malformed AgentSession record")
       }
     None => Err("result has no session")
+  }
+}
+
+///|
+pub fn chat_agent_switch_result(result : ChatAgentSwitchResult) -> @json.Json {
+  result.to_json()
+}
+
+///|
+pub fn chat_agent_switch_from_result(
+  json : @json.Json,
+) -> Result[ChatAgentSwitchResult, String] {
+  match chat_agent_switch_result_from_json(json) {
+    Some(value) => Ok(value)
+    None => Err("malformed Chat Agent switch result")
   }
 }
 

@@ -934,3 +934,116 @@ test "bot.memory RPC params and results round-trip" {
   assert_eq(METHOD_BOT_MEMORY_WRITE, "bot.memory.write")
   assert_eq(BOT_MEMORY_MAX_BYTES, 262_144)
 }
+
+///|
+test "chat.agent.switch params, result and handoff boundary round-trip" {
+  assert_eq(METHOD_CHAT_AGENT_SWITCH, "chat.agent.switch")
+  let bot = bots_rpc_test_bot()
+  let from_agent = bots_rpc_test_agent(bot)
+  let to_agent = {
+    ..from_agent,
+    id: new_agent_id(9_006L),
+    name: "Handoff Worker",
+    runtime_binding: {
+      ..from_agent.runtime_binding,
+      hash: "sha256:rpc-binding-b",
+    },
+  }
+  let chat = bots_rpc_test_chat()
+  let from_session = {
+    ..bots_rpc_test_session(chat, from_agent),
+    state: AGENT_SESSION_STATE_ENDED,
+    end_reason: AGENT_SESSION_END_REASON_AGENT_SWITCH,
+    ended_at: "2026-11-27T03:10:00Z",
+  }
+  let to_session = {
+    ..bots_rpc_test_session(chat, to_agent),
+    id: new_agent_session_id(9_007L),
+    state: AGENT_SESSION_STATE_ACTIVE,
+    runtime_session_id: "agt_rpc_runtime_b",
+    handoff_from_session_id: from_session.id,
+    permission_snapshot_hash: "sha256:rpc-permission-b",
+  }
+  let participant = ChatParticipant::new(
+    chat_id=chat.id,
+    bot_id=bot.id,
+    added_at="2026-11-27T03:00:02Z",
+  )
+  let detail = ChatDetail::new(
+    chat~,
+    participants=[participant],
+    active_agent_session=Some(to_session),
+    agent=Some(to_agent),
+  )
+  let result = ChatAgentSwitchResult::new(
+    chat=detail,
+    from_session~,
+    to_session~,
+    agent=to_agent,
+    boundary_id="hnd_switch_1",
+    old_permission_snapshot_hash="sha256:old-permission",
+    new_permission_snapshot_hash="sha256:new-permission",
+  )
+  match chat_agent_switch_from_result(round_trip_json(chat_agent_switch_result(result))) {
+    Ok(parsed) => {
+      assert_eq(parsed.chat.chat.id, chat.id)
+      match parsed.chat.active_agent_session {
+        Some(active) => assert_eq(active.id, to_session.id)
+        None => fail("switch result lost the active AgentSession")
+      }
+      assert_eq(parsed.from_session.end_reason, AGENT_SESSION_END_REASON_AGENT_SWITCH)
+      assert_eq(parsed.to_session.handoff_from_session_id, from_session.id)
+      assert_eq(parsed.agent.id, to_agent.id)
+      assert_eq(parsed.agent.runtime_binding.hash, "sha256:rpc-binding-b")
+      assert_eq(parsed.boundary_id, "hnd_switch_1")
+      assert_eq(parsed.old_permission_snapshot_hash, "sha256:old-permission")
+      assert_eq(parsed.new_permission_snapshot_hash, "sha256:new-permission")
+    }
+    Err(reason) => fail("chat.agent.switch result did not decode: " + reason)
+  }
+  let params = chat_agent_switch_params(
+    "cid_switch",
+    chat.id,
+    to_agent.id,
+    "ws_test",
+    "/tmp/ws",
+    worktree_id="wt_test",
+  )
+  assert_eq(chat_filter_runtime(params), to_agent.id)
+  assert_eq(chat_scope_param(params), "ws_test")
+  assert_eq(chat_workspace_root_param(params), "/tmp/ws")
+  assert_eq(chat_worktree_id_param(params), "wt_test")
+  assert_eq(
+    chat_agent_switch_idempotency_key(
+      chat.id,
+      from_session.id,
+      to_agent.id,
+      "cid_switch",
+    ),
+    "chat.agent.switch:" +
+    chat.id +
+    ":" +
+    from_session.id +
+    ":" +
+    to_agent.id +
+    ":" +
+    "cid_switch",
+  )
+  let boundary = chat_agent_switch_boundary_body(
+    "RPC Worker",
+    from_agent.id,
+    from_session.id,
+    "Handoff Worker",
+    to_agent.id,
+    to_session.id,
+    "sha256:old-permission",
+    "sha256:new-permission",
+  )
+  assert_true(boundary.contains(from_session.id))
+  assert_true(boundary.contains(to_session.id))
+  assert_true(boundary.contains("sha256:old-permission"))
+  assert_true(boundary.contains("sha256:new-permission"))
+  assert_true(boundary.contains("old") || boundary.contains("旧"))
+  assert_true(boundary.contains("不继承"))
+  assert_true(boundary.contains("Bot 共享记忆"))
+}

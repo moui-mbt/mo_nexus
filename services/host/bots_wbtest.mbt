@@ -4297,3 +4297,813 @@ async test "Bot-owned Agents share Bot memory while legacy Agents keep private m
     None => fail("legacy agent.memory.read result is not an object")
   }
 }
+
+///|
+async test "chat.agent.switch prepares a new runtime, commits a visible handoff and keeps one active session" {
+  let dir = @fs.tmpdir(prefix="monexus-bots-agent-switch-") catch {
+    _ => fail("cannot create a temp directory")
+  }
+  defer @async.protect_from_cancel(async fn() {
+    @fs.rmdir(dir, recursive=true) catch { _ => () }
+  })
+  let done : @aqueue.Queue[Unit] = @aqueue.Queue(kind=Unbounded)
+  let inner_group : Ref[@async.TaskGroup[Unit]?] = Ref(None)
+  let state_ref : Ref[HostState?] = Ref(None)
+  @async.with_task_group(async fn(outer) {
+    outer.spawn_bg(
+      no_wait=true,
+      allow_failure=true,
+      async fn() {
+        done.get()
+        match inner_group.val {
+          Some(inner) => inner.return_immediately(())
+          None => ()
+        }
+      },
+    )
+    @async.with_task_group(async fn(group) {
+      let state = host_test_state(dir + "/state", false) catch {
+        error => fail(error.to_string())
+      }
+      state_ref.val = Some(state)
+      state.group.val = Some(group)
+      inner_group.val = Some(group)
+      let now = "2026-11-27T07:20:00Z"
+      let script = bots_host_repo_file("tests/agent/mock_acp_agent.mjs") catch {
+        error => fail(error.to_string())
+      }
+      let (bot, old_agent, chat, workspace) = bots_host_seed_runtime_chat(
+        state,
+        dir,
+        now,
+        7_700L,
+        "node",
+        [script],
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let target = @contracts.AgentRecord::new(
+        id=@contracts.new_agent_id(7_703L),
+        org_id=bot.org_id,
+        bot_id=bot.id,
+        name="Host Runtime Handoff Worker",
+        runtime_binding={
+          ..bots_host_binding([script]),
+          model_profile: "handoff",
+          hash: "sha256:host-rpc-binding-switch",
+        },
+        created_at=now,
+        permission_scope=[],
+        state=@contracts.AGENT_LIFECYCLE_ACTIVE,
+      )
+      state.mutex.acquire()
+      match state.store.create_agent(target, "", "owner", "test", now) {
+        Ok(_) => ()
+        Err(message) => {
+          state.mutex.release()
+          fail("cannot create the switch target Agent: " + message)
+        }
+      }
+      state.mutex.release()
+
+      let start_text = bots_host_call(
+        state,
+        @contracts.RpcRequest::new(
+          "req_switch_start",
+          @contracts.METHOD_CHAT_AGENT_SESSION_START,
+          @contracts.chat_agent_session_start_params(
+            "cid_switch_start",
+            chat.id,
+            old_agent.id,
+            workspace.id,
+            workspace.root,
+          ),
+        ),
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let old_session = match
+        @contracts.chat_agent_session_from_result(bots_host_result(start_text)) {
+        Ok(value) => value
+        Err(message) => fail("chat.agent_session.start result: " + message)
+      }
+      assert_eq(old_session.state, @contracts.AGENT_SESSION_STATE_ACTIVE)
+      assert_true(old_session.runtime_session_id != "")
+      let old_runtime_id = old_session.runtime_session_id
+      assert_eq(bots_host_runtime_count(state), 1)
+
+      let before_switch = match state.store.last_seq() {
+        Ok(value) => value
+        Err(message) => fail("last_seq failed: " + message)
+      }
+      let switch_request = @contracts.RpcRequest::new(
+        "req_agent_switch",
+        @contracts.METHOD_CHAT_AGENT_SWITCH,
+        @contracts.chat_agent_switch_params(
+          "cid_agent_switch",
+          chat.id,
+          target.id,
+          workspace.id,
+          workspace.root,
+        ),
+      )
+      let switch_text = bots_host_call(state, switch_request) catch {
+        error => fail(error.to_string())
+      }
+      let switched = match
+        @contracts.chat_agent_switch_from_result(bots_host_result(switch_text)) {
+        Ok(value) => value
+        Err(message) => fail("chat.agent.switch result: " + message)
+      }
+      assert_true(switched.boundary_id.has_prefix("hnd_"))
+      assert_eq(switched.from_session.id, old_session.id)
+      assert_eq(switched.from_session.state, @contracts.AGENT_SESSION_STATE_ENDED)
+      assert_eq(
+        switched.from_session.end_reason,
+        @contracts.AGENT_SESSION_END_REASON_AGENT_SWITCH,
+      )
+      assert_eq(switched.from_session.runtime_session_id, old_runtime_id)
+      assert_eq(switched.agent.id, target.id)
+
+      assert_true(switched.to_session.id != old_session.id)
+      assert_eq(switched.to_session.state, @contracts.AGENT_SESSION_STATE_ACTIVE)
+      assert_eq(switched.to_session.agent_id, target.id)
+      assert_eq(switched.to_session.chat_id, chat.id)
+      assert_eq(switched.to_session.handoff_from_session_id, old_session.id)
+      assert_eq(switched.to_session.workspace_id, workspace.id)
+      assert_eq(switched.to_session.workspace_root, workspace.root)
+      assert_true(switched.to_session.runtime_session_id != "")
+      assert_true(switched.to_session.runtime_session_id != old_runtime_id)
+      // The target permission snapshot was re-evaluated and rewritten.
+      assert_eq(
+        switched.old_permission_snapshot_hash,
+        old_session.permission_snapshot_hash,
+      )
+      assert_eq(
+        switched.new_permission_snapshot_hash,
+        switched.to_session.permission_snapshot_hash,
+      )
+      assert_true(
+        switched.new_permission_snapshot_hash !=
+        switched.old_permission_snapshot_hash,
+      )
+
+      match switched.chat.active_agent_session {
+        Some(active) => assert_eq(active.id, switched.to_session.id)
+        None => fail("switch result ChatDetail has no active AgentSession")
+      }
+      match switched.chat.agent {
+        Some(agent) => assert_eq(agent.id, target.id)
+        None => fail("switch result ChatDetail has no bound Agent")
+      }
+      assert_eq(switched.chat.chat.state, @contracts.CHAT_STATE_ACTIVE)
+
+      let sessions = bots_host_list_chat_sessions(state, chat.id) catch {
+        error => fail(error.to_string())
+      }
+      assert_eq(sessions.length(), 2)
+      let nonterminal = sessions.filter(fn(session) {
+        session.state == @contracts.AGENT_SESSION_STATE_STARTING ||
+        session.state == @contracts.AGENT_SESSION_STATE_ACTIVE ||
+        session.state == @contracts.AGENT_SESSION_STATE_WAITING ||
+        session.state == @contracts.AGENT_SESSION_STATE_ENDING
+      })
+      assert_eq(nonterminal.length(), 1)
+      assert_eq(nonterminal[0].id, switched.to_session.id)
+      let mut old_is_ended = false
+      for session in sessions {
+        if session.id == old_session.id {
+          old_is_ended =
+            session.state == @contracts.AGENT_SESSION_STATE_ENDED &&
+            session.end_reason == @contracts.AGENT_SESSION_END_REASON_AGENT_SWITCH
+        }
+      }
+      assert_true(old_is_ended)
+
+      // The previous runtime was stopped and only the prepared target runtime
+      // remains registered.
+      assert_true(!bots_host_has_runtime(state, old_runtime_id))
+      assert_true(bots_host_has_runtime(state, switched.to_session.runtime_session_id))
+      assert_eq(bots_host_runtime_count(state), 1)
+
+      // A visible, stable, system-role boundary message records the handoff
+      // and what is/is not inherited.
+      let messages = bots_host_chat_messages(state, chat.id) catch {
+        error => fail(error.to_string())
+      }
+      let mut boundary_count = 0
+      let mut boundary_ok = false
+      for message in messages {
+        if message.body_ref == switched.boundary_id {
+          boundary_count = boundary_count + 1
+          boundary_ok =
+            message.chat_id == chat.id &&
+            message.role == @contracts.CHAT_MESSAGE_ROLE_SYSTEM &&
+            message.agent_session_id == "" &&
+            message.actor == "host" &&
+            message.digest != "" &&
+            message.body.contains(old_agent.name) &&
+            message.body.contains(old_agent.id) &&
+            message.body.contains(old_session.id) &&
+            message.body.contains(target.name) &&
+            message.body.contains(target.id) &&
+            message.body.contains(switched.to_session.id) &&
+            message.body.contains("agent_switch") &&
+            message.body.contains("权限已重新评估") &&
+            message.body.contains(switched.old_permission_snapshot_hash) &&
+            message.body.contains(switched.new_permission_snapshot_hash) &&
+            message.body.contains("Bot 共享记忆") &&
+            message.body.contains("不继承")
+        }
+      }
+      assert_eq(boundary_count, 1)
+      assert_true(boundary_ok)
+
+      // The canonical event trail is one correlated transaction: old ending,
+      // ended, switched, new started, boundary message, then activation.
+      let raw_events = match state.store.load_events_since(before_switch, 500) {
+        Ok(value) => value
+        Err(message) => fail("load_events_since failed: " + message)
+      }
+      let canonical = raw_events.filter(fn(event) {
+        event.event_type == @contracts.EVENT_CHAT_AGENT_SESSION_UPDATED ||
+        event.event_type == @contracts.EVENT_CHAT_AGENT_SESSION_ENDED ||
+        event.event_type == @contracts.EVENT_CHAT_AGENT_SWITCHED ||
+        event.event_type == @contracts.EVENT_CHAT_AGENT_SESSION_STARTED ||
+        event.event_type == @contracts.EVENT_CHAT_MESSAGE_APPENDED
+      })
+      assert_true(canonical.length() >= 6)
+      assert_eq(
+        canonical[0].event_type,
+        @contracts.EVENT_CHAT_AGENT_SESSION_UPDATED,
+      )
+      assert_eq(canonical[1].event_type, @contracts.EVENT_CHAT_AGENT_SESSION_ENDED)
+      assert_eq(canonical[2].event_type, @contracts.EVENT_CHAT_AGENT_SWITCHED)
+      assert_eq(
+        canonical[3].event_type,
+        @contracts.EVENT_CHAT_AGENT_SESSION_STARTED,
+      )
+      assert_eq(canonical[4].event_type, @contracts.EVENT_CHAT_MESSAGE_APPENDED)
+      assert_eq(
+        canonical[5].event_type,
+        @contracts.EVENT_CHAT_AGENT_SESSION_UPDATED,
+      )
+      let base_key = @contracts.chat_agent_switch_idempotency_key(
+        chat.id,
+        old_session.id,
+        target.id,
+        "cid_agent_switch",
+      )
+      assert_eq(canonical[2].idempotency_key, base_key)
+      for index in 0..<5 {
+        let event = canonical[index]
+        assert_eq(event.correlation_id, switched.boundary_id)
+        assert_eq(event.subject, @contracts.chat_event_subject(chat.id))
+        assert_eq(event.org_id, bot.org_id)
+        assert_true(event.idempotency_key.contains(base_key))
+        if index > 0 {
+          assert_true(event.seq > canonical[index - 1].seq)
+        }
+      }
+      for i in 0..<5 {
+        for j in 0..<5 {
+          if i != j {
+            assert_true(canonical[i].idempotency_key != canonical[j].idempotency_key)
+          }
+        }
+      }
+      let ending_record = match
+        @contracts.chat_agent_session_updated_record(canonical[0].payload) {
+        Some(value) => value
+        None => fail("ending AgentSession record did not decode")
+      }
+      assert_eq(ending_record.state, @contracts.AGENT_SESSION_STATE_ENDING)
+      assert_eq(ending_record.runtime_session_id, old_runtime_id)
+      let ended_record = match
+        @contracts.chat_agent_session_ended_record(canonical[1].payload) {
+        Some(value) => value
+        None => fail("ended AgentSession record did not decode")
+      }
+      assert_eq(ended_record.id, old_session.id)
+      assert_eq(ended_record.state, @contracts.AGENT_SESSION_STATE_ENDED)
+      assert_eq(
+        ended_record.end_reason,
+        @contracts.AGENT_SESSION_END_REASON_AGENT_SWITCH,
+      )
+      let ended_object = match @contracts.as_object(canonical[1].payload) {
+        Some(value) => value
+        None => fail("ended payload is not an object")
+      }
+      assert_eq(
+        @contracts.string_field_or(ended_object, "next_session_id", ""),
+        switched.to_session.id,
+      )
+      let switched_object = match @contracts.as_object(canonical[2].payload) {
+        Some(value) => value
+        None => fail("switched payload is not an object")
+      }
+      assert_eq(
+        @contracts.string_field_or(switched_object, "from_agent_id", ""),
+        old_agent.id,
+      )
+      assert_eq(
+        @contracts.string_field_or(switched_object, "to_agent_id", ""),
+        target.id,
+      )
+      assert_eq(
+        @contracts.string_field_or(switched_object, "from_session_id", ""),
+        old_session.id,
+      )
+      assert_eq(
+        @contracts.string_field_or(switched_object, "to_session_id", ""),
+        switched.to_session.id,
+      )
+      assert_eq(
+        @contracts.string_field_or(switched_object, "boundary_id", ""),
+        switched.boundary_id,
+      )
+      assert_eq(
+        @contracts.string_field_or(
+          switched_object,
+          "old_permission_snapshot_hash",
+          "",
+        ),
+        switched.old_permission_snapshot_hash,
+      )
+      assert_eq(
+        @contracts.string_field_or(
+          switched_object,
+          "new_permission_snapshot_hash",
+          "",
+        ),
+        switched.new_permission_snapshot_hash,
+      )
+      let started_record = match
+        @contracts.chat_agent_session_started_record(canonical[3].payload) {
+        Some(value) => value
+        None => fail("started AgentSession record did not decode")
+      }
+      assert_eq(started_record.id, switched.to_session.id)
+      assert_eq(started_record.state, @contracts.AGENT_SESSION_STATE_STARTING)
+      assert_eq(started_record.handoff_from_session_id, old_session.id)
+      assert_eq(started_record.runtime_session_id, "")
+      assert_eq(
+        started_record.permission_snapshot_hash,
+        switched.new_permission_snapshot_hash,
+      )
+      let active_record = match
+        @contracts.chat_agent_session_updated_record(canonical[5].payload) {
+        Some(value) => value
+        None => fail("activated AgentSession record did not decode")
+      }
+      assert_eq(active_record.state, @contracts.AGENT_SESSION_STATE_ACTIVE)
+      assert_eq(
+        active_record.runtime_session_id,
+        switched.to_session.runtime_session_id,
+      )
+
+      // Once the response cache is gone, retrying the same client_request_id
+      // replays the committed handoff from the store instead of switching again.
+      let before_durable_repeat = match state.store.last_seq() {
+        Ok(value) => value
+        Err(message) => fail("last_seq before durable repeat failed: " + message)
+      }
+      state.mutex.acquire()
+      state.cache.clear()
+      state.mutex.release()
+      let durable_repeat = bots_host_call(state, switch_request) catch {
+        error => fail(error.to_string())
+      }
+      assert_eq(durable_repeat, switch_text)
+      let after_durable_repeat = match state.store.last_seq() {
+        Ok(value) => value
+        Err(message) => fail("last_seq after durable repeat failed: " + message)
+      }
+      assert_eq(after_durable_repeat, before_durable_repeat)
+      let sessions_after_durable = bots_host_list_chat_sessions(state, chat.id) catch {
+        error => fail(error.to_string())
+      }
+      assert_eq(sessions_after_durable.length(), 2)
+
+      // The new runtime answers prompts through the same Chat transcript.
+      let send_text = bots_host_call(
+        state,
+        @contracts.RpcRequest::new(
+          "req_switch_send",
+          @contracts.METHOD_CHAT_SEND,
+          @contracts.chat_send_params(
+            "cid_switch_send",
+            chat.id,
+            "hello after handoff",
+          ),
+        ),
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let sent = match
+        @contracts.chat_send_result_from_json(bots_host_result(send_text)) {
+        Some(value) => value
+        None => fail("chat.send after switch did not decode")
+      }
+      assert_eq(sent.message.body, "hello after handoff")
+      assert_eq(sent.session.id, switched.to_session.id)
+      assert_eq(
+        sent.session.runtime_session_id,
+        switched.to_session.runtime_session_id,
+      )
+      let mut cursor = 0L
+      let mut transcript = ""
+      let mut saw_done = false
+      let read_deadline = @async.now() + 10_000L
+      let mut attempt = 0
+      while @async.now() < read_deadline {
+        let read_text = bots_host_call(
+          state,
+          @contracts.RpcRequest::new(
+            "req_switch_read_" + attempt.to_string(),
+            @contracts.METHOD_CHAT_READ,
+            @contracts.chat_read_params(
+              "cid_switch_read_" + attempt.to_string(),
+              chat.id,
+              cursor,
+            ),
+          ),
+        ) catch {
+          error => fail(error.to_string())
+        }
+        let read = match
+          @contracts.chat_read_result_from_json(bots_host_result(read_text)) {
+          Some(value) => value
+          None => fail("chat.read after switch did not decode")
+        }
+        assert_eq(read.session_id, switched.to_session.id)
+        assert_true(read.cursor >= cursor)
+        transcript = transcript + read.text
+        cursor = read.cursor
+        if transcript.contains("done") {
+          saw_done = true
+          break
+        }
+        attempt = attempt + 1
+        @async.sleep(50)
+      }
+      assert_true(saw_done)
+      assert_true(transcript.contains("MOCK#1 start"))
+
+      // Retrying the RPC with the same client_request_id returns the cached
+      // switch result and writes neither a second handoff nor a second session.
+      let before_repeat = match state.store.last_seq() {
+        Ok(value) => value
+        Err(message) => fail("last_seq before repeat failed: " + message)
+      }
+      let repeat_text = bots_host_call(state, switch_request) catch {
+        error => fail(error.to_string())
+      }
+      assert_eq(repeat_text, switch_text)
+      let after_repeat = match state.store.last_seq() {
+        Ok(value) => value
+        Err(message) => fail("last_seq after repeat failed: " + message)
+      }
+      assert_eq(after_repeat, before_repeat)
+      let sessions_after_repeat = bots_host_list_chat_sessions(state, chat.id) catch {
+        error => fail(error.to_string())
+      }
+      assert_eq(sessions_after_repeat.length(), 2)
+      assert_eq(bots_host_runtime_count(state), 1)
+      done.put(())
+    })
+  })
+  match state_ref.val {
+    Some(state) => state.store.close()
+    None => ()
+  }
+}
+
+///|
+async test "chat.agent.switch runtime prep failure leaves the old session active and discards the prepared runtime" {
+  let dir = @fs.tmpdir(prefix="monexus-bots-agent-switch-fail-") catch {
+    _ => fail("cannot create a temp directory")
+  }
+  defer @async.protect_from_cancel(async fn() {
+    @fs.rmdir(dir, recursive=true) catch { _ => () }
+  })
+  let done : @aqueue.Queue[Unit] = @aqueue.Queue(kind=Unbounded)
+  let inner_group : Ref[@async.TaskGroup[Unit]?] = Ref(None)
+  let state_ref : Ref[HostState?] = Ref(None)
+  @async.with_task_group(async fn(outer) {
+    outer.spawn_bg(
+      no_wait=true,
+      allow_failure=true,
+      async fn() {
+        done.get()
+        match inner_group.val {
+          Some(inner) => inner.return_immediately(())
+          None => ()
+        }
+      },
+    )
+    @async.with_task_group(async fn(group) {
+      let state = host_test_state(dir + "/state", false) catch {
+        error => fail(error.to_string())
+      }
+      state_ref.val = Some(state)
+      state.group.val = Some(group)
+      inner_group.val = Some(group)
+      let now = "2026-11-27T07:25:00Z"
+      let script = bots_host_repo_file("tests/agent/mock_acp_agent.mjs") catch {
+        error => fail(error.to_string())
+      }
+      let (bot, old_agent, chat, workspace) = bots_host_seed_runtime_chat(
+        state,
+        dir,
+        now,
+        7_710L,
+        "node",
+        [script],
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let failing_target = @contracts.AgentRecord::new(
+        id=@contracts.new_agent_id(7_713L),
+        org_id=bot.org_id,
+        bot_id=bot.id,
+        name="Host Runtime Broken Handoff Worker",
+        runtime_binding={
+          ..bots_host_binding(["-e", "process.exit(1)"]),
+          model_profile: "broken-handoff",
+          hash: "sha256:host-rpc-binding-switch-failing",
+        },
+        created_at=now,
+        permission_scope=[],
+        state=@contracts.AGENT_LIFECYCLE_ACTIVE,
+      )
+      state.mutex.acquire()
+      match state.store.create_agent(failing_target, "", "owner", "test", now) {
+        Ok(_) => ()
+        Err(message) => {
+          state.mutex.release()
+          fail("cannot create the failing target Agent: " + message)
+        }
+      }
+      state.mutex.release()
+
+      let start_text = bots_host_call(
+        state,
+        @contracts.RpcRequest::new(
+          "req_switch_fail_start",
+          @contracts.METHOD_CHAT_AGENT_SESSION_START,
+          @contracts.chat_agent_session_start_params(
+            "cid_switch_fail_start",
+            chat.id,
+            old_agent.id,
+            workspace.id,
+            workspace.root,
+          ),
+        ),
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let old_session = match
+        @contracts.chat_agent_session_from_result(bots_host_result(start_text)) {
+        Ok(value) => value
+        Err(message) => fail("chat.agent_session.start result: " + message)
+      }
+      assert_eq(old_session.state, @contracts.AGENT_SESSION_STATE_ACTIVE)
+      assert_true(old_session.runtime_session_id != "")
+      let old_runtime_id = old_session.runtime_session_id
+      assert_eq(bots_host_runtime_count(state), 1)
+
+      let before_switch = match state.store.last_seq() {
+        Ok(value) => value
+        Err(message) => fail("last_seq failed: " + message)
+      }
+      let switch_text = bots_host_call(
+        state,
+        @contracts.RpcRequest::new(
+          "req_agent_switch_fail",
+          @contracts.METHOD_CHAT_AGENT_SWITCH,
+          @contracts.chat_agent_switch_params(
+            "cid_agent_switch_fail",
+            chat.id,
+            failing_target.id,
+            workspace.id,
+            workspace.root,
+          ),
+        ),
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let switch_error = bots_host_error(switch_text)
+      assert_true(switch_error.message.contains("runtime start failed"))
+
+      // No canonical switch record was written: the old session and runtime
+      // stay active, no new session or boundary message appears.
+      let sessions = bots_host_list_chat_sessions(state, chat.id) catch {
+        error => fail(error.to_string())
+      }
+      assert_eq(sessions.length(), 1)
+      assert_eq(sessions[0].id, old_session.id)
+      assert_eq(sessions[0].state, @contracts.AGENT_SESSION_STATE_ACTIVE)
+      assert_eq(sessions[0].runtime_session_id, old_runtime_id)
+      assert_true(bots_host_has_runtime(state, old_runtime_id))
+      assert_eq(bots_host_runtime_count(state), 1)
+      let raw_events = match state.store.load_events_since(before_switch, 500) {
+        Ok(value) => value
+        Err(message) => fail("load_events_since failed: " + message)
+      }
+      let canonical = raw_events.filter(fn(event) {
+        event.event_type == @contracts.EVENT_CHAT_AGENT_SESSION_UPDATED ||
+        event.event_type == @contracts.EVENT_CHAT_AGENT_SESSION_ENDED ||
+        event.event_type == @contracts.EVENT_CHAT_AGENT_SWITCHED ||
+        event.event_type == @contracts.EVENT_CHAT_AGENT_SESSION_STARTED ||
+        event.event_type == @contracts.EVENT_CHAT_MESSAGE_APPENDED
+      })
+      assert_eq(canonical.length(), 0)
+      let messages = bots_host_chat_messages(state, chat.id) catch {
+        error => fail(error.to_string())
+      }
+      for message in messages {
+        assert_eq(message.body_ref, "")
+      }
+      let get_text = bots_host_call(
+        state,
+        @contracts.RpcRequest::new(
+          "req_switch_fail_get",
+          @contracts.METHOD_CHAT_GET,
+          @contracts.chat_get_params("cid_switch_fail_get", chat.id),
+        ),
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let detail = match @contracts.chat_from_result(bots_host_result(get_text)) {
+        Ok(value) => value
+        Err(message) => fail("chat.get after failed switch: " + message)
+      }
+      match detail.active_agent_session {
+        Some(active) => {
+          assert_eq(active.id, old_session.id)
+          assert_eq(active.agent_id, old_agent.id)
+        }
+        None => fail("failed switch lost the old active AgentSession")
+      }
+      match detail.agent {
+        Some(agent) => assert_eq(agent.id, old_agent.id)
+        None => fail("failed switch lost the old bound Agent")
+      }
+      done.put(())
+    })
+  })
+  match state_ref.val {
+    Some(state) => state.store.close()
+    None => ()
+  }
+}
+
+///|
+async test "chat.agent.switch rejects a target Agent with the same runtime binding without touching the old session" {
+  let dir = @fs.tmpdir(prefix="monexus-bots-agent-switch-same-") catch {
+    _ => fail("cannot create a temp directory")
+  }
+  defer @async.protect_from_cancel(async fn() {
+    @fs.rmdir(dir, recursive=true) catch { _ => () }
+  })
+  let done : @aqueue.Queue[Unit] = @aqueue.Queue(kind=Unbounded)
+  let inner_group : Ref[@async.TaskGroup[Unit]?] = Ref(None)
+  let state_ref : Ref[HostState?] = Ref(None)
+  @async.with_task_group(async fn(outer) {
+    outer.spawn_bg(
+      no_wait=true,
+      allow_failure=true,
+      async fn() {
+        done.get()
+        match inner_group.val {
+          Some(inner) => inner.return_immediately(())
+          None => ()
+        }
+      },
+    )
+    @async.with_task_group(async fn(group) {
+      let state = host_test_state(dir + "/state", false) catch {
+        error => fail(error.to_string())
+      }
+      state_ref.val = Some(state)
+      state.group.val = Some(group)
+      inner_group.val = Some(group)
+      let now = "2026-11-27T07:30:00Z"
+      let script = bots_host_repo_file("tests/agent/mock_acp_agent.mjs") catch {
+        error => fail(error.to_string())
+      }
+      let (bot, old_agent, chat, workspace) = bots_host_seed_runtime_chat(
+        state,
+        dir,
+        now,
+        7_720L,
+        "node",
+        [script],
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let same_binding_target = @contracts.AgentRecord::new(
+        id=@contracts.new_agent_id(7_723L),
+        org_id=bot.org_id,
+        bot_id=bot.id,
+        name="Host Runtime Same Binding Worker",
+        runtime_binding=old_agent.runtime_binding,
+        created_at=now,
+        permission_scope=["repo:read"],
+        state=@contracts.AGENT_LIFECYCLE_ACTIVE,
+      )
+      state.mutex.acquire()
+      match
+        state.store.create_agent(same_binding_target, "", "owner", "test", now) {
+      Ok(_) => ()
+      Err(message) => {
+        state.mutex.release()
+        fail("cannot create the same-binding target Agent: " + message)
+      }
+      }
+      state.mutex.release()
+
+      let start_text = bots_host_call(
+        state,
+        @contracts.RpcRequest::new(
+          "req_switch_same_start",
+          @contracts.METHOD_CHAT_AGENT_SESSION_START,
+          @contracts.chat_agent_session_start_params(
+            "cid_switch_same_start",
+            chat.id,
+            old_agent.id,
+            workspace.id,
+            workspace.root,
+          ),
+        ),
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let old_session = match
+        @contracts.chat_agent_session_from_result(bots_host_result(start_text)) {
+        Ok(value) => value
+        Err(message) => fail("chat.agent_session.start result: " + message)
+      }
+      assert_eq(old_session.state, @contracts.AGENT_SESSION_STATE_ACTIVE)
+      assert_true(old_session.runtime_session_id != "")
+      let old_runtime_id = old_session.runtime_session_id
+      assert_eq(bots_host_runtime_count(state), 1)
+
+      let before_switch = match state.store.last_seq() {
+        Ok(value) => value
+        Err(message) => fail("last_seq failed: " + message)
+      }
+      let switch_text = bots_host_call(
+        state,
+        @contracts.RpcRequest::new(
+          "req_agent_switch_same",
+          @contracts.METHOD_CHAT_AGENT_SWITCH,
+          @contracts.chat_agent_switch_params(
+            "cid_agent_switch_same",
+            chat.id,
+            same_binding_target.id,
+            workspace.id,
+            workspace.root,
+          ),
+        ),
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let switch_error = bots_host_error(switch_text)
+      assert_true(switch_error.message.contains("different runtime binding"))
+
+      let sessions = bots_host_list_chat_sessions(state, chat.id) catch {
+        error => fail(error.to_string())
+      }
+      assert_eq(sessions.length(), 1)
+      assert_eq(sessions[0].id, old_session.id)
+      assert_eq(sessions[0].state, @contracts.AGENT_SESSION_STATE_ACTIVE)
+      assert_eq(sessions[0].agent_id, old_agent.id)
+      assert_eq(sessions[0].runtime_session_id, old_runtime_id)
+      assert_true(bots_host_has_runtime(state, old_runtime_id))
+      assert_eq(bots_host_runtime_count(state), 1)
+      let raw_events = match state.store.load_events_since(before_switch, 500) {
+        Ok(value) => value
+        Err(message) => fail("load_events_since failed: " + message)
+      }
+      let canonical = raw_events.filter(fn(event) {
+        event.event_type == @contracts.EVENT_CHAT_AGENT_SESSION_UPDATED ||
+        event.event_type == @contracts.EVENT_CHAT_AGENT_SESSION_ENDED ||
+        event.event_type == @contracts.EVENT_CHAT_AGENT_SWITCHED ||
+        event.event_type == @contracts.EVENT_CHAT_AGENT_SESSION_STARTED ||
+        event.event_type == @contracts.EVENT_CHAT_MESSAGE_APPENDED
+      })
+      assert_eq(canonical.length(), 0)
+      let messages = bots_host_chat_messages(state, chat.id) catch {
+        error => fail(error.to_string())
+      }
+      assert_eq(messages.length(), 0)
+      done.put(())
+    })
+  })
+  match state_ref.val {
+    Some(state) => state.store.close()
+    None => ()
+  }
+}

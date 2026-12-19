@@ -479,6 +479,26 @@ pub fn chat_agent_selected_payload(
 }
 
 ///|
+/// ADR-0017 event catalog idempotency key for a switch transaction. The
+/// canonical switched event carries this key; the accompanying ended, updated,
+/// started and boundary events derive unique suffix keys from it.
+pub fn chat_agent_switch_idempotency_key(
+  chat_id : String,
+  from_session_id : String,
+  to_agent_id : String,
+  client_request_id : String,
+) -> String {
+  "chat.agent.switch:" +
+  chat_id +
+  ":" +
+  from_session_id +
+  ":" +
+  to_agent_id +
+  ":" +
+  client_request_id
+}
+
+///|
 pub fn chat_agent_switched_payload(
   chat : ChatRecord,
   from_agent_id : String,

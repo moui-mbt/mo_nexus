@@ -1368,6 +1368,49 @@ pub fn MachineStore::append_bots_event(
 }
 
 ///|
+pub fn MachineStore::get_bot_event_by_idempotency_key(
+  self : MachineStore,
+  idempotency_key : String,
+) -> Result[@contracts.EventEnvelope?, String] {
+  try {
+    let stmt = self.conn.prepare(
+      "SELECT seq,id,org_id,type,subject,ts,causation_id,correlation_id," +
+      "idempotency_key,payload_json FROM events WHERE idempotency_key=?1 LIMIT 1",
+    )
+    stmt.bind(index=1, idempotency_key)
+    let mut found : @contracts.EventEnvelope? = None
+    if stmt.step() {
+      let seq : Int64 = stmt.column(index=0)
+      let id : String = stmt.column(index=1)
+      let org_id : String = stmt.column(index=2)
+      let event_type : String = stmt.column(index=3)
+      let subject : String = stmt.column(index=4)
+      let ts : String = stmt.column(index=5)
+      let causation_id : String = stmt.column(index=6)
+      let correlation_id : String = stmt.column(index=7)
+      let key_text : String = stmt.column(index=8)
+      let payload_json : String = stmt.column(index=9)
+      found = Some(@contracts.EventEnvelope::new(
+        id~,
+        org_id~,
+        event_type~,
+        ts~,
+        subject~,
+        seq~,
+        payload=bots_parse_json(payload_json),
+        causation_id~,
+        correlation_id~,
+        idempotency_key=key_text,
+      ))
+    }
+    stmt.finalize()
+    Ok(found)
+  } catch {
+    error => Err(sqlite_text(error))
+  }
+}
+
+///|
 fn load_bots_events(
   conn : @sqlite3.Connection,
 ) -> Array[@contracts.EventEnvelope] raise @sqlite3.SqliteError {
@@ -2777,6 +2820,377 @@ pub fn MachineStore::end_chat_agent_session(
     ) {
     Ok(_) => Ok(record)
     Err(message) => Err(message)
+  }
+}
+
+///|
+/// ADR-0017 §3.5 atomic Agent switch transaction. Validate the target Agent
+/// belongs to the Chat's Bot, is active, passes the software allowlist and has
+/// a different runtime binding, then write old ending/ended, switched, new
+/// started and the visible boundary message in one transaction. Failure rolls
+/// back every event and projection so the old session stays active and the
+/// new session never appears half-started.
+pub fn MachineStore::switch_chat_agent_session(
+  self : MachineStore,
+  from_session_id : String,
+  to_session : @contracts.AgentSession,
+  boundary_id : String,
+  boundary_message : @contracts.ChatMessage,
+  actor : String,
+  client_request_id : String,
+  now : String,
+) -> Result[(@contracts.AgentSession, @contracts.AgentSession, @contracts.ChatMessage), String] {
+  if client_request_id.trim() == "" {
+    return Err("client_request_id is required")
+  }
+  if actor.trim() == "" {
+    return Err("actor is required")
+  }
+  if !@contracts.is_agent_session_id(from_session_id) {
+    return Err("AgentSession id is not canonical: " + from_session_id)
+  }
+  if !@contracts.is_agent_session_id(to_session.id) {
+    return Err("target AgentSession id is not canonical: " + to_session.id)
+  }
+  if !@contracts.prefixed_id_valid(
+    @contracts.HANDOFF_ID_PREFIX,
+    boundary_id,
+  ) {
+    return Err("handoff boundary id is not canonical: " + boundary_id)
+  }
+  if !@contracts.prefixed_id_valid("msg", boundary_message.id) {
+    return Err("ChatMessage id is not canonical: " + boundary_message.id)
+  }
+  let current = match self.get_bot_agent_session(from_session_id) {
+    Ok(Some(value)) => value
+    Ok(None) => return Err("AgentSession not found: " + from_session_id)
+    Err(message) => return Err(message)
+  }
+  if current.state != @contracts.AGENT_SESSION_STATE_ACTIVE &&
+    current.state != @contracts.AGENT_SESSION_STATE_WAITING {
+    return Err("AgentSession is not active: " + current.state)
+  }
+  if current.chat_id != to_session.chat_id {
+    return Err("target AgentSession belongs to a different Chat")
+  }
+  match self.get_bot_agent_session(to_session.id) {
+    Ok(Some(_)) => return Err("AgentSession already exists: " + to_session.id)
+    Ok(None) => ()
+    Err(message) => return Err(message)
+  }
+  let chat = match self.get_chat(current.chat_id) {
+    Ok(Some(value)) => value
+    Ok(None) => return Err("Chat not found: " + current.chat_id)
+    Err(message) => return Err(message)
+  }
+  if chat.state != @contracts.CHAT_STATE_ACTIVE {
+    return Err("archived Chat is read-only")
+  }
+  if to_session.state != @contracts.AGENT_SESSION_STATE_STARTING {
+    return Err(
+      "invalid AgentSession state for switch: new session must be starting",
+    )
+  }
+  if to_session.handoff_from_session_id != current.id {
+    return Err(
+      "invalid handoff_from_session_id: must reference the current AgentSession",
+    )
+  }
+  if to_session.runtime_session_id != "" {
+    return Err(
+      "invalid target AgentSession runtime_session_id: must be empty before commit",
+    )
+  }
+  if to_session.permission_snapshot_hash == "" {
+    return Err("permission_snapshot_hash is required")
+  }
+  if boundary_message.role != @contracts.CHAT_MESSAGE_ROLE_SYSTEM {
+    return Err(
+      "invalid boundary ChatMessage role: " + boundary_message.role,
+    )
+  }
+  if boundary_message.chat_id != chat.id {
+    return Err("invalid boundary ChatMessage chat_id: must match the Chat")
+  }
+  if boundary_message.agent_session_id != "" {
+    return Err(
+      "invalid boundary ChatMessage agent_session_id: must be empty",
+    )
+  }
+  if boundary_message.body_ref != boundary_id {
+    return Err("invalid boundary ChatMessage body_ref: must match boundary_id")
+  }
+  if boundary_message.actor.trim() == "" {
+    return Err("boundary ChatMessage actor is required")
+  }
+  if boundary_message.body.trim() == "" {
+    return Err("boundary ChatMessage body is required")
+  }
+  if boundary_message.body.length() > @contracts.CHAT_MESSAGE_BODY_CAP {
+    return Err("boundary ChatMessage body exceeds the inline cap")
+  }
+  match self.get_chat_message(boundary_message.id) {
+    Ok(Some(_)) =>
+      return Err("ChatMessage already exists: " + boundary_message.id)
+    Ok(None) => ()
+    Err(message) => return Err(message)
+  }
+  let from_agent = match self.get_agent(current.agent_id) {
+    Ok(Some(value)) => value
+    Ok(None) => return Err("Agent not found: " + current.agent_id)
+    Err(message) => return Err(message)
+  }
+  let target_agent = match self.get_agent(to_session.agent_id) {
+    Ok(Some(value)) => value
+    Ok(None) => return Err("Agent not found: " + to_session.agent_id)
+    Err(message) => return Err(message)
+  }
+  let bot = match self.get_bot(target_agent.bot_id) {
+    Ok(Some(value)) => value
+    Ok(None) => return Err("Bot not found: " + target_agent.bot_id)
+    Err(message) => return Err(message)
+  }
+  if bot.state != @contracts.BOT_STATE_ACTIVE {
+    return Err("Bot is not active; AgentSession cannot switch: " + bot.state)
+  }
+  if from_agent.bot_id != bot.id {
+    return Err("target Agent belongs to a different Bot than the current Agent")
+  }
+  if target_agent.id == from_agent.id {
+    return Err("target Agent must be a different Agent")
+  }
+  if target_agent.state != @contracts.AGENT_LIFECYCLE_ACTIVE {
+    return Err("target Agent is not active: " + target_agent.state)
+  }
+  if !bots_runtime_binding_valid(target_agent.runtime_binding) {
+    return Err("Agent runtime binding is invalid")
+  }
+  if target_agent.runtime_binding.same_as(from_agent.runtime_binding) {
+    return Err(
+      "target Agent runtime binding must differ from the current Agent; a different runtime binding is required",
+    )
+  }
+  if bot.software_allowlist.length() > 0 &&
+    !bot.software_allowlist.contains(target_agent.runtime_binding.software_id) {
+    return Err(
+      "Agent software is not in the Bot allowlist: " +
+      target_agent.runtime_binding.software_id,
+    )
+  }
+  if !bots_permission_subset(
+    target_agent.permission_scope,
+    bot.permission_ceiling,
+  ) {
+    return Err("Agent permission scope exceeds the Bot ceiling")
+  }
+  let bot_active_sessions = try {
+    bot_nonterminal_session_count(self.conn, bot.id)
+  } catch {
+    error => return Err(sqlite_text(error))
+  }
+  if bot_active_sessions > bot.agent_concurrency_cap {
+    return Err("Bot Agent concurrency cap reached")
+  }
+  let participants = match self.list_chat_participants(chat.id) {
+    Ok(value) => value
+    Err(message) => return Err(message)
+  }
+  let memberships = if chat.project_id == "" {
+    []
+  } else {
+    match self.list_project_memberships(chat.project_id) {
+      Ok(value) => value
+      Err(message) => return Err(message)
+    }
+  }
+  let existing = match self.list_chat_agent_sessions(chat.id) {
+    Ok(value) => value
+    Err(message) => return Err(message)
+  }
+  for existing_session in existing {
+    if existing_session.id != current.id &&
+      @bots.agent_session_is_nonterminal(existing_session.state) {
+      return Err("V1 allows at most one non-terminal AgentSession per Chat")
+    }
+  }
+  match
+    @bots.validate_agent_session_scope(
+      chat,
+      target_agent,
+      to_session,
+      participants,
+      memberships,
+    ) {
+    Ok(_) => ()
+    Err(message) => return Err(message)
+  }
+  let old_ending = {
+    ..current,
+    state: @contracts.AGENT_SESSION_STATE_ENDING,
+    updated_at: now,
+  }
+  let old_ended = {
+    ..current,
+    state: @contracts.AGENT_SESSION_STATE_ENDED,
+    end_reason: @contracts.AGENT_SESSION_END_REASON_AGENT_SWITCH,
+    ended_at: now,
+    updated_at: now,
+  }
+  let chat_record = { ..chat, updated_at: now }
+  let new_started = {
+    ..to_session,
+    state: @contracts.AGENT_SESSION_STATE_STARTING,
+    updated_at: now,
+  }
+  let boundary = {
+    ..boundary_message,
+    created_at: now,
+    digest: if boundary_message.digest == "" {
+      @contracts.chat_message_digest(
+        boundary_message.body,
+        boundary_message.body_ref,
+      )
+    } else {
+      boundary_message.digest
+    },
+  }
+  let base_seq = match self.last_seq() {
+    Ok(value) => value + 1L
+    Err(message) => return Err(message)
+  }
+  let base_key = @contracts.chat_agent_switch_idempotency_key(
+    chat.id,
+    current.id,
+    target_agent.id,
+    client_request_id,
+  )
+  let keys = [
+    base_key + "/ending",
+    base_key + "/ended",
+    base_key,
+    base_key + "/started",
+    base_key + "/boundary",
+  ]
+  let subject = @contracts.chat_event_subject(chat.id)
+  let events : Array[@contracts.EventEnvelope] = [
+    @contracts.EventEnvelope::new(
+      id=@contracts.new_id("evt", base_seq),
+      org_id=chat.org_id,
+      event_type=@contracts.EVENT_CHAT_AGENT_SESSION_UPDATED,
+      ts=now,
+      subject~,
+      seq=base_seq,
+      payload=@contracts.chat_agent_session_updated_payload(
+        old_ending,
+        0,
+        0,
+      ),
+      causation_id="",
+      correlation_id=boundary_id,
+      idempotency_key=keys[0],
+    ),
+    @contracts.EventEnvelope::new(
+      id=@contracts.new_id("evt", base_seq + 1L),
+      org_id=chat.org_id,
+      event_type=@contracts.EVENT_CHAT_AGENT_SESSION_ENDED,
+      ts=now,
+      subject~,
+      seq=base_seq + 1L,
+      payload=@contracts.chat_agent_session_ended_payload(
+        old_ended,
+        new_started.id,
+      ),
+      causation_id="",
+      correlation_id=boundary_id,
+      idempotency_key=keys[1],
+    ),
+    @contracts.EventEnvelope::new(
+      id=@contracts.new_id("evt", base_seq + 2L),
+      org_id=chat.org_id,
+      event_type=@contracts.EVENT_CHAT_AGENT_SWITCHED,
+      ts=now,
+      subject~,
+      seq=base_seq + 2L,
+      payload=@contracts.chat_agent_switched_payload(
+        chat_record,
+        current.agent_id,
+        target_agent.id,
+        current.id,
+        new_started.id,
+        boundary_id,
+        current.permission_snapshot_hash,
+        new_started.permission_snapshot_hash,
+        actor,
+      ),
+      causation_id="",
+      correlation_id=boundary_id,
+      idempotency_key=keys[2],
+    ),
+    @contracts.EventEnvelope::new(
+      id=@contracts.new_id("evt", base_seq + 3L),
+      org_id=chat.org_id,
+      event_type=@contracts.EVENT_CHAT_AGENT_SESSION_STARTED,
+      ts=now,
+      subject~,
+      seq=base_seq + 3L,
+      payload=@contracts.chat_agent_session_started_payload(
+        new_started,
+        target_agent.bot_id,
+        target_agent.runtime_binding.hash,
+        chat_record.summary_ref,
+      ),
+      causation_id="",
+      correlation_id=boundary_id,
+      idempotency_key=keys[3],
+    ),
+    @contracts.EventEnvelope::new(
+      id=@contracts.new_id("evt", base_seq + 4L),
+      org_id=chat.org_id,
+      event_type=@contracts.EVENT_CHAT_MESSAGE_APPENDED,
+      ts=now,
+      subject~,
+      seq=base_seq + 4L,
+      payload=@contracts.chat_message_appended_payload(boundary),
+      causation_id="",
+      correlation_id=boundary_id,
+      idempotency_key=keys[4],
+    ),
+  ]
+  try {
+    for key in keys {
+      let stmt = self.conn.prepare(
+        "SELECT 1 FROM events WHERE idempotency_key=?1 LIMIT 1",
+      )
+      stmt.bind(index=1, key)
+      let exists = stmt.step()
+      stmt.finalize()
+      if exists {
+        return Err("agent switch request already exists: " + client_request_id)
+      }
+    }
+    exec_raise(self.conn, "BEGIN IMMEDIATE")
+    bump_last_seq_raw(self.conn, base_seq + 4L)
+    for event in events {
+      insert_event_raw(self.conn, event)
+      match apply_bots_event_raw(self.conn, event) {
+        Some(message) => {
+          exec_raise(self.conn, "ROLLBACK")
+          return Err(message)
+        }
+        None => ()
+      }
+    }
+    exec_raise(self.conn, "COMMIT")
+    Ok((old_ended, new_started, boundary))
+  } catch {
+    error => {
+      let _ = try {
+        exec_raise(self.conn, "ROLLBACK")
+      } catch {
+        _ => ()
+      }
+      Err(sqlite_text(error))
+    }
   }
 }
 

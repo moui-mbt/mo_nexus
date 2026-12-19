@@ -674,8 +674,9 @@ fn rpc_usage() -> String {
     "      (see `monexus-host runtime help`; also `--runtime ...`)",
     "",
     "Sends one JSON-RPC request over the authenticated WebSocket and prints",
-    "the raw result as JSON. client_request_id is added when absent, so M3",
-    "workspace/worktree/lease/terminal calls can be driven from shell tests.",
+    "the raw result as JSON. An explicit params client_request_id doubles as",
+    "the request id; one is added when absent, so M3 workspace/worktree/lease/",
+    "terminal calls can be driven from shell tests.",
     "Use --params-file for credential.enroll/rotate so the secret is never a",
     "command-line argument (the file must be mode 0600).",
   ].join("\n")
@@ -719,14 +720,19 @@ async fn rpc_command(args : Array[String]) -> (Int32, String) {
   for key, value in object {
     params.set(key, value)
   }
-  if params.get("client_request_id") is None {
-    params.set("client_request_id", @contracts.json_string(request_id("req")))
+  let client_request_id = match @contracts.client_request_id(params) {
+    Some(value) => value
+    None => {
+      let generated = request_id("req")
+      params.set("client_request_id", @contracts.json_string(generated))
+      generated
+    }
   }
   let client = match connect_client(state_dir) {
     Ok(value) => value
     Err(message) => return (1, "monexus-host: " + message)
   }
-  let result = match client.call_json(request_id("req"), method_name, params) {
+  let result = match client.call_json(client_request_id, method_name, params) {
     Ok(value) => value
     Err(message) => {
       client.close()
