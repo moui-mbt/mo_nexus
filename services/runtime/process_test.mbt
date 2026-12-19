@@ -40,6 +40,7 @@ async fn process_wait(
 async fn chunk_text(runtime : ProcessRuntime, run_id : String, stream : String) -> String {
   let mut offset = 0L
   let mut text = ""
+  let deadline = @async.now() + 15_000L
   while true {
     let chunk = match runtime.read_stream(run_id, stream, offset, 32_768) {
       Ok(value) => value
@@ -57,6 +58,16 @@ async fn chunk_text(runtime : ProcessRuntime, run_id : String, stream : String) 
     }
     if chunk.gap || chunk.dropped {
       fail(stream + " stream lost bytes before the test read it")
+    }
+    if @async.now() >= deadline {
+      fail(
+        "stream did not reach EOF: " +
+        stream +
+        " for " +
+        run_id +
+        " at offset " +
+        offset.to_string(),
+      )
     }
     if chunk.data_b64 == "" {
       @async.sleep(5)

@@ -561,8 +561,10 @@ pub async fn PtyRuntime::wait(
         .with_session(session_id),
       )
   }
-  if timeout_ms > 0 && !pty_wait_final(self, session, timeout_ms) {
-    pty_terminate(self, session, false, true)
+  if timeout_ms > 0 {
+    if !pty_wait_final(self, session, timeout_ms) {
+      pty_terminate(self, session, false, true)
+    }
   } else {
     let _ = pty_wait_final(self, session, 0)
   }

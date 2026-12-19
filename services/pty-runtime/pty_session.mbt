@@ -525,16 +525,23 @@ async fn pty_terminate(
   if !pty_is_final(rt, session) {
     if pty_is_finalizing(rt, session) {
       // The session task's protected finalizer is already past the point
-      // where `pty_finalize` would accept a second caller. Waiting for it is
-      // the only way to return a truthful status; its cleanup is bounded (kill
-      // the group, scan residuals) and it cannot be cancelled here.
-      let _ = pty_wait_final(rt, session, 0)
+      // where `pty_finalize` would accept a second caller. Its cleanup is
+      // bounded (kill the group, scan residuals), and this wait is bounded so
+      // a stuck finalizer cannot hang close/wait forever.
+      let _ = pty_wait_final(rt, session, rt.limits.close_timeout_ms)
     } else {
       // No finalizer is running, so force one instead of leaving a
       // half-finalized session. A finalizer that starts concurrently is a
       // no-op through the `finalizing` guard.
       pty_finalize(rt, session, -1, "session termination did not complete")
-      let _ = pty_wait_final(rt, session, 0)
+      let _ = pty_wait_final(rt, session, rt.limits.close_timeout_ms)
+    }
+    if !pty_is_final(rt, session) {
+      rt.mutex.acquire()
+      if session.failure.val == "" {
+        session.failure.val = "session termination did not complete"
+      }
+      rt.mutex.release()
     }
   }
 }
