@@ -351,18 +351,18 @@ fn scene_work_model(model : Model) -> Model {
   )
   let model = update(model, ChatsLoaded(chats))
   let model = update(model, TasksLoaded(tasks))
+  let snapshot_output = scene_work_output(
+    "art_scene_snapshot_v1",
+    "tsk_scene_snapshot",
+    "Pricing snapshot.md",
+    "2026-12-11T18:00:10Z",
+  )
+  let model = update(model, RecentOutputsLoaded([snapshot_output]))
+  let model = update(model, OpenBotDetail(research.id))
   let model = update(
     model,
-    RecentOutputsLoaded([
-      scene_work_output(
-        "art_scene_snapshot_v1",
-        "tsk_scene_snapshot",
-        "Pricing snapshot.md",
-        "2026-12-11T18:00:10Z",
-      ),
-    ]),
+    BotRecentOutputsLoaded(research.id, [snapshot_output]),
   )
-  let model = update(model, OpenBotDetail(research.id))
   // The Bot home is the fixture's default, but a page scene such as
   // `MONEXUS_SCENE_PAGE=today` keeps the page it asked for. A Tasks scene
   // opens the chat handoff so its acceptance block is drawn.

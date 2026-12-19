@@ -718,6 +718,22 @@ pub fn TaskState::new() -> TaskState {
 }
 
 ///|
+/// A Bot home rail's recent saved outputs (`artifact.recent` with `bot_id`).
+/// The host owns the projection; the window paints only what it returned for
+/// the currently open Bot.
+pub(all) struct BotOutputsState {
+  bot_id : String
+  outputs : Array[@contracts.ArtifactRecord]
+  loaded : Bool
+  error : String
+}
+
+///|
+pub fn BotOutputsState::new() -> BotOutputsState {
+  { bot_id: "", outputs: [], loaded: false, error: "", }
+}
+
+///|
 /// Creation desk (ADR-0023): one chat Task's document output. The desk is a
 /// route inside the Workroom, not a new page; `task_id == ""` is the normal
 /// Chat. Saved versions live on the host; `body` is only the draft being
@@ -910,6 +926,8 @@ pub struct Model {
   float : FloatWorkspace
   inbox : InboxState
   task : TaskState
+  /// Bot home rail: one Bot's newest saved output per Task.
+  bot_outputs : BotOutputsState
   /// Creation desk route (ADR-0023); empty `task_id` keeps the Chat page.
   desk : DeskState
   /// Team Lite cockpit projection. It reads only host RPC results and keeps
@@ -1420,6 +1438,7 @@ pub fn Model::new_with_preferences(
     float,
     inbox: InboxState::new(),
     task: TaskState::new(),
+    bot_outputs: BotOutputsState::new(),
     desk: DeskState::new(),
     team: match @env.get_env_var("MONEXUS_SCENE_TEAM") {
       Some(value) if value.trim() != "" && value.to_lower() != "off" =>
@@ -1440,6 +1459,15 @@ pub fn Model::new_with_preferences(
     hover_row: "",
     scroll_epoch: 0,
     clipboard_note: "",
+  }
+  let model = if page == BotDetail && bots_loaded && !bots.is_empty() {
+    let bot_id = bots[0].id
+    {
+      ..model,
+      bot_outputs: bot_outputs_without_host(bot_id),
+    }
+  } else {
+    model
   }
   let model = match @env.get_env_var("MONEXUS_SCENE_CHAT") {
     Some(value) if value.to_lower() == "demo" => scene_chat_model(model)
@@ -2094,6 +2122,9 @@ pub(all) enum Msg {
   /// Today's rail loads the latest saved output per Task from the host.
   RecentOutputsLoaded(Array[@contracts.ArtifactRecord])
   RecentOutputsError(String)
+  /// A Bot home rail loads that Bot's newest saved output per Task.
+  BotRecentOutputsLoaded(String, Array[@contracts.ArtifactRecord])
+  BotRecentOutputsError(String, String)
   TaskSelect(String)
   TaskTeamFilter(String)
   TaskCancelNow(String)
@@ -2314,6 +2345,9 @@ pub(all) enum MachineCommand {
   TaskRefresh(Int64)
   /// `artifact.recent`: latest saved output per Task for Today's rail.
   RecentOutputs
+  /// `artifact.recent` with `bot_id`: newest saved output per Task for one
+  /// Bot home rail.
+  BotRecentOutputs(String)
   TaskCreate(String, String, String, String)
   /// ADR-0022: create a chat Task from the composer text, then send it.
   ChatHandoff(String, String, String)
@@ -3686,6 +3720,37 @@ fn bot_agent_list_commands(model : Model, bot_id : String) -> Array[MachineComma
 }
 
 ///|
+/// Start or keep the Bot rail's output state for one Bot. A same-Bot refresh
+/// keeps the loaded rows visible until the host answers; switching Bots drops
+/// the old Bot's rows instead of painting them under a new name.
+fn bot_outputs_begin(model : Model, bot_id : String) -> BotOutputsState {
+  if model.bot_outputs.bot_id == bot_id &&
+    model.bot_outputs.loaded &&
+    model.bot_outputs.error == "" {
+    model.bot_outputs
+  } else {
+    { bot_id, outputs: [], loaded: false, error: "", }
+  }
+}
+
+///|
+/// A legacy fallback Bot has no host projection, so its rail states an empty
+/// output list rather than waiting forever for an answer.
+fn bot_outputs_without_host(bot_id : String) -> BotOutputsState {
+  { bot_id, outputs: [], loaded: true, error: "", }
+}
+
+///|
+fn bot_outputs_is_current(model : Model, bot_id : String) -> Bool {
+  let target = if model.bot_outputs.bot_id != "" {
+    model.bot_outputs.bot_id
+  } else {
+    active_bot_identity(model).id
+  }
+  target != "" && bot_id == target
+}
+
+///|
 fn open_bot_page(
   model : Model,
   bot_id : String,
@@ -3707,9 +3772,22 @@ fn open_bot_page(
     TaskRefresh(model.task.event_seq),
     TeamList,
   ]
-  if bot_projection_exists(model, target_bot) {
+  let projected = bot_projection_exists(model, target_bot)
+  if projected {
     commands.push(BotAgentList(target_bot))
     commands.push(TriggerList)
+    if tab == BotHome {
+      commands.push(BotRecentOutputs(target_bot))
+    }
+  }
+  let bot_outputs = if tab == BotHome {
+    if projected {
+      bot_outputs_begin(model, target_bot)
+    } else {
+      bot_outputs_without_host(target_bot)
+    }
+  } else {
+    model.bot_outputs
   }
   (
     {
@@ -3717,6 +3795,7 @@ fn open_bot_page(
       page: BotDetail,
       bot_tab: tab,
       selected_bot: target_bot,
+      bot_outputs,
       bot_work_open: "",
       bot_agent_manage: false,
       bot_comment_note: "",
@@ -4391,16 +4470,29 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
     BotSetupStart |
     BotSetupRetry |
     BotSetupAgentsPage => bot_setup_update(model, msg)
-    SelectPage(page) =>
+    SelectPage(page) => {
+      let bot_target = if page == BotDetail && model.selected_bot == "" {
+        active_bot_identity(model).id
+      } else {
+        model.selected_bot
+      }
+      let bot_projected = page == BotDetail &&
+        bot_projection_exists(model, bot_target)
+      let bot_outputs = if page == BotDetail {
+        if bot_projected {
+          bot_outputs_begin(model, bot_target)
+        } else {
+          bot_outputs_without_host(bot_target)
+        }
+      } else {
+        model.bot_outputs
+      }
       (
         {
           ..model,
           page,
-          selected_bot: if page == BotDetail && model.selected_bot == "" {
-            active_bot_identity(model).id
-          } else {
-            model.selected_bot
-          },
+          selected_bot: bot_target,
+          bot_outputs,
           desk: if page == Workroom { model.desk } else { DeskState::new() },
           route_target: match page {
             Workroom =>
@@ -4409,14 +4501,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
               } else {
                 RouteWorkroom
               }
-            BotDetail =>
-              RouteBot(
-                if model.selected_bot == "" {
-                  active_bot_identity(model).id
-                } else {
-                  model.selected_bot
-                },
-              )
+            BotDetail => RouteBot(bot_target)
             Manage => RouteProjects(model.project.selected_project)
             _ => RouteWorkroom
           },
@@ -4459,8 +4544,8 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
               DecisionList(""),
               TeamList,
             ]
-          BotDetail =>
-            [
+          BotDetail => {
+            let commands : Array[MachineCommand] = [
               AgentList,
               BotList,
               ChatList("", ""),
@@ -4471,6 +4556,11 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
               TeamList,
               TriggerList,
             ]
+            if bot_projected {
+              commands.push(BotRecentOutputs(bot_target))
+            }
+            commands
+          }
           Inbox => [DecisionList(""), TeamList]
           Tasks =>
             [
@@ -4495,6 +4585,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           _ => none
         },
       )
+    }
     SelectManageTab(tab) =>
       (
         {
@@ -4542,9 +4633,16 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
             TaskRefresh(model.task.event_seq),
             TeamList,
           ]
-          if bot_projection_exists(model, bot_id) {
+          let projected = bot_projection_exists(model, bot_id)
+          if projected {
             commands.push(BotAgentList(bot_id))
             commands.push(TriggerList)
+            commands.push(BotRecentOutputs(bot_id))
+          }
+          let bot_outputs = if projected {
+            bot_outputs_begin(model, bot_id)
+          } else {
+            bot_outputs_without_host(bot_id)
           }
           (
             {
@@ -4552,6 +4650,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
               page: BotDetail,
               bot_tab: BotHome,
               selected_bot: bot_id,
+              bot_outputs,
               composing_new_chat: false,
               route_target: RouteBot(bot_id),
               hover_row: "",
@@ -4927,21 +5026,36 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
       } else {
         model.selected_bot
       }
+      let projected = bot_projection_exists(model, target_bot)
+      let commands : Array[MachineCommand] = match tab {
+        BotAgents => bot_agent_list_commands(model, target_bot)
+        BotChats => [ChatList("", "")]
+        _ => none
+      }
+      if tab == BotHome && projected {
+        commands.push(BotRecentOutputs(target_bot))
+      }
+      let bot_outputs = if tab == BotHome {
+        if projected {
+          bot_outputs_begin(model, target_bot)
+        } else {
+          bot_outputs_without_host(target_bot)
+        }
+      } else {
+        model.bot_outputs
+      }
       (
         {
           ..model,
           page: BotDetail,
           bot_tab: tab,
           selected_bot: target_bot,
+          bot_outputs,
           bot_agent_manage: false,
           route_target: RouteBot(target_bot),
           scroll_epoch: model.scroll_epoch + 1,
         },
-        match tab {
-          BotAgents => bot_agent_list_commands(model, target_bot)
-          BotChats => [ChatList("", "")]
-          _ => none
-        },
+        commands,
       )
     }
     ToggleBotWorkItem(task_id) =>
@@ -5040,13 +5154,32 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           }
         _ => ()
       }
+      let loaded_model = {
+        ..model,
+        bots,
+        selected_bot,
+        page,
+        bot_tab,
+        route_target,
+        route_note,
+      }
+      let bot_home = page == BotDetail && bot_tab == BotHome
+      let bot_projected = bot_home &&
+        bot_projection_exists(loaded_model, selected_bot)
+      let bot_outputs = if bot_home {
+        if bot_projected {
+          bot_outputs_begin(loaded_model, selected_bot)
+        } else {
+          bot_outputs_without_host(selected_bot)
+        }
+      } else {
+        model.bot_outputs
+      }
       (
         {
-          ..model,
-          bots,
+          ..loaded_model,
           bots_loaded: true,
           bots_error: "",
-          selected_bot,
           chat_draft: if model.composing_new_chat &&
             model.chat_draft.bot_id == "" &&
             selected_bot != "" {
@@ -5054,15 +5187,15 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           } else {
             model.chat_draft
           },
-          page,
-          bot_tab,
-          route_target,
-          route_note,
+          bot_outputs,
         },
         {
-          let commands = bot_agent_list_commands({ ..model, bots }, selected_bot)
-          if bot_projection_exists({ ..model, bots }, selected_bot) {
+          let commands = bot_agent_list_commands(loaded_model, selected_bot)
+          if bot_projection_exists(loaded_model, selected_bot) {
             commands.push(TriggerList)
+            if bot_home {
+              commands.push(BotRecentOutputs(selected_bot))
+            }
           }
           commands
         },
@@ -7228,6 +7361,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           if bot_projection_exists(model, selected_bot) {
             commands.push(BotAgentList(selected_bot))
             commands.push(TriggerList)
+            commands.push(BotRecentOutputs(selected_bot))
           }
           commands
         }
@@ -7235,6 +7369,15 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           [ProjectCatalog, ProjectMembershipList, BotList, ChatList("", "")]
         RouteWorkroom =>
           [BotList, ChatList("", ""), ProjectCatalog, ProjectMembershipList]
+      }
+      let bot_outputs = match target {
+        RouteBot(_) =>
+          if bot_projection_exists(model, selected_bot) {
+            bot_outputs_begin(model, selected_bot)
+          } else {
+            model.bot_outputs
+          }
+        _ => model.bot_outputs
       }
       (
         {
@@ -7246,6 +7389,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           },
           selected_chat,
           selected_bot,
+          bot_outputs,
           project: { ..model.project, selected_project, },
           composing_new_chat: false,
           chat_get_chat: match target {
@@ -7372,6 +7516,21 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
         commands.push(ChatList("", ""))
       } else if event_type.has_prefix("chat.") {
         commands.push(ChatList("", ""))
+      }
+      // A saved output event must refresh the open Bot home rail too, not
+      // only Today; the projection is scoped so another Bot's output never
+      // lands in this rail.
+      if event_type.has_prefix("artifact.") &&
+        model.page == BotDetail &&
+        model.bot_tab == BotHome {
+        let selected = if model.selected_bot != "" {
+          model.selected_bot
+        } else {
+          active_bot_identity(model).id
+        }
+        if bot_projection_exists(model, selected) {
+          commands.push(BotRecentOutputs(selected))
+        }
       }
       ({ ..model, host, }, commands)
     }
@@ -9569,6 +9728,40 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
         },
         none,
       )
+    BotRecentOutputsLoaded(bot_id, records) =>
+      if bot_outputs_is_current(model, bot_id) {
+        (
+          {
+            ..model,
+            bot_outputs: {
+              bot_id,
+              outputs: records,
+              loaded: true,
+              error: "",
+            },
+          },
+          none,
+        )
+      } else {
+        (model, none)
+      }
+    BotRecentOutputsError(bot_id, message) =>
+      if bot_outputs_is_current(model, bot_id) {
+        (
+          {
+            ..model,
+            bot_outputs: {
+              ..model.bot_outputs,
+              bot_id,
+              loaded: true,
+              error: message,
+            },
+          },
+          none,
+        )
+      } else {
+        (model, none)
+      }
     TaskSelect(task_id) =>
       (
         {

@@ -71,6 +71,7 @@ fn machine_notice(command : MachineCommand, detail : String) -> String {
     DecisionRespond(_, _, _, _) => "decision answered"
     TaskRefresh(_) => detail
     RecentOutputs => "recent outputs loaded"
+    BotRecentOutputs(bot_id) => "recent outputs for " + bot_id
     TaskCreate(title, _, _, _) => "task created: " + title
     ChatHandoff(_, title, _) => "chat task created: " + title
     TaskReviewRpc(_, outcome, _, _, _) => "task reviewed: " + outcome
@@ -1896,6 +1897,26 @@ async fn execute_machine_command(
           }
         Err(message) =>
           dispatch(RecentOutputsError("artifact.recent: " + message))
+      }
+    }
+    BotRecentOutputs(bot_id) => {
+      let id = request_id("cmd")
+      match
+        client.call_json(
+          id,
+          @contracts.METHOD_ARTIFACT_RECENT,
+          rpc_params(id, Map([("bot_id", @contracts.json_string(bot_id))])),
+        ) {
+        Ok(json) =>
+          match @contracts.parse_artifact_list(json) {
+            Ok(records) => dispatch(BotRecentOutputsLoaded(bot_id, records))
+            Err(message) =>
+              dispatch(
+                BotRecentOutputsError(bot_id, "artifact.recent: " + message),
+              )
+          }
+        Err(message) =>
+          dispatch(BotRecentOutputsError(bot_id, "artifact.recent: " + message))
       }
     }
     TaskCreate(title, goal, workspace_id, verify_text) => {

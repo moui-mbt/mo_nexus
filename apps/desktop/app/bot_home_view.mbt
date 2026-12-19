@@ -487,8 +487,88 @@ fn bot_context_views(
 }
 
 ///|
-/// The rail: what the Bot is doing now, what it is for, and — under 高级 —
-/// how it is launched.
+/// The recent-output projection for the Bot this rail is showing. A fallback
+/// Bot has no host projection, so it states an empty list; a Bot whose answer
+/// has not arrived yet shows the loading state instead of another Bot's rows.
+fn bot_outputs_for(model : Model, bot : BotIdentity) -> BotOutputsState {
+  if bot.is_fallback || bot.id == "" {
+    return bot_outputs_without_host(bot.id)
+  }
+  if model.bot_outputs.bot_id == bot.id {
+    return model.bot_outputs
+  }
+  BotOutputsState::new()
+}
+
+///|
+/// One saved output in the Bot rail: file name and save time. A click routes
+/// to the Chat that produced it and opens the creation desk on it.
+fn bot_output_row(
+  model : Model,
+  artifact : @contracts.ArtifactRecord,
+  width : Double,
+  bot_id : String,
+) -> @moui.View[Msg] {
+  let hover_key = "bot-output:" + bot_id + ":" + artifact.id
+  let hovered = model.hover_row == hover_key
+  let title = if artifact.title == "" {
+    @contracts.artifact_title_from_task("")
+  } else {
+    artifact.title
+  }
+  let meta = compact_time(artifact.created_at)
+  let text_width = (width - 24.0).max(48.0)
+  let lines : Array[@moui.View[Msg]] = [
+    @views.text(
+      ui_truncate(title, text_width - 8.0, 12.0),
+      width=text_width,
+      align=@core.TextAlign::TextStart,
+      wrap=false,
+    )
+    .font(ui_font(12.0, 500))
+    .foreground(ui_text_color()),
+  ]
+  if meta != "" {
+    lines.push(
+      @views.text(
+        ui_truncate(meta, text_width - 8.0, 11.0),
+        width=text_width,
+        align=@core.TextAlign::TextStart,
+        wrap=false,
+      )
+      .font(ui_font(11.0, 400))
+      .foreground(ui_dim()),
+    )
+  }
+  @views.container(
+    @views.padding_edges(
+      @views.row(
+        [
+          @views.lucide_icon("file-text", size=12.0, color=ui_dim()),
+          @views.column(lines, spacing=2.0, align=@style.CrossAlign::Start),
+          @views.spacer(weight=1.0),
+        ],
+        spacing=9.0,
+        align=@style.CrossAlign::Center,
+      ).frame(width=width),
+      top=7.0,
+      right=8.0,
+      bottom=7.0,
+      left=0.0,
+    ),
+    height=42.0,
+    background=if hovered { ui_hover() } else { clear_color() },
+    padding=0.0,
+  )
+  .on_tap(OpenOutput(artifact.task_id))
+  .on_hover(fn(over) { HoverRow(hover_key, over) })
+  .cursor(@core.CursorStyle::Icon(@core.CursorIcon::CursorPointer))
+  .accessibility_label(title)
+}
+
+///|
+/// The rail: what the Bot is doing now, what it is for, its recent saved
+/// outputs, and — under 高级 — how it is launched.
 fn bot_home_rail(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
   let lang = model.lang
   let inner = work_rail_width() - 40.0
@@ -580,6 +660,60 @@ fn bot_home_rail(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
       left=0.0,
     ),
   )
+  content.push(gap)
+  let outputs = bot_outputs_for(model, bot)
+  let recent_header : Array[@moui.View[Msg]] = [
+    work_block_label(tr(lang, "Recent outputs", "最近的产出")),
+  ]
+  if outputs.loaded && outputs.error == "" {
+    recent_header.push(
+      @views.text(
+        outputs.outputs.length().to_string(),
+        align=@core.TextAlign::TextStart,
+      )
+      .font(ui_font(12.0, 500))
+      .foreground(ui_dim()),
+    )
+  }
+  content.push(
+    @views.padding_edges(
+      @views.row(recent_header, spacing=8.0, align=@style.CrossAlign::Center),
+      top=0.0,
+      right=0.0,
+      bottom=8.0,
+      left=0.0,
+    ),
+  )
+  if outputs.error != "" {
+    content.push(
+      @views.text(
+        ui_truncate(outputs.error, inner, 11.0),
+        width=inner,
+        align=@core.TextAlign::TextStart,
+        wrap=true,
+      )
+      .font(ui_font(11.0, 400))
+      .foreground(ui_danger()),
+    )
+  } else if !outputs.loaded {
+    content.push(
+      work_line(
+        tr(lang, "Loading recent outputs...", "正在加载最近的产出..."),
+        inner,
+      ),
+    )
+  } else if outputs.outputs.is_empty() {
+    content.push(
+      work_line(
+        tr(lang, "No saved outputs yet.", "还没有保存的产出。"),
+        inner,
+      ),
+    )
+  } else {
+    for artifact in outputs.outputs {
+      content.push(bot_output_row(model, artifact, inner, bot.id))
+    }
+  }
   content.push(gap)
   content.push(
     @views.padding_edges(

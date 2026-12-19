@@ -236,14 +236,14 @@ test "Bot selection opens its latest Chat or the Bot detail route" {
   let (bot_route, bot_commands) = update_full(no_chats, SelectBot("bot_a"))
   assert_true(bot_route.page == BotDetail)
   assert_eq(bot_route.selected_bot, "bot_a")
-  assert_eq(bot_commands.length(), 11)
+  assert_eq(bot_commands.length(), 12)
   match bot_commands[0] {
     AgentList => ()
     _ => fail("expected AgentList")
   }
   let (direct, direct_commands) = update_full(loaded, OpenBotDetail("bot_a"))
   assert_true(direct.page == BotDetail)
-  assert_eq(direct_commands.length(), 11)
+  assert_eq(direct_commands.length(), 12)
   let tabbed = update(direct, SelectBotTab(BotChats))
   assert_true(tabbed.page == BotDetail)
   assert_true(tabbed.bot_tab == BotChats)

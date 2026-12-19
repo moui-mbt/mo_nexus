@@ -419,3 +419,129 @@ test "a Decision with more than two options opens the full detail sheet" {
   )
   assert_eq(two.length(), 2)
 }
+
+///|
+test "opening a Bot asks for its scoped outputs and switching drops old rows" {
+  let scene = work_test_scene()
+  let research = active_bot_identity(scene)
+  let (_, commands) = update_full(scene, OpenBotDetail(research.id))
+  assert_eq(commands.length(), 12)
+  let mut asked = false
+  for command in commands {
+    match command {
+      BotRecentOutputs(bot_id) => asked = bot_id == research.id
+      _ => ()
+    }
+  }
+  assert_true(asked)
+  // Returning to Home from another tab asks again for the selected Bot's rail.
+  let (away, _) = update_full(scene, SelectBotTab(BotAgents))
+  let (home, home_commands) = update_full(away, SelectBotTab(BotHome))
+  assert_true(home.bot_tab == BotHome)
+  let mut asked_home = false
+  for command in home_commands {
+    match command {
+      BotRecentOutputs(bot_id) => asked_home = bot_id == research.id
+      _ => ()
+    }
+  }
+  assert_true(asked_home)
+  // Switching Bots drops the previous rail's rows until the new Bot answers.
+  let writer = bot_by_id(scene.bots, "bot_scene_writer").unwrap()
+  let (writer_state, writer_commands) = update_full(
+    scene,
+    OpenBotDetail(writer.id),
+  )
+  assert_eq(writer_state.selected_bot, writer.id)
+  assert_eq(writer_state.bot_outputs.bot_id, writer.id)
+  assert_false(writer_state.bot_outputs.loaded)
+  assert_eq(writer_state.bot_outputs.outputs.length(), 0)
+  let mut asked_writer = false
+  for command in writer_commands {
+    match command {
+      BotRecentOutputs(bot_id) => asked_writer = bot_id == writer.id
+      _ => ()
+    }
+  }
+  assert_true(asked_writer)
+  // A late answer for the Bot the owner left must not paint under the new one.
+  let stale = update(
+    writer_state,
+    BotRecentOutputsLoaded(
+      research.id,
+      [
+        scene_work_output(
+          "art_scene_stale",
+          "tsk_scene_snapshot",
+          "Pricing snapshot.md",
+          "2026-12-11T18:00:10Z",
+        ),
+      ],
+    ),
+  )
+  assert_eq(stale.bot_outputs.bot_id, writer.id)
+  assert_eq(stale.bot_outputs.outputs.length(), 0)
+  assert_false(stale.bot_outputs.loaded)
+  let settled = update(writer_state, BotRecentOutputsLoaded(writer.id, []))
+  assert_true(settled.bot_outputs.loaded)
+  assert_eq(settled.bot_outputs.error, "")
+  // A late failure from the previous Bot is ignored as well.
+  let fresh_error = update(
+    writer_state,
+    BotRecentOutputsError(writer.id, "artifact.recent: host is offline"),
+  )
+  assert_eq(fresh_error.bot_outputs.error, "artifact.recent: host is offline")
+  let stale_error = update(
+    writer_state,
+    BotRecentOutputsError(research.id, "old failure"),
+  )
+  assert_eq(stale_error.bot_outputs.error, "")
+}
+
+///|
+test "the Bot home rail lists its newest saved output and opens its desk" {
+  let harness = work_test_harness(work_test_scene())
+  assert_true(harness.has_text("Recent outputs"))
+  assert_true(harness.has_text("Pricing snapshot.md"))
+  assert_true(harness.has_text("2026-12-11 18:00"))
+  harness.tap_text("Pricing snapshot.md")
+  assert_true(harness.has_text("Work thread"))
+  assert_true(harness.has_text("Loading output…"))
+  assert_false(harness.has_text("Recent outputs"))
+  let zh = work_test_harness(update(work_test_scene(), SetLanguage(Chinese)))
+  assert_true(zh.has_text("最近的产出"))
+  assert_true(zh.has_text("Pricing snapshot.md"))
+}
+
+///|
+test "the Bot home rail states loading, empty and failure honestly" {
+  let bot = @contracts.BotRecord::new(
+    id="bot_rail_test",
+    org_id="org_1",
+    name="Ada",
+    created_at="2026-01-01T00:00:00Z",
+  )
+  let loading = update(
+    update(Model::new(), BotsLoaded([bot])),
+    OpenBotDetail("bot_rail_test"),
+  )
+  let loading_harness = work_test_harness(loading)
+  assert_true(loading_harness.has_text("Recent outputs"))
+  assert_true(loading_harness.has_text("Loading recent outputs..."))
+  assert_false(loading_harness.has_text("Pricing snapshot.md"))
+  let scene = work_test_scene()
+  let research = active_bot_identity(scene)
+  let empty = update(scene, BotRecentOutputsLoaded(research.id, []))
+  let empty_harness = work_test_harness(empty)
+  assert_true(empty_harness.has_text("Recent outputs"))
+  assert_true(empty_harness.has_text("No saved outputs yet."))
+  assert_false(empty_harness.has_text("Pricing snapshot.md"))
+  let failed = update(
+    scene,
+    BotRecentOutputsError(research.id, "artifact.recent: host is offline"),
+  )
+  let failed_harness = work_test_harness(failed)
+  assert_true(failed_harness.has_text("Recent outputs"))
+  assert_true(failed_harness.has_text("artifact.recent: host is offline"))
+  assert_false(failed_harness.has_text("Pricing snapshot.md"))
+}
