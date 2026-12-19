@@ -560,6 +560,12 @@ pub const DECISION_KIND_QUESTION : String = "question"
 pub const DECISION_KIND_AGENT_CREATION : String = "agent_creation"
 
 ///|
+/// ADR-0017 §3.6: a project membership removal ended a project Chat's Agent
+/// session. The owner Decision offers re-granting access, adding another
+/// authorized participant or archiving the Chat.
+pub const DECISION_KIND_PROJECT_ACCESS_REVOKED : String = "project_access_revoked"
+
+///|
 /// Team Lite: owner approval of an immutable Plan version. Options are
 /// `approve`, `request_changes` and `reject`.
 pub const DECISION_KIND_PLAN_APPROVAL : String = "plan_approval"
@@ -626,6 +632,11 @@ pub(all) struct DecisionRecord {
   budget_dimension : String
   plan_version : Int
   plan_node_id : String
+  // Project access revocation scope (ADR-0017 §3.6). Empty on every other
+  // Decision so old records round-trip byte-compatibly.
+  project_id : String
+  bot_id : String
+  chat_id : String
 }
 
 ///|
@@ -672,6 +683,9 @@ pub fn DecisionRecord::new(
     budget_dimension: "",
     plan_version: 0,
     plan_node_id: "",
+    project_id: "",
+    bot_id: "",
+    chat_id: "",
   }
 }
 
@@ -699,6 +713,18 @@ pub fn DecisionRecord::with_team_scope(
     plan_version,
     plan_node_id,
   }
+}
+
+///|
+/// Bind a project access revocation Decision to the Project, Bot and Chat whose
+/// Agent session had to end. The scope is immutable.
+pub fn DecisionRecord::with_project_scope(
+  self : DecisionRecord,
+  project_id~ : String,
+  bot_id~ : String,
+  chat_id~ : String,
+) -> DecisionRecord {
+  { ..self, project_id, bot_id, chat_id }
 }
 
 ///|
@@ -756,6 +782,11 @@ pub fn DecisionRecord::to_json(self : DecisionRecord) -> @json.Json {
     ("expires_at", json_string(self.expires_at)),
     ("consumed_at", json_string(self.consumed_at)),
   ]
+  if self.project_id != "" {
+    entries.push(("project_id", json_string(self.project_id)))
+    entries.push(("bot_id", json_string(self.bot_id)))
+    entries.push(("chat_id", json_string(self.chat_id)))
+  }
   if self.team_id != "" {
     entries.push(("team_id", json_string(self.team_id)))
     entries.push(("plan_id", json_string(self.plan_id)))
@@ -826,6 +857,9 @@ pub fn decision_from_json(json : @json.Json) -> DecisionRecord? {
     budget_dimension: string_field_or(object, "budget_dimension", ""),
     plan_version: int_field_or(object, "plan_version", 0),
     plan_node_id: string_field_or(object, "plan_node_id", ""),
+    project_id: string_field_or(object, "project_id", ""),
+    bot_id: string_field_or(object, "bot_id", ""),
+    chat_id: string_field_or(object, "chat_id", ""),
   })
 }
 

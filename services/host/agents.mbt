@@ -2915,7 +2915,71 @@ async fn handle_decision_respond(
   }
   let now = @async.now()
   let timestamp = @contracts.format_rfc3339(now)
+  let answer_actor = if answered_by == "" { "owner" } else { answered_by }
   state.mutex.acquire()
+  // ADR-0017 §3.6: resolving a project access revocation Decision performs the
+  // owner's selected convergence action through the store and publishes the
+  // resulting Bot/Chat/Project events before the Decision answer is recorded.
+  if record.kind == @contracts.DECISION_KIND_PROJECT_ACCESS_REVOKED &&
+    option_id != "" {
+    let before = bots_last_seq_or_zero(state)
+    let mut action_error = ""
+    if option_id == @contracts.PROJECT_ACCESS_REVOKED_DECISION_REGRANT {
+      match state.store.get_project_membership(
+        record.project_id,
+        record.bot_id,
+      ) {
+        Ok(Some(current)) => {
+          let restored = @contracts.ProjectMembership::new(
+            project_id=record.project_id,
+            bot_id=record.bot_id,
+            added_at=timestamp,
+            access=current.access,
+            reason="regranted via Decision " + decision_id,
+            state=@contracts.MEMBERSHIP_STATE_ACTIVE,
+          )
+          match
+            state.store.add_project_membership(
+              restored,
+              answer_actor,
+              timestamp,
+            ) {
+            Ok(_) => ()
+            Err(message) => action_error = message
+          }
+        }
+        Ok(None) => {
+          action_error =
+            "ProjectMembership not found: " +
+            record.project_id +
+            "/" +
+            record.bot_id
+        }
+        Err(message) => action_error = message
+      }
+    } else if option_id == @contracts.PROJECT_ACCESS_REVOKED_DECISION_ARCHIVE_CHAT {
+      match
+        state.store.archive_chat(
+          record.chat_id,
+          "Project access revoked Decision",
+          answer_actor,
+          timestamp,
+          client_request_id="decision:" + decision_id,
+        ) {
+        Ok(_) => ()
+        Err(message) => action_error = message
+      }
+    } else if option_id == @contracts.PROJECT_ACCESS_REVOKED_DECISION_ADD_PARTICIPANT {
+      // V1 has one Bot participant per Chat. Selecting this option records the
+      // owner's intent in the answered Decision and audit; re-granting or
+      // archiving remains available through the Chat's own controls.
+      action_error = ""
+    }
+    state.sync_bots_events_after(before)
+    if action_error != "" {
+      delivery_error = "project access action failed: " + action_error
+    }
+  }
   let answered = {
     ..record,
     status: @contracts.DECISION_STATUS_ANSWERED,
@@ -2979,6 +3043,34 @@ async fn handle_decision_respond(
         decision_id~,
         run_id=record.run_id,
       )
+      if record.kind == @contracts.DECISION_KIND_PROJECT_ACCESS_REVOKED &&
+        delivery_error == "" &&
+        option_id != "" {
+        let action = if option_id == @contracts.PROJECT_ACCESS_REVOKED_DECISION_REGRANT {
+          "project.membership.regrant"
+        } else if option_id ==
+          @contracts.PROJECT_ACCESS_REVOKED_DECISION_ARCHIVE_CHAT {
+          "chat.archive"
+        } else {
+          "project.access.add_participant.requested"
+        }
+        audit(
+          state,
+          action,
+          answer_actor,
+          "project/" + record.project_id,
+          "resolved",
+          target=record.chat_id,
+          policy=record.kind,
+          detail="Bot: " +
+          record.bot_id +
+          "\nChat: " +
+          record.chat_id +
+          "\noption: " +
+          option_id,
+          decision_id~,
+        )
+      }
       if record.kind == @contracts.DECISION_KIND_SKILL {
         state.mutex.acquire()
         let waiter = state.skill_waiters.get(decision_id)

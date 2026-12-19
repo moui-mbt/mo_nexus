@@ -211,6 +211,10 @@ pub(all) struct ChatDetail {
   participants : Array[ChatParticipant]
   active_agent_session : AgentSession?
   agent : AgentRecord?
+  /// Most recent AgentSession of the Chat, including a terminal one (for
+  /// example after project access revocation or archive). Omitted from JSON
+  /// when absent so older ChatDetail payloads stay byte-compatible.
+  latest_agent_session : AgentSession?
 }
 
 ///|
@@ -219,8 +223,15 @@ pub fn ChatDetail::new(
   participants~ : Array[ChatParticipant],
   active_agent_session~ : AgentSession? = None,
   agent~ : AgentRecord? = None,
+  latest_agent_session~ : AgentSession? = None,
 ) -> ChatDetail {
-  { chat, participants, active_agent_session, agent, }
+  {
+    chat,
+    participants,
+    active_agent_session,
+    agent,
+    latest_agent_session,
+  }
 }
 
 ///|
@@ -229,7 +240,7 @@ pub fn ChatDetail::to_json(self : ChatDetail) -> @json.Json {
   for participant in self.participants {
     participants.push(participant.to_json())
   }
-  json_object([
+  let entries : Array[(String, @json.Json)] = [
     ("chat", self.chat.to_json()),
     ("participants", json_array(participants)),
     (
@@ -246,7 +257,12 @@ pub fn ChatDetail::to_json(self : ChatDetail) -> @json.Json {
         None => json_null()
       },
     ),
-  ])
+  ]
+  match self.latest_agent_session {
+    Some(session) => entries.push(("latest_agent_session", session.to_json()))
+    None => ()
+  }
+  json_object(entries)
 }
 
 ///|
@@ -284,7 +300,18 @@ pub fn chat_detail_from_json(json : @json.Json) -> ChatDetail? {
     Some(value) => agent_from_json(value)
     None => None
   }
-  Some({ chat, participants, active_agent_session, agent, })
+  let latest_agent_session = match object.get("latest_agent_session") {
+    Some(@json.Json::Null) => None
+    Some(value) => chat_agent_session_from_json(value)
+    None => None
+  }
+  Some({
+    chat,
+    participants,
+    active_agent_session,
+    agent,
+    latest_agent_session,
+  })
 }
 
 ///|
@@ -420,6 +447,9 @@ pub(all) struct ChatReadResult {
   /// Assistant-visible answer accumulated for the current turn. Empty after
   /// the host projects the final answer into `chat.messages`.
   answer : String
+  /// Terminal reason when `state` is ended/failed/lost (for example
+  /// `project_access_revoked`). Empty while the session is running.
+  end_reason : String
 }
 
 ///|
@@ -432,6 +462,7 @@ pub fn ChatReadResult::new(
   pending_decision~ : String = "",
   thinking~ : String = "",
   answer~ : String = "",
+  end_reason~ : String = "",
 ) -> ChatReadResult {
   {
     session_id,
@@ -442,12 +473,13 @@ pub fn ChatReadResult::new(
     pending_decision,
     thinking,
     answer,
+    end_reason,
   }
 }
 
 ///|
 pub fn ChatReadResult::to_json(self : ChatReadResult) -> @json.Json {
-  json_object([
+  let entries : Array[(String, @json.Json)] = [
     ("session_id", json_string(self.session_id)),
     ("runtime_session_id", json_string(self.runtime_session_id)),
     ("cursor", json_int64(self.cursor)),
@@ -456,7 +488,11 @@ pub fn ChatReadResult::to_json(self : ChatReadResult) -> @json.Json {
     ("pending_decision", json_string(self.pending_decision)),
     ("thinking", json_string(self.thinking)),
     ("answer", json_string(self.answer)),
-  ])
+  ]
+  if self.end_reason != "" {
+    entries.push(("end_reason", json_string(self.end_reason)))
+  }
+  json_object(entries)
 }
 
 ///|
@@ -478,6 +514,7 @@ pub fn chat_read_result_from_json(json : @json.Json) -> ChatReadResult? {
     pending_decision: string_field_or(object, "pending_decision", ""),
     thinking: string_field_or(object, "thinking", ""),
     answer: string_field_or(object, "answer", ""),
+    end_reason: string_field_or(object, "end_reason", ""),
   })
 }
 
@@ -1628,6 +1665,7 @@ pub fn chat_read_result(
     pending_decision~,
     thinking~,
     answer~,
+    end_reason=session.end_reason,
   ).to_json()
 }
 

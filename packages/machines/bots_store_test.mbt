@@ -866,7 +866,7 @@ test "Chat allows only one non-terminal AgentSession" {
 }
 
 ///|
-test "project membership removal waits for the AgentSession to end" {
+test "project membership removal converges active session and files owner Decision" {
   let store = bots_test_open()
   let now = "2026-11-27T03:25:00Z"
   let (bot, agent, _) = bots_test_seed(store, now)
@@ -902,21 +902,271 @@ test "project membership removal waits for the AgentSession to end" {
     Err(message) => fail("start_chat_agent_session failed: " + message)
   }
   match
-    store.remove_project_membership(
+    store.update_chat_agent_session(
+      session.id,
+      @contracts.AGENT_SESSION_STATE_ACTIVE,
+      "",
+      "",
+      1,
+      0,
+      now,
+    ) {
+    Ok(_) => ()
+    Err(message) => fail("activate session failed: " + message)
+  }
+  let outcome = match
+    store.revoke_project_membership(
       project_id,
       bot.id,
       "owner revoke",
       "owner",
       now,
+      client_request_id="cid-revoke-1",
     ) {
-    Ok(_) => fail("membership removed while a non-terminal session existed")
+    Ok(value) => value
+    Err(message) => fail("revoke_project_membership failed: " + message)
+  }
+  assert_eq(outcome.membership.state, @contracts.MEMBERSHIP_STATE_REMOVED)
+  assert_eq(outcome.membership.reason, "owner revoke")
+  assert_eq(outcome.membership.removed_at, now)
+  assert_eq(outcome.ended_sessions.length(), 1)
+  assert_eq(outcome.ended_sessions[0].id, session.id)
+  assert_eq(outcome.ended_sessions[0].state, @contracts.AGENT_SESSION_STATE_ENDED)
+  assert_eq(
+    outcome.ended_sessions[0].end_reason,
+    @contracts.AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED,
+  )
+  assert_eq(outcome.ended_sessions[0].ended_at, now)
+  assert_eq(outcome.decisions.length(), 1)
+  let decision = outcome.decisions[0]
+  assert_eq(decision.kind, @contracts.DECISION_KIND_PROJECT_ACCESS_REVOKED)
+  assert_eq(decision.status, @contracts.DECISION_STATUS_PENDING)
+  assert_eq(decision.project_id, project_id)
+  assert_eq(decision.bot_id, bot.id)
+  assert_eq(decision.chat_id, project_chat.id)
+  assert_eq(decision.session_id, session.id)
+  assert_eq(decision.agent_id, agent.id)
+  assert_eq(decision.options.length(), 3)
+  assert_eq(
+    decision.options[0].option_id,
+    @contracts.PROJECT_ACCESS_REVOKED_DECISION_REGRANT,
+  )
+  assert_eq(
+    decision.options[1].option_id,
+    @contracts.PROJECT_ACCESS_REVOKED_DECISION_ADD_PARTICIPANT,
+  )
+  assert_eq(
+    decision.options[2].option_id,
+    @contracts.PROJECT_ACCESS_REVOKED_DECISION_ARCHIVE_CHAT,
+  )
+  assert_true(decision.detail.contains("Project: Membership project (" + project_id + ")"))
+  assert_true(decision.detail.contains("Bot: " + bot.name + " (" + bot.id + ")"))
+  assert_true(decision.detail.contains("Chat: Project chat (" + project_chat.id + ")"))
+  assert_true(decision.detail.contains(session.id))
+  assert_true(decision.detail.contains("end_reason=project_access_revoked"))
+  assert_true(decision.detail.contains("new turns and Runs are denied"))
+  assert_true(decision.detail.contains("Project membership removed by owner"))
+  let roundtrip = match @contracts.decision_from_json(
+    @json.parse(decision.to_json().stringify()),
+  ) {
+    Some(value) => value
+    None => fail("project access Decision JSON did not round-trip")
+  }
+  assert_eq(roundtrip.project_id, project_id)
+  assert_eq(roundtrip.bot_id, bot.id)
+  assert_eq(roundtrip.chat_id, project_chat.id)
+  assert_eq(roundtrip.session_id, session.id)
+  assert_eq(roundtrip.agent_id, agent.id)
+  let pending = match store.list_decisions(
+    @contracts.DECISION_STATUS_PENDING,
+    "",
+  ) {
+    Ok(value) => value
+    Err(message) => fail("list_decisions failed: " + message)
+  }
+  assert_eq(pending.length(), 1)
+  assert_eq(pending[0].id, decision.id)
+  let sessions = match store.list_chat_agent_sessions(project_chat.id) {
+    Ok(value) => value
+    Err(message) => fail("list_chat_agent_sessions failed: " + message)
+  }
+  assert_eq(sessions.length(), 1)
+  assert_eq(sessions[0].state, @contracts.AGENT_SESSION_STATE_ENDED)
+  assert_eq(
+    sessions[0].end_reason,
+    @contracts.AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED,
+  )
+  // Repeat requests with the same client_request_id are rejected before any
+  // event is appended, so no duplicate Decision or session side effect exists.
+  let before_seq = match store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  match
+    store.revoke_project_membership(
+      project_id,
+      bot.id,
+      "owner revoke",
+      "owner",
+      now,
+      client_request_id="cid-revoke-1",
+    ) {
+    Ok(_) => fail("duplicate revocation request filed another Decision")
     Err(_) => ()
+  }
+  let after_seq = match store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  assert_eq(after_seq, before_seq)
+  let still_pending = match store.list_decisions(
+    @contracts.DECISION_STATUS_PENDING,
+    "",
+  ) {
+    Ok(value) => value
+    Err(message) => fail("list_decisions failed: " + message)
+  }
+  assert_eq(still_pending.length(), 1)
+  match store.reconcile_bots_projection() {
+    Ok(_) => ()
+    Err(message) => fail("reconcile failed: " + message)
+  }
+  let replayed_membership = match store.get_project_membership(project_id, bot.id) {
+    Ok(Some(value)) => value
+    Ok(None) => fail("removed membership tombstone disappeared")
+    Err(message) => fail("get_project_membership failed: " + message)
+  }
+  assert_eq(replayed_membership.state, @contracts.MEMBERSHIP_STATE_REMOVED)
+  let replayed_sessions = match store.list_chat_agent_sessions(project_chat.id) {
+    Ok(value) => value
+    Err(message) => fail("projected sessions failed: " + message)
+  }
+  assert_eq(replayed_sessions.length(), 1)
+  assert_eq(replayed_sessions[0].state, @contracts.AGENT_SESSION_STATE_ENDED)
+  assert_eq(
+    replayed_sessions[0].end_reason,
+    @contracts.AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED,
+  )
+  store.close()
+}
+
+///|
+test "membership regrant and Chat archive converge after revocation" {
+  let store = bots_test_open()
+  let now = "2026-11-27T03:30:00Z"
+  let (bot, agent, _) = bots_test_seed(store, now)
+  let project_id = @contracts.new_project_id(1_041L)
+  bots_test_ensure_project(store, project_id, now)
+  match
+    store.add_project_membership(
+      bots_test_membership(project_id, bot.id, now),
+      "owner",
+      now,
+    ) {
+    Ok(_) => ()
+    Err(message) => fail("add_project_membership failed: " + message)
+  }
+  let project_chat = match
+    store.create_chat(
+      bots_test_chat(project_id, "Regrant chat", now),
+      [bot.id],
+      "owner",
+      "test",
+      now,
+    ) {
+    Ok(value) => value
+    Err(message) => fail("project create_chat failed: " + message)
+  }
+  match
+    store.start_chat_agent_session(
+      bots_test_session(project_chat, agent, now),
+      "owner",
+      now,
+    ) {
+    Ok(_) => ()
+    Err(message) => fail("start_chat_agent_session failed: " + message)
+  }
+  match
+    store.revoke_project_membership(
+      project_id,
+      bot.id,
+      "owner revoke",
+      "owner",
+      now,
+      client_request_id="cid-revoke-regrant",
+    ) {
+    Ok(_) => ()
+    Err(message) => fail("revoke_project_membership failed: " + message)
+  }
+  let restored = match
+    store.add_project_membership(
+      @contracts.ProjectMembership::new(
+        project_id~,
+        bot_id=bot.id,
+        added_at=now,
+        access=["repo:write"],
+        reason="regranted via Decision dec_1",
+      ),
+      "owner",
+      now,
+    ) {
+    Ok(value) => value
+    Err(message) => fail("regrant add_project_membership failed: " + message)
+  }
+  assert_eq(restored.state, @contracts.MEMBERSHIP_STATE_ACTIVE)
+  assert_eq(restored.access[0], "repo:write")
+  assert_eq(restored.removed_at, "")
+  match
+    store.start_chat_agent_session(
+      bots_test_session(project_chat, agent, now),
+      "owner",
+      now,
+    ) {
+    Ok(value) => assert_eq(value.state, @contracts.AGENT_SESSION_STATE_STARTING)
+    Err(message) => fail("new session after regrant was rejected: " + message)
+  }
+  // Regrant followed by an archive requires the new non-terminal session to be
+  // ended first; archive_chat then records a durable archived projection.
+  match
+    store.archive_chat(
+      project_chat.id,
+      "owner archive",
+      "owner",
+      now,
+      client_request_id="cid-archive-1",
+    ) {
+    Ok(_) => fail("archive_chat accepted a non-terminal AgentSession")
+    Err(message) => assert_true(message.contains("non-terminal"))
+  }
+  let sessions = match store.list_chat_agent_sessions(project_chat.id) {
+    Ok(value) => value
+    Err(message) => fail("list_chat_agent_sessions failed: " + message)
+  }
+  let mut nonterminal_id = ""
+  for item in sessions {
+    if @bots.agent_session_is_nonterminal(item.state) {
+      nonterminal_id = item.id
+    }
+  }
+  assert_true(nonterminal_id != "")
+  match
+    store.update_chat_agent_session(
+      nonterminal_id,
+      @contracts.AGENT_SESSION_STATE_ENDING,
+      "",
+      "",
+      0,
+      0,
+      now,
+    ) {
+    Ok(_) => ()
+    Err(message) => fail("move session to ending failed: " + message)
   }
   match
     store.end_chat_agent_session(
-      session.id,
-      @contracts.AGENT_SESSION_STATE_FAILED,
-      @contracts.AGENT_SESSION_END_REASON_ERROR,
+      nonterminal_id,
+      @contracts.AGENT_SESSION_STATE_ENDED,
+      @contracts.AGENT_SESSION_END_REASON_TURN_END,
       "",
       "",
       now,
@@ -924,28 +1174,50 @@ test "project membership removal waits for the AgentSession to end" {
     Ok(_) => ()
     Err(message) => fail("end session failed: " + message)
   }
-  let removed = match
-    store.remove_project_membership(
-      project_id,
-      bot.id,
-      "owner revoke",
+  let archived = match
+    store.archive_chat(
+      project_chat.id,
+      "owner archive",
       "owner",
       now,
+      client_request_id="cid-archive-1",
     ) {
     Ok(value) => value
-    Err(message) => fail("membership removal after session end failed: " + message)
+    Err(message) => fail("archive_chat failed: " + message)
   }
-  assert_eq(removed.state, @contracts.MEMBERSHIP_STATE_REMOVED)
+  assert_eq(archived.state, @contracts.CHAT_STATE_ARCHIVED)
+  assert_eq(archived.archived_at, now)
+  let before_seq = match store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  match
+    store.archive_chat(
+      project_chat.id,
+      "owner archive",
+      "owner",
+      now,
+      client_request_id="cid-archive-1",
+    ) {
+    Ok(_) => fail("duplicate archive request appended another event")
+    Err(_) => ()
+  }
+  let after_seq = match store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  assert_eq(after_seq, before_seq)
   match store.reconcile_bots_projection() {
     Ok(_) => ()
     Err(message) => fail("reconcile failed: " + message)
   }
-  let replayed = match store.get_project_membership(project_id, bot.id) {
+  let replayed = match store.get_chat(project_chat.id) {
     Ok(Some(value)) => value
-    Ok(None) => fail("removed membership tombstone disappeared")
-    Err(message) => fail("get_project_membership failed: " + message)
+    Ok(None) => fail("archived Chat disappeared after reconcile")
+    Err(message) => fail("get_chat after reconcile failed: " + message)
   }
-  assert_eq(replayed.state, @contracts.MEMBERSHIP_STATE_REMOVED)
+  assert_eq(replayed.state, @contracts.CHAT_STATE_ARCHIVED)
+  assert_eq(replayed.archived_at, now)
   store.close()
 }
 

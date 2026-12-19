@@ -204,6 +204,35 @@ fn bots_record_assistant_message_locked(
   }
   match target {
     Some(session) => {
+      // A revoked/ended AgentSession must never project late runtime output
+      // into the transcript with its old permissions (ADR-0017 §4.1).
+      if !@bots.agent_session_is_nonterminal(session.state) {
+        return None
+      }
+      let chat = match state.store.get_chat(session.chat_id) {
+        Ok(Some(value)) => value
+        _ => return None
+      }
+      if chat.state != @contracts.CHAT_STATE_ACTIVE {
+        return None
+      }
+      if chat.project_id != "" {
+        let agent = match state.store.get_agent(session.agent_id) {
+          Ok(Some(value)) => value
+          _ => return None
+        }
+        let memberships = match state.store.list_project_memberships(chat.project_id) {
+          Ok(value) => value
+          _ => return None
+        }
+        if !@bots.project_membership_active(
+          chat.project_id,
+          agent.bot_id,
+          memberships,
+        ) {
+          return None
+        }
+      }
       let message = @contracts.ChatMessage::new(
         id=bots_new_message_id(@async.now()),
         chat_id=session.chat_id,
@@ -418,7 +447,19 @@ fn HostState::chat_detail_locked(
     Err(message) => return Err(message)
   }
   let active = bots_active_session_of(sessions)
-  let agent = match active {
+  let latest = bots_latest_session_of(sessions)
+  // Keep the bound Agent visible after a terminal session (revocation, archive
+  // or normal end) so the Chat still names its Agent in read-only and Decision
+  // views instead of falling back to "agent not loaded".
+  let bound = match active {
+    Some(session) => Some(session)
+    None =>
+      match latest {
+        Some(session) => Some(session)
+        None => None
+      }
+  }
+  let agent = match bound {
     Some(session) =>
       match self.store.get_agent(session.agent_id) {
         Ok(value) => value
@@ -432,8 +473,51 @@ fn HostState::chat_detail_locked(
       participants~,
       active_agent_session=active,
       agent~,
+      latest_agent_session=latest,
     ),
   )
+}
+
+///|
+/// ADR-0017 §4.1 project access hard gate. Caller holds `state.mutex`.
+/// Returns an error when a project-scoped Chat's active Bot participant no
+/// longer has active Project membership.
+fn bots_chat_project_access_locked(
+  state : HostState,
+  chat : @contracts.ChatRecord,
+) -> Result[Unit, String] {
+  if chat.project_id == "" {
+    return Ok(())
+  }
+  let participants = match state.store.list_chat_participants(chat.id) {
+    Ok(value) => value
+    Err(message) => return Err(message)
+  }
+  let mut active_bot_id = ""
+  for participant in participants {
+    if active_bot_id == "" &&
+      participant.role == @contracts.CHAT_PARTICIPANT_ROLE_BOT &&
+      participant.state == @contracts.PARTICIPANT_STATE_ACTIVE {
+      active_bot_id = participant.bot_id
+    }
+  }
+  if active_bot_id == "" {
+    return Err("Chat has no active Bot participant")
+  }
+  let memberships = match state.store.list_project_memberships(chat.project_id) {
+    Ok(value) => value
+    Err(message) => return Err(message)
+  }
+  if !@bots.project_membership_active(
+    chat.project_id,
+    active_bot_id,
+    memberships,
+  ) {
+    return Err(
+      "Chat Bot has no active Project membership: " + chat.project_id,
+    )
+  }
+  Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -2937,6 +3021,20 @@ async fn handle_chat_send(
     )
     return
   }
+  match bots_chat_project_access_locked(state, chat) {
+    Err(message) => {
+      state.mutex.release()
+      send_machine_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        @contracts.bots_error(@contracts.BOTS_ERR_UNAUTHORIZED, message),
+      )
+      return
+    }
+    Ok(_) => ()
+  }
   let sessions = match state.store.list_chat_agent_sessions(chat.id) {
     Ok(value) => value
     Err(message) => {
@@ -3230,7 +3328,8 @@ async fn handle_chat_read(
     }
     None => ()
   }
-  let pending = if runtime_id == "" {
+  let terminal = @bots.agent_session_is_terminal(current.state)
+  let pending = if runtime_id == "" || terminal {
     ""
   } else {
     match
@@ -3242,14 +3341,18 @@ async fn handle_chat_read(
       Err(_) => ""
     }
   }
-  let session_state = match runtime_entry {
-    Some(runtime) =>
-      if runtime.pending.length() > 0 {
-        @contracts.AGENT_SESSION_STATE_WAITING
-      } else {
-        current.state
-      }
-    None => current.state
+  let session_state = if terminal {
+    current.state
+  } else {
+    match runtime_entry {
+      Some(runtime) =>
+        if runtime.pending.length() > 0 {
+          @contracts.AGENT_SESSION_STATE_WAITING
+        } else {
+          current.state
+        }
+      None => current.state
+    }
   }
   let projected = { ..current, state: session_state, }
   state.mutex.release()
@@ -3706,7 +3809,21 @@ async fn handle_project_membership_add(
   state.sync_bots_events_after(before)
   state.mutex.release()
   match added {
-    Ok(record) =>
+    Ok(record) => {
+      audit(
+        state,
+        "project.membership.add",
+        if actor.trim() == "" {
+          "owner"
+        } else {
+          actor
+        },
+        "project/" + project_id,
+        "added",
+        target=bot_id,
+        policy="membership",
+        detail="Bot: " + bot_id + "\nProject: " + project_id,
+      )
       send_machine_result(
         state,
         sink,
@@ -3714,6 +3831,7 @@ async fn handle_project_membership_add(
         client_request_id,
         @contracts.project_membership_result(record),
       )
+    }
     Err(message) => bots_domain_error(state, sink, request, client_request_id, message)
   }
 }
@@ -3744,24 +3862,100 @@ async fn handle_project_membership_remove(
   let now = @contracts.format_rfc3339(@async.now())
   state.mutex.acquire()
   let before = bots_last_seq_or_zero(state)
-  let removed = state.store.remove_project_membership(
+  let revoked = state.store.revoke_project_membership(
     project_id,
     bot_id,
     reason,
     actor,
     now,
+    client_request_id=client_request_id,
   )
   state.sync_bots_events_after(before)
+  let runtime_ids : Array[String] = []
+  match revoked {
+    Ok(outcome) => {
+      for session in outcome.ended_sessions {
+        let runtime_id = session.runtime_session_id
+        if runtime_id != "" &&
+          state.agent_sessions.contains(runtime_id) &&
+          !runtime_ids.contains(runtime_id) {
+          runtime_ids.push(runtime_id)
+        }
+      }
+    }
+    Err(_) => ()
+  }
   state.mutex.release()
-  match removed {
-    Ok(record) =>
+  match revoked {
+    Ok(outcome) => {
+      let stop_errors : Array[String] = []
+      let stopped_runtimes : Array[String] = []
+      for runtime_id in runtime_ids {
+        match bot_runtime_stop(state, runtime_id) {
+          Ok(_) => stopped_runtimes.push(runtime_id)
+          Err(message) => {
+            stop_errors.push(runtime_id + ": " + message)
+            // Ensure an old session runtime cannot keep executing with
+            // revoked permissions even if agent.stop did not respond.
+            state.mutex.acquire()
+            let fallback = state.agent_sessions.get(runtime_id)
+            state.mutex.release()
+            match fallback {
+              Some(runtime) =>
+                finalize_agent_session(
+                  state,
+                  runtime,
+                  @contracts.AGENT_STOP_CANCELLED,
+                  "stopped after project access revoked",
+                )
+              None => ()
+            }
+          }
+        }
+      }
+      let actor_label = if actor.trim() == "" { "owner" } else { actor }
+      let detail_lines : Array[String] = [
+        "Bot: " + bot_id,
+        "ended AgentSessions: " +
+        outcome.ended_sessions.length().to_string(),
+        "owner Decisions filed: " + outcome.decisions.length().to_string(),
+      ]
+      if stopped_runtimes.length() > 0 {
+        detail_lines.push(
+          "live runtimes stopped: " + stopped_runtimes.join(", "),
+        )
+      }
+      if stop_errors.length() > 0 {
+        detail_lines.push("runtime stop errors: " + stop_errors.join("; "))
+      }
+      let decision_id = if outcome.decisions.length() > 0 {
+        outcome.decisions[0].id
+      } else {
+        ""
+      }
+      audit(
+        state,
+        "project.membership.remove",
+        actor_label,
+        "project/" + project_id,
+        if stop_errors.length() == 0 {
+          "revoked"
+        } else {
+          "revoked_with_runtime_stop_error"
+        },
+        target=bot_id,
+        policy="membership",
+        detail=detail_lines.join("\n"),
+        decision_id~,
+      )
       send_machine_result(
         state,
         sink,
         request,
         client_request_id,
-        @contracts.project_membership_result(record),
+        @contracts.project_membership_result(outcome.membership),
       )
+    }
     Err(message) => bots_domain_error(state, sink, request, client_request_id, message)
   }
 }

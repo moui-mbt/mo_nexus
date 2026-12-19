@@ -1269,7 +1269,8 @@ fn apply_bots_event_raw(
       )
     }
   } else if event_type == @contracts.EVENT_CHAT_PROJECT_CHANGED ||
-    event_type == @contracts.EVENT_CHAT_AGENT_SWITCHED {
+    event_type == @contracts.EVENT_CHAT_AGENT_SWITCHED ||
+    event_type == @contracts.EVENT_CHAT_ARCHIVED {
     match @contracts.chat_agent_switched_record(event.payload) {
       Some(record) => chat_put_raw(conn, record)
       None => return Some(event_type + " payload has no complete Chat record")
@@ -1717,25 +1718,6 @@ fn bots_count_sql1(
 }
 
 ///|
-fn bots_count_sql2(
-  conn : @sqlite3.Connection,
-  sql : String,
-  first : String,
-  second : String,
-) -> Int raise @sqlite3.SqliteError {
-  let stmt = conn.prepare(sql)
-  stmt.bind(index=1, first)
-  stmt.bind(index=2, second)
-  let mut count = 0
-  if stmt.step() {
-    let value : Int64 = stmt.column(index=0)
-    count = value.to_int()
-  }
-  stmt.finalize()
-  count
-}
-
-///|
 fn bot_live_agent_count(
   conn : @sqlite3.Connection,
   bot_id : String,
@@ -1758,25 +1740,6 @@ fn bot_nonterminal_session_count(
     "SELECT COUNT(*) FROM agent_sessions s JOIN agents a ON a.id=s.agent_id " +
     "WHERE a.bot_id=?1 AND s.record_kind='chat_agent_session' " +
     "AND s.state IN ('starting','active','waiting','ending')",
-    bot_id,
-  )
-}
-
-///|
-fn project_bot_nonterminal_session_count(
-  conn : @sqlite3.Connection,
-  project_id : String,
-  bot_id : String,
-) -> Int raise @sqlite3.SqliteError {
-  bots_count_sql2(
-    conn,
-    "SELECT COUNT(*) FROM agent_sessions s " +
-    "JOIN agents a ON a.id=s.agent_id " +
-    "JOIN chats c ON c.id=s.chat_id " +
-    "WHERE c.project_id=?1 AND a.bot_id=?2 " +
-    "AND s.record_kind='chat_agent_session' " +
-    "AND s.state IN ('starting','active','waiting','ending')",
-    project_id,
     bot_id,
   )
 }
@@ -3634,18 +3597,35 @@ fn MachineStore::append_membership_added(
 }
 
 ///|
-/// Remove a Bot's Project access. A project Chat cannot lose access while that
-/// Bot still has a non-terminal AgentSession in it.
-pub fn MachineStore::remove_project_membership(
+/// Durable result of a project access revocation convergence (ADR-0017 §3.6).
+/// The host uses `ended_sessions` to stop any live AgentSession runtimes.
+pub(all) struct ProjectMembershipRevocationOutcome {
+  membership : @contracts.ProjectMembership
+  ended_sessions : Array[@contracts.AgentSession]
+  decisions : Array[@contracts.DecisionRecord]
+}
+
+///|
+/// Remove a Bot's Project access and converge every affected project Chat in
+/// one transaction: end non-terminal AgentSessions with
+/// `end_reason=project_access_revoked`, deny later turns/Runs through membership
+/// gates, and file one readable pending owner Decision per affected active Chat.
+/// Re-running with the same `client_request_id` is rejected before any event is
+/// appended, so there are no duplicate side effects.
+pub fn MachineStore::revoke_project_membership(
   self : MachineStore,
   project_id : String,
   bot_id : String,
   reason : String,
   actor : String,
   now : String,
-) -> Result[@contracts.ProjectMembership, String] {
+  client_request_id~ : String = "",
+) -> Result[ProjectMembershipRevocationOutcome, String] {
   if !@contracts.is_project_id(project_id) || !@contracts.is_bot_id(bot_id) {
     return Err("ProjectMembership ids are not canonical")
+  }
+  if actor.trim() == "" {
+    return Err("actor is required")
   }
   let current = match self.get_project_membership(project_id, bot_id) {
     Ok(Some(value)) => value
@@ -3660,15 +3640,10 @@ pub fn MachineStore::remove_project_membership(
     Ok(None) => return Err("Bot not found: " + bot_id)
     Err(message) => return Err(message)
   }
-  let active_sessions = try {
-    project_bot_nonterminal_session_count(self.conn, project_id, bot_id)
-  } catch {
-    error => return Err(sqlite_text(error))
-  }
-  if active_sessions > 0 {
-    return Err(
-      "ProjectMembership cannot be removed while the Bot has a non-terminal AgentSession",
-    )
+  let project = match self.get_project(project_id) {
+    Ok(Some(value)) => value
+    Ok(None) => return Err("Project not found: " + project_id)
+    Err(message) => return Err(message)
   }
   if !@bots.membership_transition_allowed(
     current.state,
@@ -3676,21 +3651,323 @@ pub fn MachineStore::remove_project_membership(
   ) {
     return Err("ProjectMembership cannot transition to removed")
   }
+  let chats = match self.list_chats(project_id) {
+    Ok(value) => value
+    Err(message) => return Err(message)
+  }
+  let base_seq = match self.last_seq() {
+    Ok(value) => value + 1L
+    Err(message) => return Err(message)
+  }
+  let request_id = if client_request_id.trim() != "" {
+    client_request_id.trim().to_owned()
+  } else {
+    base_seq.to_string()
+  }
   let record = {
     ..current,
     state: @contracts.MEMBERSHIP_STATE_REMOVED,
     reason,
     removed_at: now,
   }
-  let payload = @contracts.project_member_removed_payload(record, actor)
-  match
-    self.append_bots_event(
-      @contracts.EVENT_PROJECT_MEMBER_REMOVED,
-      @contracts.project_event_subject(project_id),
-      payload,
+  let events : Array[@contracts.EventEnvelope] = [
+    @contracts.EventEnvelope::new(
+      id=@contracts.new_id("evt", base_seq),
+      org_id=bot.org_id,
+      event_type=@contracts.EVENT_PROJECT_MEMBER_REMOVED,
+      ts=now,
+      subject=@contracts.project_event_subject(project_id),
+      seq=base_seq,
+      payload=@contracts.project_member_removed_payload(record, actor),
+      causation_id="",
+      correlation_id=request_id,
+      idempotency_key=@contracts.project_member_idempotency_key(
+        project_id,
+        bot_id,
+        request_id,
+      ),
+    ),
+  ]
+  let decisions : Array[@contracts.DecisionRecord] = []
+  let ended_sessions : Array[@contracts.AgentSession] = []
+  let mut next_seq = base_seq + 1L
+  for chat in chats {
+    if chat.state != @contracts.CHAT_STATE_ACTIVE {
+      continue
+    }
+    let participants = match self.list_chat_participants(chat.id) {
+      Ok(value) => value
+      Err(message) => return Err(message)
+    }
+    let mut affected = false
+    for participant in participants {
+      if participant.bot_id == bot_id &&
+        participant.state == @contracts.PARTICIPANT_STATE_ACTIVE {
+        affected = true
+      }
+    }
+    let sessions = match self.list_chat_agent_sessions(chat.id) {
+      Ok(value) => value
+      Err(message) => return Err(message)
+    }
+    let mut ended_session_id = ""
+    let mut ended_agent_id = ""
+    for session in sessions {
+      if !@bots.agent_session_is_nonterminal(session.state) {
+        continue
+      }
+      let agent = match self.get_agent(session.agent_id) {
+        Ok(Some(value)) => value
+        Ok(None) => return Err("Agent not found: " + session.agent_id)
+        Err(message) => return Err(message)
+      }
+      if agent.bot_id != bot_id {
+        continue
+      }
+      affected = true
+      if session.state != @contracts.AGENT_SESSION_STATE_ENDING {
+        if !@bots.agent_session_transition_allowed(
+          session.state,
+          @contracts.AGENT_SESSION_STATE_ENDING,
+        ) {
+          return Err(
+            "AgentSession cannot be converged to ending: " + session.state,
+          )
+        }
+        let ending = {
+          ..session,
+          state: @contracts.AGENT_SESSION_STATE_ENDING,
+          updated_at: now,
+        }
+        events.push(
+          @contracts.EventEnvelope::new(
+            id=@contracts.new_id("evt", next_seq),
+            org_id=chat.org_id,
+            event_type=@contracts.EVENT_CHAT_AGENT_SESSION_UPDATED,
+            ts=now,
+            subject=@contracts.chat_event_subject(chat.id),
+            seq=next_seq,
+            payload=@contracts.chat_agent_session_updated_payload(ending, 0, 0),
+            causation_id="",
+            correlation_id=request_id,
+            idempotency_key=@contracts.session_update_idempotency_key(
+              session.id,
+              @contracts.AGENT_SESSION_STATE_ENDING,
+              request_id,
+            ),
+          ),
+        )
+        next_seq = next_seq + 1L
+      }
+      let ended = {
+        ..session,
+        state: @contracts.AGENT_SESSION_STATE_ENDED,
+        end_reason: @contracts.AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED,
+        ended_at: now,
+        updated_at: now,
+      }
+      events.push(
+        @contracts.EventEnvelope::new(
+          id=@contracts.new_id("evt", next_seq),
+          org_id=chat.org_id,
+          event_type=@contracts.EVENT_CHAT_AGENT_SESSION_ENDED,
+          ts=now,
+          subject=@contracts.chat_event_subject(chat.id),
+          seq=next_seq,
+          payload=@contracts.chat_agent_session_ended_payload(ended, ""),
+          causation_id="",
+          correlation_id=request_id,
+          idempotency_key=@contracts.session_end_idempotency_key(
+            session.id,
+            @contracts.AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED,
+            request_id,
+          ),
+        ),
+      )
+      next_seq = next_seq + 1L
+      ended_sessions.push(ended)
+      ended_session_id = ended.id
+      ended_agent_id = ended.agent_id
+    }
+    if !affected {
+      continue
+    }
+    let decision_id = @contracts.new_id("dec", next_seq)
+    let decision = @contracts.project_access_revoked_decision(
+      project,
+      bot,
+      chat,
+      ended_session_id,
+      ended_agent_id,
+      actor,
+      reason,
+      decision_id,
       now,
-      bot.org_id,
+    )
+    events.push(
+      @contracts.EventEnvelope::new(
+        id=@contracts.new_id("evt", next_seq),
+        org_id=chat.org_id,
+        event_type=@contracts.EVENT_DECISION_REQUESTED,
+        ts=now,
+        subject=decision.id,
+        seq=next_seq,
+        payload=@contracts.decision_payload(decision),
+        causation_id="",
+        correlation_id=request_id,
+        idempotency_key=@contracts.project_member_idempotency_key(
+          project_id,
+          bot_id,
+          request_id,
+        ) +
+        "/chat/" +
+        chat.id +
+        "/decision",
+      ),
+    )
+    decisions.push(decision)
+    next_seq = next_seq + 1L
+  }
+  try {
+    for event in events {
+      let stmt = self.conn.prepare(
+        "SELECT 1 FROM events WHERE idempotency_key=?1 LIMIT 1",
+      )
+      stmt.bind(index=1, event.idempotency_key)
+      let exists = stmt.step()
+      stmt.finalize()
+      if exists {
+        return Err("project membership revocation request already exists: " + request_id)
+      }
+    }
+    exec_raise(self.conn, "BEGIN IMMEDIATE")
+    bump_last_seq_raw(self.conn, next_seq - 1L)
+    for event in events {
+      insert_event_raw(self.conn, event)
+      match apply_bots_event_raw(self.conn, event) {
+        Some(message) => {
+          exec_raise(self.conn, "ROLLBACK")
+          return Err(message)
+        }
+        None => ()
+      }
+      if event.event_type == @contracts.EVENT_DECISION_REQUESTED {
+        match @contracts.decision_from_json(event.payload) {
+          Some(decision) => put_decision_raw(self.conn, decision)
+          None => {
+            exec_raise(self.conn, "ROLLBACK")
+            return Err("decision.requested payload has no complete Decision record")
+          }
+        }
+      }
+    }
+    exec_raise(self.conn, "COMMIT")
+    Ok({
+      membership: record,
+      ended_sessions,
+      decisions,
+    })
+  } catch {
+    error => {
+      let _ = try {
+        exec_raise(self.conn, "ROLLBACK")
+      } catch {
+        _ => ()
+      }
+      Err(sqlite_text(error))
+    }
+  }
+}
+
+///|
+/// Remove a Bot's Project access and return the membership record. Kept as a
+/// compatibility wrapper over `revoke_project_membership`.
+pub fn MachineStore::remove_project_membership(
+  self : MachineStore,
+  project_id : String,
+  bot_id : String,
+  reason : String,
+  actor : String,
+  now : String,
+  client_request_id~ : String = "",
+) -> Result[@contracts.ProjectMembership, String] {
+  match
+    self.revoke_project_membership(
+      project_id,
+      bot_id,
+      reason,
+      actor,
+      now,
+      client_request_id~,
     ) {
+    Ok(outcome) => Ok(outcome.membership)
+    Err(message) => Err(message)
+  }
+}
+
+///|
+/// Archive an active Chat that has no non-terminal AgentSession. V1 keeps the
+/// archived Chat read-only and retains its transcript for later reading.
+pub fn MachineStore::archive_chat(
+  self : MachineStore,
+  chat_id : String,
+  reason : String,
+  actor : String,
+  now : String,
+  client_request_id~ : String = "",
+) -> Result[@contracts.ChatRecord, String] {
+  if actor.trim() == "" {
+    return Err("actor is required")
+  }
+  let chat = match self.get_chat(chat_id) {
+    Ok(Some(value)) => value
+    Ok(None) => return Err("Chat not found: " + chat_id)
+    Err(message) => return Err(message)
+  }
+  let sessions = match self.list_chat_agent_sessions(chat_id) {
+    Ok(value) => value
+    Err(message) => return Err(message)
+  }
+  match @bots.validate_chat_archive(chat, sessions) {
+    Ok(_) => ()
+    Err(message) => return Err(message)
+  }
+  let record = {
+    ..chat,
+    state: @contracts.CHAT_STATE_ARCHIVED,
+    archived_at: now,
+    updated_at: now,
+  }
+  let seq = match self.last_seq() {
+    Ok(value) => value + 1L
+    Err(message) => return Err(message)
+  }
+  let key = if client_request_id.trim() != "" {
+    "chat.archive:" + chat_id + ":" + client_request_id.trim().to_owned()
+  } else {
+    "evt/" + seq.to_string()
+  }
+  if client_request_id.trim() != "" {
+    match
+      self.get_bot_event_by_idempotency_key(key) {
+      Ok(Some(_)) => return Err("chat archive request already exists: " + client_request_id)
+      Ok(None) => ()
+      Err(message) => return Err(message)
+    }
+  }
+  let event = @contracts.EventEnvelope::new(
+    id=@contracts.new_id("evt", seq),
+    org_id=chat.org_id,
+    event_type=@contracts.EVENT_CHAT_ARCHIVED,
+    ts=now,
+    subject=@contracts.chat_event_subject(chat.id),
+    seq~,
+    payload=@contracts.chat_archived_payload(record, reason, actor),
+    causation_id="",
+    correlation_id="",
+    idempotency_key=key,
+  )
+  match self.append_bot_event(event) {
     Ok(_) => Ok(record)
     Err(message) => Err(message)
   }

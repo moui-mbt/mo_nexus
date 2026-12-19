@@ -65,6 +65,11 @@ pub const EVENT_CHAT_PARTICIPANT_REMOVED : String = "chat.participant.removed"
 pub const EVENT_CHAT_PROJECT_CHANGED : String = "chat.project.changed"
 
 ///|
+/// Chat archived by the owner (or by resolving a project access revocation
+/// Decision). Archives require no active AgentSession.
+pub const EVENT_CHAT_ARCHIVED : String = "chat.archived"
+
+///|
 pub const EVENT_CHAT_MESSAGE_APPENDED : String = "chat.message.appended"
 
 ///|
@@ -441,6 +446,20 @@ pub fn chat_project_changed_payload(
 }
 
 ///|
+pub fn chat_archived_payload(
+  chat : ChatRecord,
+  reason : String,
+  actor : String,
+) -> @json.Json {
+  json_object([
+    ("chat_id", json_string(chat.id)),
+    ("reason", json_string(reason)),
+    ("actor", json_string(actor)),
+    ("record", chat.to_json()),
+  ])
+}
+
+///|
 pub fn chat_message_appended_payload(
   message : ChatMessage,
 ) -> @json.Json {
@@ -620,6 +639,34 @@ pub fn chat_agent_session_ended_payload(
 // ---------------------------------------------------------------------------
 
 ///|
+/// ADR-0017 §6.2 idempotency keys for project access convergence.
+pub fn project_member_idempotency_key(
+  project_id : String,
+  bot_id : String,
+  client_request_id : String,
+) -> String {
+  "project.member:" + project_id + ":" + bot_id + ":" + client_request_id
+}
+
+///|
+pub fn session_update_idempotency_key(
+  session_id : String,
+  state : String,
+  client_request_id : String,
+) -> String {
+  "session.update:" + session_id + ":" + state + ":" + client_request_id
+}
+
+///|
+pub fn session_end_idempotency_key(
+  session_id : String,
+  end_reason : String,
+  client_request_id : String,
+) -> String {
+  "session.end:" + session_id + ":" + end_reason + ":" + client_request_id
+}
+
+///|
 pub fn project_member_added_payload(
   membership : ProjectMembership,
   actor : String,
@@ -768,6 +815,11 @@ pub fn chat_participant_removed_record(
 
 ///|
 pub fn chat_project_changed_record(payload : @json.Json) -> ChatRecord? {
+  chat_created_record(payload)
+}
+
+///|
+pub fn chat_archived_record(payload : @json.Json) -> ChatRecord? {
   chat_created_record(payload)
 }
 

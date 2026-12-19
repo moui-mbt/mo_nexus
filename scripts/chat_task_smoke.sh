@@ -18,7 +18,12 @@
 # reply), the records surviving a host restart, and ADR-0017 §4.2 Agent
 # creation policy (bot.policy.update audit, Off rejection with
 # agent_creation_disabled, Ask pending owner Decision -> approve/deny ->
-# consume-once creation with stale invalidation, and Auto caps/allowlist).
+# consume-once creation with stale invalidation, and Auto caps/allowlist), and
+# ADR-0017 §3.6 project membership revocation convergence (active sessions end
+# with project_access_revoked, live runtime stops, later turns/Runs/start are
+# denied, the owner gets a readable Decision with regrant/add_participant/
+# archive_chat options, duplicate removal is refused without duplicate events,
+# regrant allows a fresh session, and archive_chat retains the transcript).
 #
 # Usage:
 #   bash scripts/chat_task_smoke.sh
@@ -110,7 +115,7 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 2
 fi
 
-printf '== W4/W5/P2 smoke: chat handoff -> reply -> acceptance -> output -> creation policy ==\n'
+printf '== W4/W5/P2 smoke: chat handoff -> reply -> acceptance -> output -> creation policy -> revocation ==\n'
 "$HOST_BIN" serve --state-dir "$STATE" >"$STATE/.log" 2>&1 &
 HOST_PID=$!
 for _ in $(seq 1 100); do
@@ -877,6 +882,393 @@ check_args "policy Bot audit trail records changes and every denial reason" \
    ["agent_count_cap","decision_denied","decision_pending","decision_stale",
     "policy_auto_decision_unexpected","policy_off","software_allowlist"]' \
   "$EVENTS_POLICY_FINAL" --arg bot "$POLICY_BOT_ID"
+
+# ADR-0017 §3.6: removing a Bot's Project membership converges every active
+# project-scoped AgentSession, stops its live runtime, denies later turns/Runs,
+# and files a readable owner Decision. Regrant restores access for a fresh
+# session; a later removal + archive_chat turns the Chat read-only while keeping
+# the transcript.
+PROJECT="$(rpc project.create "$(jq -cn '{name:"W4 Revocation Project",
+  repo_url:"",default_branch:"main",verify:[]}')")"
+check "project.create makes the revocation target Project" \
+  '.project.id | startswith("prj_")' "$PROJECT"
+PROJECT_ID="$(pick "$PROJECT" 'project.id')"
+
+MEMBERSHIP_ADD="$(rpc project.membership.add "$(jq -cn --arg project "$PROJECT_ID" \
+  --arg bot "$BOT_ID" \
+  '{client_request_id:"cid_w4_membership_add",project_id:$project,
+    bot_id:$bot,actor:"owner"}')")"
+check "project.membership.add grants active access to the Bot" \
+  '.membership.state == "active" and .membership.project_id == "'"$PROJECT_ID"'" and
+   .membership.bot_id == "'"$BOT_ID"'"' "$MEMBERSHIP_ADD"
+
+RCHAT_ID="cht_${SUFFIX%0}9"
+RCHAT="$(rpc chat.create "$(jq -cn --arg bot "$BOT_ID" --arg id "$RCHAT_ID" \
+  --arg project "$PROJECT_ID" \
+  '{chat:{id:$id,org_id:"org_local",title:"Revocation project chat",
+    project_id:$project,summary_ref:"",state:"active",created_at:"",
+    updated_at:"",archived_at:""},bot_id:$bot,participant_bot_ids:[$bot]}')")"
+check "chat.create makes a project-scoped Chat under active membership" \
+  '.chat.id == "'"$RCHAT_ID"'" and .chat.project_id == "'"$PROJECT_ID"'" and
+   .agent == null' "$RCHAT"
+
+RSESSION="$(rpc chat.agent_session.start "$(jq -cn --arg chat "$RCHAT_ID" \
+  --arg agent "$AGENT_ID" --arg ws "$WS_ID" --arg root "$WS_ROOT_RESOLVED" \
+  '{chat_id:$chat,agent_id:$agent,workspace_id:$ws,
+    workspace_root:$root,worktree_id:""}')")"
+RSID="$(pick "$RSESSION" 'session.id')"
+R_RT="$(pick "$RSESSION" 'session.runtime_session_id')"
+check "a project-scoped Chat starts an active AgentSession with a live runtime" \
+  '(.session.id | startswith("asn_")) and .session.chat_id == "'"$RCHAT_ID"'" and
+   .session.project_id == "'"$PROJECT_ID"'" and .session.state == "active" and
+   .session.runtime_session_id != ""' "$RSESSION"
+
+RSEND="$(rpc chat.send "$(jq -cn --arg chat "$RCHAT_ID" \
+  '{chat_id:$chat,text:"Revocation smoke brief.",actor:"owner"}')")"
+check "the project-scoped session accepts a turn before revocation" \
+  '.message.body == "Revocation smoke brief."' "$RSEND"
+RMSGS=""
+RREPLIED=0
+for _ in $(seq 1 200); do
+  RMSGS="$(rpc chat.messages "$(jq -cn --arg chat "$RCHAT_ID" \
+    '{chat_id:$chat,after:"",limit:50}')")"
+  if printf '%s' "$RMSGS" | jq -e \
+    '(.result // .) | [.messages[]? | select(.role == "assistant")] | length > 0' \
+    >/dev/null 2>&1; then
+    RREPLIED=1
+    break
+  fi
+  sleep 0.1
+done
+[ "$RREPLIED" -eq 1 ] &&
+  pass "the project-scoped mock Agent answers the turn" ||
+  fail "the project-scoped mock Agent answers the turn" "$RMSGS"
+RMSGS_PRE_COUNT="$(printf '%s' "$RMSGS" | jq -r \
+  '(.result // .) | (.messages | length)')"
+
+RTASK="$(rpc task.create "$(jq -cn --arg chat "$RCHAT_ID" \
+  '{client_request_id:"cid_w4_revocation_task",
+    title:"Revocation smoke task",goal:"Should be denied after revocation.",
+    status:"running",chat_id:$chat,accept_mode:"human"}')")"
+check "task.create attributes a project Chat Task before revocation" \
+  '.task.chat_id == "'"$RCHAT_ID"'" and .task.assignee_bot_id == "'"$BOT_ID"'" and
+   .task.status == "running"' "$RTASK"
+RTASK_ID="$(pick "$RTASK" 'task.id')"
+
+REMOVE1_PARAMS="$(jq -cn --arg project "$PROJECT_ID" --arg bot "$BOT_ID" \
+  '{client_request_id:"cid_w4_membership_remove",project_id:$project,
+    bot_id:$bot,reason:"owner revoke smoke",actor:"owner"}')"
+REMOVE1="$(rpc project.membership.remove "$REMOVE1_PARAMS")"
+check "project.membership.remove turns the active membership to removed" \
+  '.membership.state == "removed" and .membership.reason == "owner revoke smoke" and
+   .membership.project_id == "'"$PROJECT_ID"'"' "$REMOVE1"
+
+EVENTS_REVOKE="$(rpc events.list '{"since":0,"limit":3000}')"
+check_args "membership removal writes one correlated revocation trail and stops the runtime" \
+  '([ .events[] | select(.correlation_id == $cid) | .type ]) ==
+   ["project.member.removed","chat.agent_session.updated",
+    "chat.agent_session.ended","decision.requested"] and
+   ([ .events[] | select(.correlation_id == $cid and .type == "project.member.removed") ][0].payload |
+    (.project_id == $project and .bot_id == $bot and
+     .reason == "owner revoke smoke" and .actor == "owner")) and
+   ([ .events[] | select(.correlation_id == $cid and .type == "chat.agent_session.updated") ][0].payload |
+    (.state == "ending" and .agent_session_id == $sid)) and
+   ([ .events[] | select(.correlation_id == $cid and .type == "chat.agent_session.ended") ][0].payload |
+    (.agent_session_id == $sid and .end_reason == "project_access_revoked" and
+     (.ended_at | length) > 0)) and
+   ([ .events[] | select(.correlation_id == $cid and .type == "decision.requested") ][0].payload |
+    (.kind == "project_access_revoked" and .status == "pending" and
+     .project_id == $project and .bot_id == $bot and .chat_id == $chat and
+     .session_id == $sid and .agent_id == $agent)) and
+   ([ .events[] | select(.type == "agent.session.stopped" and .payload.id == $rt) ] | length) == 1 and
+   ([ .events[] | select(.type == "agent.session.stopped" and .payload.id == $rt) ][0].payload |
+    .state == "stopped")' \
+  "$EVENTS_REVOKE" --arg cid "cid_w4_membership_remove" --arg sid "$RSID" \
+  --arg rt "$R_RT" --arg project "$PROJECT_ID" --arg bot "$BOT_ID" \
+  --arg chat "$RCHAT_ID" --arg agent "$AGENT_ID"
+
+RGET="$(rpc chat.get "$(jq -cn --arg chat "$RCHAT_ID" '{chat_id:$chat}')")"
+check "chat.get exposes the ended latest session and keeps the bound Agent" \
+  '.chat.state == "active" and .active_agent_session == null and
+   .latest_agent_session.id == "'"$RSID"'" and
+   .latest_agent_session.state == "ended" and
+   .latest_agent_session.end_reason == "project_access_revoked" and
+   .agent.id == "'"$AGENT_ID"'"' "$RGET"
+RREAD="$(rpc chat.read "$(jq -cn --arg chat "$RCHAT_ID" \
+  '{client_request_id:"cid_w4_read_revoked",chat_id:$chat,cursor:0}')")"
+check "chat.read reports the revocation end reason" \
+  '.session_id == "'"$RSID"'" and .state == "ended" and
+   .end_reason == "project_access_revoked" and .pending_decision == ""' "$RREAD"
+
+RMSGS_AFTER="$(rpc chat.messages "$(jq -cn --arg chat "$RCHAT_ID" \
+  '{chat_id:$chat,after:"",limit:50}')")"
+check_args "the revoked Chat keeps its transcript and drops late output" \
+  '(.messages | length) == $count and
+   ([ .messages[] | select(.role == "user" and .body == "Revocation smoke brief.") ] | length) == 1' \
+  "$RMSGS_AFTER" --argjson count "$RMSGS_PRE_COUNT"
+
+RSEND_DENIED="$(rpc chat.send "$(jq -cn --arg chat "$RCHAT_ID" \
+  '{chat_id:$chat,text:"after revoke",actor:"owner"}')")"
+contains "chat.send after revocation is denied by the membership gate" \
+  'no active Project membership' "$RSEND_DENIED"
+contains "revoked chat.send reports Unauthorized" 'Unauthorized' "$RSEND_DENIED"
+RTASK_DENIED="$(rpc task.create "$(jq -cn --arg chat "$RCHAT_ID" \
+  '{client_request_id:"cid_w4_revocation_task_denied",
+    title:"Denied revoked task",goal:"Should not be created",
+    status:"running",chat_id:$chat,accept_mode:"human"}')")"
+contains "task.create on a revoked Chat is denied" \
+  'no active Project membership' "$RTASK_DENIED"
+contains "revoked task.create reports Conflict" 'Conflict' "$RTASK_DENIED"
+RRUN_DENIED="$(rpc run.create "$(jq -cn --arg task "$RTASK_ID" \
+  '{client_request_id:"cid_w4_revocation_run_denied",
+    task_id:$task,mode:"agent"}')")"
+contains "run.create on a revoked Chat Task is denied" \
+  'no active Project membership' "$RRUN_DENIED"
+contains "revoked run.create reports Conflict" 'Conflict' "$RRUN_DENIED"
+RSTART_DENIED="$(rpc chat.agent_session.start "$(jq -cn --arg chat "$RCHAT_ID" \
+  --arg agent "$AGENT_ID" --arg ws "$WS_ID" --arg root "$WS_ROOT_RESOLVED" \
+  '{client_request_id:"cid_w4_revocation_start_denied",chat_id:$chat,
+    agent_id:$agent,workspace_id:$ws,workspace_root:$root,worktree_id:""}')")"
+contains "restarting a revoked Chat AgentSession is denied" \
+  'project membership is required' "$RSTART_DENIED"
+contains "revoked session start reports Unauthorized" 'Unauthorized' "$RSTART_DENIED"
+
+RDEC="$(rpc decision.list '{}')"
+check_args "decision.list shows one readable pending revocation Decision" \
+  '([ .decisions[] | select(.chat_id == $chat and .kind == "project_access_revoked") ] | length) == 1 and
+   ([ .decisions[] | select(.chat_id == $chat and .kind == "project_access_revoked") ][0] |
+    (.status == "pending" and .title == "Project access revoked" and
+     .project_id == $project and .bot_id == $bot and .session_id == $sid and
+     .agent_id == $agent and .run_id == "" and
+     ([ .options[].option_id ] == ["regrant","add_participant","archive_chat"]) and
+     (.detail | contains("Project: W4 Revocation Project (" + $project + ")")) and
+     (.detail | contains("Bot: W4 smoke (" + $bot + ")")) and
+     (.detail | contains("Chat: Revocation project chat (" + $chat + ")")) and
+     (.detail | contains("Ended AgentSession: " + $sid)) and
+     (.detail | contains("end_reason=project_access_revoked")) and
+     (.detail | contains("reason: owner revoke smoke")) and
+     (.detail | contains("new turns and Runs are denied")) and
+     (.detail | contains("Chat history is preserved")) and
+     (.detail | contains("regrant restores"))))' \
+  "$RDEC" --arg chat "$RCHAT_ID" --arg project "$PROJECT_ID" \
+  --arg bot "$BOT_ID" --arg sid "$RSID" --arg agent "$AGENT_ID"
+RDEC_ID="$(printf '%s' "$RDEC" | jq -r --arg chat "$RCHAT_ID" \
+  '(.result // .) | [.decisions[] | select(.chat_id == $chat and
+   .kind == "project_access_revoked" and .status == "pending")][0].id // empty')"
+[ -n "$RDEC_ID" ] && pass "the revocation Decision carries an id" ||
+  fail "the revocation Decision carries an id" "$RDEC"
+
+EVENTS_REV_COUNT="$(printf '%s' "$EVENTS_REVOKE" | jq -r '(.result // .).events | length')"
+EVENTS_REV_NEXT="$(printf '%s' "$EVENTS_REVOKE" | jq -r '(.result // .).next_seq')"
+DUP_RETRY="$(rpc project.membership.remove "$REMOVE1_PARAMS")"
+if [ "$(printf '%s' "$REMOVE1" | jq -S -c '(.result // .)')" = \
+     "$(printf '%s' "$DUP_RETRY" | jq -S -c '(.result // .)')" ]; then
+  pass "a retried membership removal returns the cached removed result"
+else
+  fail "a retried membership removal returns the cached removed result" "$DUP_RETRY"
+fi
+DUP_REMOVE_PARAMS="$(jq -cn --arg project "$PROJECT_ID" --arg bot "$BOT_ID" \
+  '{client_request_id:"cid_w4_membership_remove_dup",project_id:$project,
+    bot_id:$bot,reason:"owner revoke smoke dup",actor:"owner"}')"
+DUP_REMOVE="$(rpc project.membership.remove "$DUP_REMOVE_PARAMS")"
+contains "a distinct removal of an already removed membership is refused" \
+  'is not active' "$DUP_REMOVE"
+contains "refused duplicate membership removal reports Conflict" 'Conflict' "$DUP_REMOVE"
+EVENTS_AFTER_DUP="$(rpc events.list '{"since":0,"limit":3000}')"
+EVENTS_DUP_COUNT="$(printf '%s' "$EVENTS_AFTER_DUP" | jq -r '(.result // .).events | length')"
+EVENTS_DUP_NEXT="$(printf '%s' "$EVENTS_AFTER_DUP" | jq -r '(.result // .).next_seq')"
+if [ "$EVENTS_REV_COUNT" = "$EVENTS_DUP_COUNT" ] &&
+   [ "$EVENTS_REV_NEXT" = "$EVENTS_DUP_NEXT" ]; then
+  pass "a refused duplicate removal appends no events"
+else
+  fail "a refused duplicate removal appends no events" \
+    "before=$EVENTS_REV_COUNT/$EVENTS_REV_NEXT after=$EVENTS_DUP_COUNT/$EVENTS_DUP_NEXT"
+fi
+RDEC_AFTER_DUP="$(rpc decision.list '{}')"
+check_args "a refused duplicate removal files no second Decision" \
+  '([ .decisions[] | select(.chat_id == $chat and .kind == "project_access_revoked") ] | length) == 1' \
+  "$RDEC_AFTER_DUP" --arg chat "$RCHAT_ID"
+
+REGRANT_ANSWER="$(rpc decision.respond "$(jq -cn --arg id "$RDEC_ID" \
+  '{client_request_id:"cid_w4_revocation_regrant",decision_id:$id,
+    option_id:"regrant",text:"restore Project access",answered_by:"owner"}')")"
+check "decision.respond regrant answers the revocation Decision" \
+  '.decision.status == "answered" and .decision.option_id == "regrant" and
+   .decision.delivery_error == ""' "$REGRANT_ANSWER"
+RMEMBERS="$(rpc project.membership.list "$(jq -cn --arg project "$PROJECT_ID" \
+  '{client_request_id:"cid_w4_membership_list",project_id:$project}')")"
+check_args "project.membership.list shows the regranted active membership" \
+  '([ .memberships[] | select(.bot_id == $bot) ] | length) == 1 and
+   ([ .memberships[] | select(.bot_id == $bot) ][0] |
+    (.state == "active" and .project_id == $project and
+     (.reason | contains("regranted via Decision"))))' \
+  "$RMEMBERS" --arg bot "$BOT_ID" --arg project "$PROJECT_ID"
+
+RSESSION2="$(rpc chat.agent_session.start "$(jq -cn --arg chat "$RCHAT_ID" \
+  --arg agent "$AGENT_ID" --arg ws "$WS_ID" --arg root "$WS_ROOT_RESOLVED" \
+  '{client_request_id:"cid_w4_revocation_start_fresh",chat_id:$chat,
+    agent_id:$agent,workspace_id:$ws,workspace_root:$root,worktree_id:""}')")"
+RSID2="$(pick "$RSESSION2" 'session.id')"
+R_RT2="$(pick "$RSESSION2" 'session.runtime_session_id')"
+check_args "regrant allows a fresh AgentSession without reusing the revoked one" \
+  '(.session.id != $old and (.session.id | startswith("asn_")) and
+   .session.state == "active" and .session.chat_id == $chat and
+   .session.project_id == $project and .session.runtime_session_id != "")' \
+  "$RSESSION2" --arg old "$RSID" --arg chat "$RCHAT_ID" --arg project "$PROJECT_ID"
+
+RSEND_FRESH="$(rpc chat.send "$(jq -cn --arg chat "$RCHAT_ID" \
+  '{chat_id:$chat,text:"Fresh turn after regrant.",actor:"owner"}')")"
+check "the fresh AgentSession accepts a turn after regrant" \
+  '.message.body == "Fresh turn after regrant."' "$RSEND_FRESH"
+RMSGS_FRESH=""
+RREPLIED_FRESH=0
+for _ in $(seq 1 200); do
+  RMSGS_FRESH="$(rpc chat.messages "$(jq -cn --arg chat "$RCHAT_ID" \
+    '{chat_id:$chat,after:"",limit:50}')")"
+  if printf '%s' "$RMSGS_FRESH" | jq -e --arg sid "$RSID2" \
+    '(.result // .) | [.messages[]? | select(.role == "assistant" and .agent_session_id == $sid)] | length > 0' \
+    >/dev/null 2>&1; then
+    RREPLIED_FRESH=1
+    break
+  fi
+  sleep 0.1
+done
+[ "$RREPLIED_FRESH" -eq 1 ] &&
+  pass "the fresh AgentSession answers the post-regrant turn" ||
+  fail "the fresh AgentSession answers the post-regrant turn" "$RMSGS_FRESH"
+RMSGS_BEFORE_ARCHIVE="$(printf '%s' "$RMSGS_FRESH" | jq -r \
+  '(.result // .) | (.messages | length)')"
+
+REMOVE2_PARAMS="$(jq -cn --arg project "$PROJECT_ID" --arg bot "$BOT_ID" \
+  '{client_request_id:"cid_w4_membership_remove_again",project_id:$project,
+    bot_id:$bot,reason:"owner revoke again",actor:"owner"}')"
+REMOVE2="$(rpc project.membership.remove "$REMOVE2_PARAMS")"
+check "the second membership removal converges the fresh session too" \
+  '.membership.state == "removed" and .membership.reason == "owner revoke again"' \
+  "$REMOVE2"
+RDEC2_LIST="$(rpc decision.list '{}')"
+check_args "the second revocation files a fresh pending Decision for the fresh session" \
+  '([ .decisions[] | select(.chat_id == $chat and .kind == "project_access_revoked" and .status == "pending") ] | length) == 1 and
+   ([ .decisions[] | select(.chat_id == $chat and .kind == "project_access_revoked" and .status == "pending") ][0] |
+    (.id != $first and .session_id == $sid2 and .bot_id == $bot and
+     .agent_id == $agent and .title == "Project access revoked" and
+     (.detail | contains("Ended AgentSession: " + $sid2)) and
+     (.detail | contains("reason: owner revoke again")) and
+     (.detail | contains("add_participant routes")) and
+     (.detail | contains("archive_chat archives"))))' \
+  "$RDEC2_LIST" --arg chat "$RCHAT_ID" --arg first "$RDEC_ID" --arg sid2 "$RSID2" \
+  --arg bot "$BOT_ID" --arg agent "$AGENT_ID"
+RDEC2_ID="$(printf '%s' "$RDEC2_LIST" | jq -r --arg chat "$RCHAT_ID" \
+  '(.result // .) | [.decisions[] | select(.chat_id == $chat and
+   .kind == "project_access_revoked" and .status == "pending")][0].id // empty')"
+[ -n "$RDEC2_ID" ] && pass "the second revocation Decision carries a new id" ||
+  fail "the second revocation Decision carries a new id" "$RDEC2_LIST"
+
+RGET2="$(rpc chat.get "$(jq -cn --arg chat "$RCHAT_ID" '{chat_id:$chat}')")"
+check_args "chat.get reports the fresh session ended by the second revocation" \
+  '(.chat.state == "active" and .active_agent_session == null and
+   .latest_agent_session.id == $sid2 and .latest_agent_session.state == "ended" and
+   .latest_agent_session.end_reason == "project_access_revoked" and
+   .agent.id == $agent)' \
+  "$RGET2" --arg sid2 "$RSID2" --arg agent "$AGENT_ID"
+
+ARCHIVE_ANSWER="$(rpc decision.respond "$(jq -cn --arg id "$RDEC2_ID" \
+  '{client_request_id:"cid_w4_revocation_archive",decision_id:$id,
+    option_id:"archive_chat",text:"archive read-only",answered_by:"owner"}')")"
+check "decision.respond archive_chat answers the revocation Decision" \
+  '.decision.status == "answered" and .decision.option_id == "archive_chat" and
+   .decision.delivery_error == ""' "$ARCHIVE_ANSWER"
+R_ARCH_AT="$(pick "$ARCHIVE_ANSWER" 'decision.answered_at')"
+RGET_ARCH="$(rpc chat.get "$(jq -cn --arg chat "$RCHAT_ID" '{chat_id:$chat}')")"
+check_args "chat.get exposes the archived Chat's retained terminal session" \
+  '(.chat.state == "archived" and .chat.archived_at == $arch and
+   .active_agent_session == null and .latest_agent_session.id == $sid2 and
+   .latest_agent_session.state == "ended" and
+   .latest_agent_session.end_reason == "project_access_revoked" and
+   .agent.id == $agent)' \
+  "$RGET_ARCH" --arg arch "$R_ARCH_AT" --arg sid2 "$RSID2" --arg agent "$AGENT_ID"
+
+EVENTS_ARCHIVE="$(rpc events.list '{"since":0,"limit":3000}')"
+check_args "archive_chat publishes chat.archived and records the answered Decision" \
+  '([ .events[] | select(.type == "chat.archived" and .payload.chat_id == $chat) ] | length) == 1 and
+   ([ .events[] | select(.type == "chat.archived" and .payload.chat_id == $chat) ][0].payload |
+    (.reason == "Project access revoked Decision" and .actor == "owner" and
+     .record.state == "archived")) and
+   ([ .events[] | select(.type == "decision.responded" and .subject == $dec) ] | length) == 1 and
+   ([ .events[] | select(.type == "decision.responded" and .subject == $dec) ][0].payload |
+    (.status == "answered" and .option_id == "archive_chat" and .delivery_error == ""))' \
+  "$EVENTS_ARCHIVE" --arg chat "$RCHAT_ID" --arg dec "$RDEC2_ID"
+
+RREAD_ARCH="$(rpc chat.read "$(jq -cn --arg chat "$RCHAT_ID" \
+  '{client_request_id:"cid_w4_read_archived",chat_id:$chat,cursor:0}')")"
+check_args "chat.read on the archived Chat keeps the revocation end reason" \
+  '.session_id == $sid2 and .state == "ended" and
+   .end_reason == "project_access_revoked" and .pending_decision == ""' \
+  "$RREAD_ARCH" --arg sid2 "$RSID2"
+RARCH_MSGS="$(rpc chat.messages "$(jq -cn --arg chat "$RCHAT_ID" \
+  '{chat_id:$chat,after:"",limit:50}')")"
+check_args "the archived Chat keeps its full transcript read-only" \
+  '(.messages | length) == $count and
+   ([ .messages[] | select(.role == "user" and .body == "Fresh turn after regrant.") ] | length) == 1' \
+  "$RARCH_MSGS" --argjson count "$RMSGS_BEFORE_ARCHIVE"
+
+RARCH_SEND="$(rpc chat.send "$(jq -cn --arg chat "$RCHAT_ID" \
+  '{chat_id:$chat,text:"after archive",actor:"owner"}')")"
+contains "chat.send on the archived Chat is refused" 'Chat is archived' "$RARCH_SEND"
+contains "archived chat.send reports Conflict" 'Conflict' "$RARCH_SEND"
+RARCH_TASK="$(rpc task.create "$(jq -cn --arg chat "$RCHAT_ID" \
+  '{client_request_id:"cid_w4_archived_task_denied",
+    title:"Denied archived task",goal:"Should not be created",
+    status:"running",chat_id:$chat,accept_mode:"human"}')")"
+contains "task.create on the archived Chat is refused" 'chat is archived' "$RARCH_TASK"
+contains "archived task.create reports Conflict" 'Conflict' "$RARCH_TASK"
+RARCH_RUN="$(rpc run.create "$(jq -cn --arg task "$RTASK_ID" \
+  '{client_request_id:"cid_w4_archived_run_denied",
+    task_id:$task,mode:"agent"}')")"
+contains "run.create on the archived Chat Task is refused" 'chat is archived' "$RARCH_RUN"
+contains "archived run.create reports Conflict" 'Conflict' "$RARCH_RUN"
+RARCH_START="$(rpc chat.agent_session.start "$(jq -cn --arg chat "$RCHAT_ID" \
+  --arg agent "$AGENT_ID" --arg ws "$WS_ID" --arg root "$WS_ROOT_RESOLVED" \
+  '{client_request_id:"cid_w4_archived_start_denied",chat_id:$chat,
+    agent_id:$agent,workspace_id:$ws,workspace_root:$root,worktree_id:""}')")"
+contains "restarting the archived Chat AgentSession is refused" 'Chat is archived' "$RARCH_START"
+contains "archived session start reports Conflict" 'Conflict' "$RARCH_START"
+
+# The revoked/archived convergence is stored, not held in memory.
+kill "$HOST_PID" 2>/dev/null || true
+wait "$HOST_PID" 2>/dev/null || true
+HOST_PID=""
+"$HOST_BIN" serve --state-dir "$STATE" >"$STATE/.log" 2>&1 &
+HOST_PID=$!
+for _ in $(seq 1 100); do
+  "$HOST_BIN" status --state-dir "$STATE" >/dev/null 2>&1 && break
+  sleep 0.1
+done
+RGET_PERSIST="$(rpc chat.get "$(jq -cn --arg chat "$RCHAT_ID" '{chat_id:$chat}')")"
+check_args "the archived Chat, terminal session and bound Agent survive a restart" \
+  '(.chat.state == "archived" and .active_agent_session == null and
+   .latest_agent_session.id == $sid2 and
+   .latest_agent_session.end_reason == "project_access_revoked" and
+   .agent.id == $agent)' \
+  "$RGET_PERSIST" --arg sid2 "$RSID2" --arg agent "$AGENT_ID"
+RDEC_PERSIST="$(rpc decision.list '{}')"
+check_args "both revocation Decisions and their answers survive a restart" \
+  '([ .decisions[] | select(.chat_id == $chat and .kind == "project_access_revoked") ] | length) == 2 and
+   ([ .decisions[] | select(.chat_id == $chat and .kind == "project_access_revoked" and .status == "pending") ] | length) == 0 and
+   ([ .decisions[] | select(.id == $first) ][0] |
+    (.status == "answered" and .option_id == "regrant")) and
+   ([ .decisions[] | select(.id == $second) ][0] |
+    (.status == "answered" and .option_id == "archive_chat"))' \
+  "$RDEC_PERSIST" --arg chat "$RCHAT_ID" --arg first "$RDEC_ID" --arg second "$RDEC2_ID"
+RMEMBERS_PERSIST="$(rpc project.membership.list "$(jq -cn --arg project "$PROJECT_ID" \
+  '{client_request_id:"cid_w4_membership_list_persist",project_id:$project}')")"
+check "the removed membership stays removed after a host restart" \
+  '(.memberships | length) == 0' "$RMEMBERS_PERSIST"
+RARCH_MSGS_PERSIST="$(rpc chat.messages "$(jq -cn --arg chat "$RCHAT_ID" \
+  '{chat_id:$chat,after:"",limit:50}')")"
+check_args "the archived transcript survives a host restart" \
+  '(.messages | length) == $count' \
+  "$RARCH_MSGS_PERSIST" --argjson count "$RMSGS_BEFORE_ARCHIVE"
 
 printf '\nSUMMARY  passed=%d failed=%d\n' "$PASSED" "$FAILED"
 [ "$FAILED" -eq 0 ]

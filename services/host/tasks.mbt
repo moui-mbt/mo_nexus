@@ -2464,6 +2464,17 @@ async fn handle_task_create(
         return
       }
     }
+    if chat.state != @contracts.CHAT_STATE_ACTIVE {
+      state.mutex.release()
+      task_io_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        task_conflict("chat is archived"),
+      )
+      return
+    }
     if project_id == "" {
       project_id = chat.project_id
     }
@@ -2500,6 +2511,20 @@ async fn handle_task_create(
         task_conflict("chat has no active Bot participant"),
       )
       return
+    }
+    match bots_chat_project_access_locked(state, chat) {
+      Err(message) => {
+        state.mutex.release()
+        task_io_error(
+          state,
+          sink,
+          request,
+          client_request_id,
+          task_conflict(message),
+        )
+        return
+      }
+      Ok(_) => ()
     }
   }
   if parent_id != "" {
@@ -3128,6 +3153,63 @@ if @contracts.task_status_is_terminal(task.status) {
       task_conflict("task must be ready before dispatch (status=" + task.status + ")"),
     )
     return
+  }
+  // ADR-0017 §4.1: a Chat Task's Run start is denied once its project-scoped
+  // Chat Bot no longer has active Project membership (or the Chat archived).
+  if task.chat_id != "" {
+    state.mutex.acquire()
+    match state.store.get_chat(task.chat_id) {
+      Err(message) => {
+        state.mutex.release()
+        task_io_error(
+          state,
+          sink,
+          request,
+          client_request_id,
+          task_invalid("cannot read chat: " + message),
+        )
+        return
+      }
+      Ok(None) => {
+        state.mutex.release()
+        task_io_error(
+          state,
+          sink,
+          request,
+          client_request_id,
+          task_not_found("chat not found"),
+        )
+        return
+      }
+      Ok(Some(chat)) => {
+        if chat.state != @contracts.CHAT_STATE_ACTIVE {
+          state.mutex.release()
+          task_io_error(
+            state,
+            sink,
+            request,
+            client_request_id,
+            task_conflict("chat is archived"),
+          )
+          return
+        }
+        match bots_chat_project_access_locked(state, chat) {
+          Err(message) => {
+            state.mutex.release()
+            task_io_error(
+              state,
+              sink,
+              request,
+              client_request_id,
+              task_conflict(message),
+            )
+            return
+          }
+          Ok(_) => ()
+        }
+      }
+    }
+    state.mutex.release()
   }
   let workspace_id = match @contracts.string_field(request.params, "workspace_id") {
     Some(value) if value.trim() != "" => value

@@ -400,6 +400,126 @@ pub fn bot_agent_creation_decision(
 }
 
 ///|
+pub const PROJECT_ACCESS_REVOKED_DECISION_TITLE : String = "Project access revoked"
+
+///|
+pub const PROJECT_ACCESS_REVOKED_DECISION_REGRANT : String = "regrant"
+
+///|
+pub const PROJECT_ACCESS_REVOKED_DECISION_ADD_PARTICIPANT : String =
+  "add_participant"
+
+///|
+pub const PROJECT_ACCESS_REVOKED_DECISION_ARCHIVE_CHAT : String = "archive_chat"
+
+///|
+/// Canonical readable owner detail for a project access revocation Decision.
+/// Every line states which Project/Bot/Chat lost access, what ended and why
+/// later turns/Runs are denied, plus what each owner option does.
+pub fn project_access_revoked_decision_detail(
+  project : ProjectRecord,
+  bot : BotRecord,
+  chat : ChatRecord,
+  ended_session_id : String,
+  agent_id : String,
+  actor : String,
+  reason : String,
+) -> String {
+  let ended = if ended_session_id != "" {
+    "Ended AgentSession: " +
+    ended_session_id +
+    " (end_reason=" +
+    AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED +
+    ", agent=" +
+    agent_id +
+    ")"
+  } else {
+    "Active AgentSession: none (later turns and Runs are denied until resolved)"
+  }
+  let reason_text = if reason != "" { reason } else { "not stated" }
+  let lines : Array[String] = [
+    "Project: " + project.name + " (" + project.id + ")",
+    "Bot: " + bot.name + " (" + bot.id + ")",
+    "Chat: " + chat.title + " (" + chat.id + ")",
+    ended,
+    (
+      "Change: Project membership removed by " +
+      actor +
+      "; reason: " +
+      reason_text
+    ),
+    (
+      "Impact: the Chat's active AgentSession ended; new turns and Runs are denied;\n" +
+      "Chat history is preserved and old session permissions are never reused."
+    ),
+    (
+      "Owner options: " +
+      PROJECT_ACCESS_REVOKED_DECISION_REGRANT +
+      " restores Project membership for a new AgentSession;\n" +
+      PROJECT_ACCESS_REVOKED_DECISION_ADD_PARTICIPANT +
+      " routes the Chat to another authorized participant;\n" +
+      PROJECT_ACCESS_REVOKED_DECISION_ARCHIVE_CHAT +
+      " archives the Chat read-only."
+    ),
+  ]
+  lines.join("\n")
+}
+
+///|
+/// Build the pending owner Decision filed when a project membership removal
+/// ended the Chat's active AgentSession (ADR-0017 §3.6).
+pub fn project_access_revoked_decision(
+  project : ProjectRecord,
+  bot : BotRecord,
+  chat : ChatRecord,
+  ended_session_id : String,
+  agent_id : String,
+  actor : String,
+  reason : String,
+  decision_id : String,
+  created_at : String,
+) -> DecisionRecord {
+  DecisionRecord::new(
+    id=decision_id,
+    kind=DECISION_KIND_PROJECT_ACCESS_REVOKED,
+    title=PROJECT_ACCESS_REVOKED_DECISION_TITLE,
+    detail=project_access_revoked_decision_detail(
+      project,
+      bot,
+      chat,
+      ended_session_id,
+      agent_id,
+      actor,
+      reason,
+    ),
+    session_id=ended_session_id,
+    agent_id~,
+    options=[
+      DecisionOption::new(
+        option_id=PROJECT_ACCESS_REVOKED_DECISION_REGRANT,
+        name="Regrant access",
+        kind="allow_once",
+      ),
+      DecisionOption::new(
+        option_id=PROJECT_ACCESS_REVOKED_DECISION_ADD_PARTICIPANT,
+        name="Add authorized participant",
+        kind="allow_once",
+      ),
+      DecisionOption::new(
+        option_id=PROJECT_ACCESS_REVOKED_DECISION_ARCHIVE_CHAT,
+        name="Archive Chat",
+        kind="allow_once",
+      ),
+    ],
+    created_at~,
+  ).with_project_scope(
+    project_id=project.id,
+    bot_id=bot.id,
+    chat_id=chat.id,
+  )
+}
+
+///|
 /// Bound an inline Chat transcript body to `CHAT_MESSAGE_BODY_CAP`.
 pub fn chat_message_body_bounded(text : String) -> String {
   if text.length() > CHAT_MESSAGE_BODY_CAP {

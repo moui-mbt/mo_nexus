@@ -201,6 +201,63 @@ async fn bots_host_call(
 }
 
 ///|
+async fn bots_host_decision_list(
+  state : HostState,
+  client_request_id : String,
+  status : String,
+) -> Array[@contracts.DecisionRecord] raise {
+  let text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_" + client_request_id,
+      @contracts.METHOD_DECISION_LIST,
+      @contracts.decision_list_params(client_request_id, status, ""),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  match @contracts.decision_list_from_result(bots_host_result(text)) {
+    Ok(value) => value
+    Err(message) => fail("decision.list result: " + message)
+  }
+}
+
+///|
+async fn bots_host_audit_records(
+  state : HostState,
+  client_request_id : String,
+) -> Array[@contracts.AuditRecord] raise {
+  let text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_" + client_request_id,
+      @contracts.METHOD_AUDIT_LIST,
+      @contracts.audit_list_params(client_request_id, 500, ""),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  match @contracts.audit_list_from_result(bots_host_result(text)) {
+    Ok(value) => value
+    Err(message) => fail("audit.list result: " + message)
+  }
+}
+
+///|
+fn bots_host_find_audit(
+  records : Array[@contracts.AuditRecord],
+  action : String,
+  outcome : String,
+) -> @contracts.AuditRecord? {
+  for record in records {
+    if record.action == action && record.outcome == outcome {
+      return Some(record)
+    }
+  }
+  None
+}
+
+///|
 async fn bots_host_create(
   state : HostState,
   request_id : String,
@@ -934,7 +991,7 @@ async test "Project membership RPC lists active records and add is idempotent" {
 }
 
 ///|
-async test "Project membership removal waits for the non-terminal AgentSession" {
+async test "Project membership removal converges session, denies turns/Runs, and files readable owner Decision" {
   let state = host_test_state(
     "/tmp/monexus-host-project-membership-remove-test",
     false,
@@ -953,21 +1010,23 @@ async test "Project membership removal waits for the non-terminal AgentSession" 
   ) catch {
     error => fail(error.to_string())
   }
-  let add_text = bots_host_call(
-    state,
-    @contracts.RpcRequest::new(
-      "req_membership_remove_add",
-      @contracts.METHOD_PROJECT_MEMBERSHIP_ADD,
-      @contracts.project_membership_add_params(
-        "cid_membership_remove_add",
-        project_id,
-        bot.id,
-      ),
+  state.mutex.acquire()
+  let seeded_membership = state.store.add_project_membership(
+    @contracts.ProjectMembership::new(
+      project_id~,
+      bot_id=bot.id,
+      added_at=now,
+      access=["repo:read"],
+      reason="initial grant",
     ),
-  ) catch {
-    error => fail(error.to_string())
+    "owner",
+    now,
+  )
+  state.mutex.release()
+  match seeded_membership {
+    Ok(value) => assert_eq(value.access[0], "repo:read")
+    Err(message) => fail("seed membership failed: " + message)
   }
-  let _ = bots_host_result(add_text)
   state.mutex.acquire()
   let agent = match
     state.store.create_agent(bots_host_agent(bot), "", "owner", "test", now) {
@@ -997,7 +1056,7 @@ async test "Project membership removal waits for the non-terminal AgentSession" 
       fail("create_chat failed: " + message)
     }
   }
-  let session = @contracts.AgentSession::new(
+  let session_seed = @contracts.AgentSession::new(
     id=@contracts.new_agent_session_id(7_213L),
     chat_id=chat.id,
     agent_id=agent.id,
@@ -1005,61 +1064,69 @@ async test "Project membership removal waits for the non-terminal AgentSession" 
     started_at=now,
     project_id~,
   )
-  match
+  let started = match
     state.store.start_chat_agent_session(
-      {
-        ..session,
-        workspace_id: "",
-      },
+      { ..session_seed, workspace_id: "" },
       "owner",
       now,
     ) {
-    Ok(_) => ()
+    Ok(value) => value
     Err(message) => {
       state.mutex.release()
       fail("start_chat_agent_session failed: " + message)
     }
   }
+  let active_session = match
+    state.store.update_chat_agent_session(
+      started.id,
+      @contracts.AGENT_SESSION_STATE_ACTIVE,
+      "rt_revoked_session",
+      "",
+      0,
+      0,
+      now,
+    ) {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      fail("update_chat_agent_session failed: " + message)
+    }
+  }
+  let history_message = @contracts.ChatMessage::new(
+    id=@contracts.new_id("msg", 7_214L),
+    chat_id=chat.id,
+    role=@contracts.CHAT_MESSAGE_ROLE_USER,
+    body_ref="",
+    body="retained chat history",
+    digest=@contracts.chat_message_digest("retained chat history", ""),
+    agent_session_id=active_session.id,
+    created_at=now,
+  )
+  match state.store.append_chat_message(history_message, now) {
+    Ok(_) => ()
+    Err(message) => {
+      state.mutex.release()
+      fail("append_chat_message failed: " + message)
+    }
+  }
   state.mutex.release()
-  let blocked_text = bots_host_call(
-    state,
-    @contracts.RpcRequest::new(
-      "req_membership_remove_blocked",
-      @contracts.METHOD_PROJECT_MEMBERSHIP_REMOVE,
-      @contracts.project_membership_remove_params(
-        "cid_membership_remove_blocked",
-        project_id,
-        bot.id,
-        reason="owner revoke",
-      ),
-    ),
-  ) catch {
+  let task = w4_chat_task(state, chat.id, "cid_membership_chat_task") catch {
     error => fail(error.to_string())
   }
-  let blocked = bots_host_error(blocked_text)
-  assert_eq(bots_host_error_kind(blocked), "conflict")
-  assert_true(blocked.message.contains("non-terminal AgentSession"))
-  state.mutex.acquire()
-  let ended = state.store.end_chat_agent_session(
-    session.id,
-    @contracts.AGENT_SESSION_STATE_FAILED,
-    @contracts.AGENT_SESSION_END_REASON_ERROR,
-    "",
-    "",
-    now,
-  )
-  state.mutex.release()
-  match ended {
-    Ok(_) => ()
-    Err(message) => fail("end_chat_agent_session failed: " + message)
+  host_test_put_run_workspace(state) catch {
+    error => fail(error.to_string())
+  }
+  let before_revoke = match state.store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
   }
   let remove_text = bots_host_call(
     state,
     @contracts.RpcRequest::new(
-      "req_membership_remove_after_end",
+      "req_membership_revoke_converge",
       @contracts.METHOD_PROJECT_MEMBERSHIP_REMOVE,
       @contracts.project_membership_remove_params(
-        "cid_membership_remove_after_end",
+        "cid_membership_revoke_converge",
         project_id,
         bot.id,
         reason="owner revoke",
@@ -1069,33 +1136,783 @@ async test "Project membership removal waits for the non-terminal AgentSession" 
     error => fail(error.to_string())
   }
   let removed = match
-    @contracts.project_membership_from_result(
-      bots_host_result(remove_text),
-    ) {
+    @contracts.project_membership_from_result(bots_host_result(remove_text)) {
     Ok(value) => value
-    Err(message) => fail("project.membership.remove after end: " + message)
+    Err(message) => fail("project.membership.remove: " + message)
   }
   assert_eq(removed.state, @contracts.MEMBERSHIP_STATE_REMOVED)
   assert_eq(removed.reason, "owner revoke")
-  let list_text = bots_host_call(
+  assert_eq(removed.access[0], "repo:read")
+  state.mutex.acquire()
+  let ended_result = state.store.get_bot_agent_session(active_session.id)
+  let messages_result = state.store.list_chat_messages(chat.id, "", 20)
+  let late_message = bots_record_assistant_message_locked(
+    state,
+    "rt_revoked_session",
+    "late output after revoke",
+    now,
+  )
+  let messages_after_late = state.store.list_chat_messages(chat.id, "", 20)
+  state.mutex.release()
+  match ended_result {
+    Ok(Some(value)) => {
+      assert_eq(value.state, @contracts.AGENT_SESSION_STATE_ENDED)
+      assert_eq(
+        value.end_reason,
+        @contracts.AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED,
+      )
+      assert_true(value.ended_at != "")
+    }
+    Ok(None) => fail("revocation lost the AgentSession")
+    Err(message) => fail("get_bot_agent_session after revoke: " + message)
+  }
+  match messages_result {
+    Ok(value) => assert_eq(value.length(), 1)
+    Err(message) => fail("list_chat_messages after revoke: " + message)
+  }
+  match messages_after_late {
+    Ok(value) => assert_eq(value.length(), 1)
+    Err(message) => fail("list_chat_messages after late output: " + message)
+  }
+  assert_eq(late_message, None)
+  let removed_events = bots_host_events_of_type(
+    state,
+    before_revoke,
+    @contracts.EVENT_PROJECT_MEMBER_REMOVED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(removed_events.length(), 1)
+  let update_events = bots_host_events_of_type(
+    state,
+    before_revoke,
+    @contracts.EVENT_CHAT_AGENT_SESSION_UPDATED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(update_events.length(), 1)
+  let ended_events = bots_host_events_of_type(
+    state,
+    before_revoke,
+    @contracts.EVENT_CHAT_AGENT_SESSION_ENDED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(ended_events.length(), 1)
+  let requested_events = bots_host_events_of_type(
+    state,
+    before_revoke,
+    @contracts.EVENT_DECISION_REQUESTED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(requested_events.length(), 1)
+  let pending = bots_host_decision_list(
+    state,
+    "cid_membership_pending_revoke",
+    @contracts.DECISION_STATUS_PENDING,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(pending.length(), 1)
+  let decision = pending[0]
+  assert_eq(decision.kind, @contracts.DECISION_KIND_PROJECT_ACCESS_REVOKED)
+  assert_eq(decision.status, @contracts.DECISION_STATUS_PENDING)
+  assert_eq(decision.title, @contracts.PROJECT_ACCESS_REVOKED_DECISION_TITLE)
+  assert_eq(decision.project_id, project_id)
+  assert_eq(decision.bot_id, bot.id)
+  assert_eq(decision.chat_id, chat.id)
+  assert_eq(decision.session_id, active_session.id)
+  assert_eq(decision.agent_id, agent.id)
+  assert_eq(decision.options.length(), 3)
+  assert_eq(
+    decision.options[0].option_id,
+    @contracts.PROJECT_ACCESS_REVOKED_DECISION_REGRANT,
+  )
+  assert_eq(
+    decision.options[1].option_id,
+    @contracts.PROJECT_ACCESS_REVOKED_DECISION_ADD_PARTICIPANT,
+  )
+  assert_eq(
+    decision.options[2].option_id,
+    @contracts.PROJECT_ACCESS_REVOKED_DECISION_ARCHIVE_CHAT,
+  )
+  assert_true(decision.detail.contains("Project: Membership project (" + project_id + ")"))
+  assert_true(decision.detail.contains("Bot: Host Builder (" + bot.id + ")"))
+  assert_true(decision.detail.contains("Chat: Membership session (" + chat.id + ")"))
+  assert_true(decision.detail.contains("end_reason=" + @contracts.AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED))
+  assert_true(decision.detail.contains("reason: owner revoke"))
+  assert_true(decision.detail.contains("new turns and Runs are denied"))
+  assert_true(decision.detail.contains("Chat history is preserved"))
+  assert_true(decision.detail.contains("regrant restores"))
+  let read_text = bots_host_call(
     state,
     @contracts.RpcRequest::new(
-      "req_membership_list_after_remove",
-      @contracts.METHOD_PROJECT_MEMBERSHIP_LIST,
-      @contracts.project_membership_list_params(
-        "cid_membership_list_after_remove",
-        project_id=project_id,
+      "req_membership_read_revoked",
+      @contracts.METHOD_CHAT_READ,
+      @contracts.chat_read_params("cid_membership_read_revoked", chat.id, 0L),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let read = match
+    @contracts.chat_read_result_from_json(bots_host_result(read_text)) {
+    Some(value) => value
+    None => fail("chat.read after revoke did not decode")
+  }
+  assert_eq(read.session_id, active_session.id)
+  assert_eq(read.state, @contracts.AGENT_SESSION_STATE_ENDED)
+  assert_eq(
+    read.end_reason,
+    @contracts.AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED,
+  )
+  assert_eq(read.pending_decision, "")
+  let get_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_membership_get_revoked",
+      @contracts.METHOD_CHAT_GET,
+      @contracts.chat_get_params("cid_membership_get_revoked", chat.id),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let detail = match @contracts.chat_from_result(bots_host_result(get_text)) {
+    Ok(value) => value
+    Err(message) => fail("chat.get after revoke: " + message)
+  }
+  assert_eq(detail.chat.state, @contracts.CHAT_STATE_ACTIVE)
+  match detail.active_agent_session {
+    Some(_) => fail("chat.get kept an active AgentSession after revocation")
+    None => ()
+  }
+  match detail.latest_agent_session {
+    Some(value) => {
+      assert_eq(value.id, active_session.id)
+      assert_eq(value.state, @contracts.AGENT_SESSION_STATE_ENDED)
+      assert_eq(
+        value.end_reason,
+        @contracts.AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED,
+      )
+    }
+    None => fail("chat.get lost the latest ended AgentSession")
+  }
+  match detail.agent {
+    Some(value) => assert_eq(value.id, agent.id)
+    None => fail("chat.get lost the bound Agent after revocation")
+  }
+  let messages_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_membership_messages_revoked",
+      @contracts.METHOD_CHAT_MESSAGES,
+      @contracts.chat_messages_params(
+        "cid_membership_messages_revoked",
+        chat.id,
       ),
     ),
   ) catch {
     error => fail(error.to_string())
   }
-  let active = match
-    @contracts.project_memberships_from_result(bots_host_result(list_text)) {
+  let history = match
+    @contracts.chat_messages_from_result(bots_host_result(messages_text)) {
     Ok(value) => value
-    Err(message) => fail("project.membership.list after remove: " + message)
+    Err(message) => fail("chat.messages after revoke: " + message)
   }
-  assert_eq(active.length(), 0)
+  assert_eq(history.length(), 1)
+  assert_eq(history[0].body, "retained chat history")
+  let send_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_membership_send_denied",
+      @contracts.METHOD_CHAT_SEND,
+      @contracts.chat_send_params(
+        "cid_membership_send_denied",
+        chat.id,
+        "after revoke",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let send_error = bots_host_error(send_text)
+  assert_eq(bots_host_error_kind(send_error), "unauthorized")
+  assert_true(send_error.message.contains("no active Project membership"))
+  let denied_task_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_membership_task_denied",
+      @contracts.METHOD_TASK_CREATE,
+      Map([
+        ("client_request_id", @contracts.json_string("cid_membership_task_denied")),
+        ("title", @contracts.json_string("Denied chat task")),
+        ("goal", @contracts.json_string("Should not be created")),
+        ("chat_id", @contracts.json_string(chat.id)),
+        ("accept_mode", @contracts.json_string(@contracts.TASK_ACCEPT_MODE_HUMAN)),
+        ("status", @contracts.json_string(@contracts.TASK_STATUS_RUNNING)),
+      ]),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let denied_task_error = bots_host_error(denied_task_text)
+  assert_true(denied_task_error.message.contains("Conflict"))
+  assert_true(denied_task_error.message.contains("no active Project membership"))
+  let denied_run_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_membership_run_denied",
+      @contracts.METHOD_RUN_CREATE,
+      Map([
+        ("client_request_id", @contracts.json_string("cid_membership_run_denied")),
+        ("task_id", @contracts.json_string(task.id)),
+        ("mode", @contracts.json_string(@contracts.RUN_MODE_AGENT)),
+      ]),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let denied_run_error = bots_host_error(denied_run_text)
+  assert_true(denied_run_error.message.contains("Conflict"))
+  assert_true(denied_run_error.message.contains("no active Project membership"))
+  let denied_start_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_membership_start_denied",
+      @contracts.METHOD_CHAT_AGENT_SESSION_START,
+      @contracts.chat_agent_session_start_params(
+        "cid_membership_start_denied",
+        chat.id,
+        agent.id,
+        HOST_TEST_RUN_WS,
+        "",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let denied_start_error = bots_host_error(denied_start_text)
+  assert_eq(bots_host_error_kind(denied_start_error), "unauthorized")
+  assert_true(denied_start_error.message.contains("project membership is required"))
+  let before_duplicate = match state.store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq before duplicate failed: " + message)
+  }
+  state.mutex.acquire()
+  state.cache.clear()
+  state.mutex.release()
+  let duplicate_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_membership_revoke_duplicate",
+      @contracts.METHOD_PROJECT_MEMBERSHIP_REMOVE,
+      @contracts.project_membership_remove_params(
+        "cid_membership_revoke_converge",
+        project_id,
+        bot.id,
+        reason="owner revoke",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let duplicate_error = bots_host_error(duplicate_text)
+  assert_eq(bots_host_error_kind(duplicate_error), "conflict")
+  assert_true(duplicate_error.message.contains("is not active"))
+  let after_duplicate = match state.store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq after duplicate failed: " + message)
+  }
+  assert_eq(after_duplicate, before_duplicate)
+  let pending_after_duplicate = bots_host_decision_list(
+    state,
+    "cid_membership_pending_after_duplicate",
+    @contracts.DECISION_STATUS_PENDING,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(pending_after_duplicate.length(), 1)
+  let audits = bots_host_audit_records(
+    state,
+    "cid_membership_audit_revoke",
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let remove_audit = match
+    bots_host_find_audit(audits, "project.membership.remove", "revoked") {
+    Some(value) => value
+    None => fail("project.membership.remove audit missing")
+  }
+  assert_eq(remove_audit.target, bot.id)
+  assert_eq(remove_audit.decision_id, decision.id)
+  assert_true(remove_audit.detail.contains("ended AgentSessions: 1"))
+  assert_true(remove_audit.detail.contains("owner Decisions filed: 1"))
+  let regrant_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_membership_regrant_answer",
+      @contracts.METHOD_DECISION_RESPOND,
+      @contracts.decision_respond_params(
+        "cid_membership_regrant_answer",
+        decision.id,
+        @contracts.PROJECT_ACCESS_REVOKED_DECISION_REGRANT,
+        "restore access for a fresh session",
+        "owner",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let regrant_answer = match
+    @contracts.decision_from_result(bots_host_result(regrant_text)) {
+    Ok(value) => value
+    Err(message) => fail("decision.respond regrant: " + message)
+  }
+  assert_eq(regrant_answer.status, @contracts.DECISION_STATUS_ANSWERED)
+  assert_eq(
+    regrant_answer.option_id,
+    @contracts.PROJECT_ACCESS_REVOKED_DECISION_REGRANT,
+  )
+  assert_eq(regrant_answer.delivery_error, "")
+  assert_eq(regrant_answer.answered_by, "owner")
+  assert_eq(regrant_answer.project_id, project_id)
+  state.mutex.acquire()
+  let membership_after_regrant = state.store.get_project_membership(
+    project_id,
+    bot.id,
+  )
+  state.mutex.release()
+  match membership_after_regrant {
+    Ok(Some(value)) => {
+      assert_eq(value.state, @contracts.MEMBERSHIP_STATE_ACTIVE)
+      assert_eq(value.removed_at, "")
+      assert_eq(value.access[0], "repo:read")
+      assert_eq(value.reason, "regranted via Decision " + decision.id)
+    }
+    Ok(None) => fail("regrant did not restore ProjectMembership")
+    Err(message) => fail("get_project_membership after regrant: " + message)
+  }
+  let pending_after_regrant = bots_host_decision_list(
+    state,
+    "cid_membership_pending_after_regrant",
+    @contracts.DECISION_STATUS_PENDING,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(pending_after_regrant.length(), 0)
+  state.mutex.acquire()
+  let new_session_seed = @contracts.AgentSession::new(
+    id=@contracts.new_agent_session_id(7_215L),
+    chat_id=chat.id,
+    agent_id=agent.id,
+    permission_snapshot_hash="sha256:membership-regrant",
+    started_at=now,
+    project_id~,
+  )
+  let started_again = match
+    state.store.start_chat_agent_session(
+      { ..new_session_seed, workspace_id: "" },
+      "owner",
+      now,
+    ) {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      fail("start after regrant failed: " + message)
+    }
+  }
+  let active_again = match
+    state.store.update_chat_agent_session(
+      started_again.id,
+      @contracts.AGENT_SESSION_STATE_ACTIVE,
+      "rt_regranted_session",
+      "",
+      0,
+      0,
+      now,
+    ) {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      fail("update regranted session failed: " + message)
+    }
+  }
+  state.mutex.release()
+  let audits_after_regrant = bots_host_audit_records(
+    state,
+    "cid_membership_audit_regrant",
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let regrant_audit = match
+    bots_host_find_audit(audits_after_regrant, "project.membership.regrant", "resolved") {
+    Some(value) => value
+    None => fail("project.membership.regrant audit missing")
+  }
+  assert_eq(regrant_audit.decision_id, decision.id)
+  assert_eq(regrant_audit.target, chat.id)
+  assert_true(regrant_audit.detail.contains("Bot: " + bot.id))
+  let remove_second_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_membership_revoke_archive",
+      @contracts.METHOD_PROJECT_MEMBERSHIP_REMOVE,
+      @contracts.project_membership_remove_params(
+        "cid_membership_revoke_archive",
+        project_id,
+        bot.id,
+        reason="owner revoke again",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let removed_second = match
+    @contracts.project_membership_from_result(bots_host_result(remove_second_text)) {
+    Ok(value) => value
+    Err(message) => fail("second project.membership.remove: " + message)
+  }
+  assert_eq(removed_second.state, @contracts.MEMBERSHIP_STATE_REMOVED)
+  assert_eq(removed_second.reason, "owner revoke again")
+  let pending_second = bots_host_decision_list(
+    state,
+    "cid_membership_pending_archive",
+    @contracts.DECISION_STATUS_PENDING,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(pending_second.length(), 1)
+  let second_decision = pending_second[0]
+  assert_true(second_decision.id != decision.id)
+  assert_eq(second_decision.session_id, active_again.id)
+  assert_eq(second_decision.chat_id, chat.id)
+  assert_true(second_decision.detail.contains("reason: owner revoke again"))
+  let archive_answer_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_membership_archive_answer",
+      @contracts.METHOD_DECISION_RESPOND,
+      @contracts.decision_respond_params(
+        "cid_membership_archive_answer",
+        second_decision.id,
+        @contracts.PROJECT_ACCESS_REVOKED_DECISION_ARCHIVE_CHAT,
+        "archive read-only",
+        "owner",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let archive_answer = match
+    @contracts.decision_from_result(bots_host_result(archive_answer_text)) {
+    Ok(value) => value
+    Err(message) => fail("decision.respond archive_chat: " + message)
+  }
+  assert_eq(archive_answer.status, @contracts.DECISION_STATUS_ANSWERED)
+  assert_eq(
+    archive_answer.option_id,
+    @contracts.PROJECT_ACCESS_REVOKED_DECISION_ARCHIVE_CHAT,
+  )
+  assert_eq(archive_answer.delivery_error, "")
+  state.mutex.acquire()
+  let archived_chat_result = state.store.get_chat(chat.id)
+  let messages_after_archive = state.store.list_chat_messages(chat.id, "", 20)
+  state.mutex.release()
+  match archived_chat_result {
+    Ok(Some(value)) => {
+      assert_eq(value.state, @contracts.CHAT_STATE_ARCHIVED)
+      assert_eq(value.archived_at, archive_answer.answered_at)
+    }
+    Ok(None) => fail("archive_chat lost the Chat")
+    Err(message) => fail("get_chat after archive: " + message)
+  }
+  match messages_after_archive {
+    Ok(value) => assert_eq(value.length(), 1)
+    Err(message) => fail("list_chat_messages after archive: " + message)
+  }
+  let archived_send_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_membership_send_archived",
+      @contracts.METHOD_CHAT_SEND,
+      @contracts.chat_send_params(
+        "cid_membership_send_archived",
+        chat.id,
+        "after archive",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let archived_send_error = bots_host_error(archived_send_text)
+  assert_eq(bots_host_error_kind(archived_send_error), "conflict")
+  assert_true(archived_send_error.message.contains("Chat is archived"))
+  let archived_run_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_membership_run_archived",
+      @contracts.METHOD_RUN_CREATE,
+      Map([
+        ("client_request_id", @contracts.json_string("cid_membership_run_archived")),
+        ("task_id", @contracts.json_string(task.id)),
+        ("mode", @contracts.json_string(@contracts.RUN_MODE_AGENT)),
+      ]),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let archived_run_error = bots_host_error(archived_run_text)
+  assert_true(archived_run_error.message.contains("Conflict"))
+  assert_true(archived_run_error.message.contains("chat is archived"))
+  let archived_read_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_membership_read_archived",
+      @contracts.METHOD_CHAT_READ,
+      @contracts.chat_read_params("cid_membership_read_archived", chat.id, 0L),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let archived_read = match
+    @contracts.chat_read_result_from_json(bots_host_result(archived_read_text)) {
+    Some(value) => value
+    None => fail("chat.read after archive did not decode")
+  }
+  assert_eq(archived_read.state, @contracts.AGENT_SESSION_STATE_ENDED)
+  assert_eq(
+    archived_read.end_reason,
+    @contracts.AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED,
+  )
+  assert_eq(archived_read.pending_decision, "")
+  let audits_after_archive = bots_host_audit_records(
+    state,
+    "cid_membership_audit_archive",
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let archive_audit = match
+    bots_host_find_audit(audits_after_archive, "chat.archive", "resolved") {
+    Some(value) => value
+    None => fail("chat.archive audit missing")
+  }
+  assert_eq(archive_audit.decision_id, second_decision.id)
+  assert_eq(archive_audit.target, chat.id)
+}
+
+///|
+async test "Project access revocation Decision records add_participant intent without restoring access" {
+  let state = host_test_state(
+    "/tmp/monexus-host-project-membership-intent-test",
+    false,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let now = "2026-11-27T04:45:00Z"
+  let project_id = @contracts.new_project_id(7_240L)
+  bots_host_seed_project(state, project_id, now) catch {
+    error => fail(error.to_string())
+  }
+  let bot = bots_host_seed_bot(
+    state,
+    { ..bots_host_bot(), id: @contracts.new_bot_id(7_241L) },
+    now,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  state.mutex.acquire()
+  let seeded = state.store.add_project_membership(
+    @contracts.ProjectMembership::new(
+      project_id~,
+      bot_id=bot.id,
+      added_at=now,
+      access=["repo:read"],
+      reason="initial grant",
+    ),
+    "owner",
+    now,
+  )
+  state.mutex.release()
+  match seeded {
+    Ok(_) => ()
+    Err(message) => fail("seed membership failed: " + message)
+  }
+  state.mutex.acquire()
+  let agent = match
+    state.store.create_agent(
+      { ..bots_host_agent(bot), id: @contracts.new_agent_id(7_242L) },
+      "",
+      "owner",
+      "test",
+      now,
+    ) {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      fail("create_agent failed: " + message)
+    }
+  }
+  let chat = match
+    state.store.create_chat(
+      @contracts.ChatRecord::new(
+        id=@contracts.new_chat_id(7_243L),
+        org_id=@contracts.ORG_LOCAL,
+        title="Intent Chat",
+        created_at=now,
+        project_id~,
+      ),
+      [bot.id],
+      "owner",
+      "test",
+      now,
+    ) {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      fail("create_chat failed: " + message)
+    }
+  }
+  let session_seed = @contracts.AgentSession::new(
+    id=@contracts.new_agent_session_id(7_244L),
+    chat_id=chat.id,
+    agent_id=agent.id,
+    permission_snapshot_hash="sha256:membership-intent",
+    started_at=now,
+    project_id~,
+  )
+  let started = match
+    state.store.start_chat_agent_session(
+      { ..session_seed, workspace_id: "" },
+      "owner",
+      now,
+    ) {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      fail("start_chat_agent_session failed: " + message)
+    }
+  }
+  match
+    state.store.update_chat_agent_session(
+      started.id,
+      @contracts.AGENT_SESSION_STATE_ACTIVE,
+      "rt_intent_session",
+      "",
+      0,
+      0,
+      now,
+    ) {
+    Ok(_) => ()
+    Err(message) => {
+      state.mutex.release()
+      fail("update_chat_agent_session failed: " + message)
+    }
+  }
+  state.mutex.release()
+  let remove_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_membership_intent_revoke",
+      @contracts.METHOD_PROJECT_MEMBERSHIP_REMOVE,
+      @contracts.project_membership_remove_params(
+        "cid_membership_intent_revoke",
+        project_id,
+        bot.id,
+        reason="owner revoke for intent",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let _ = match
+    @contracts.project_membership_from_result(bots_host_result(remove_text)) {
+    Ok(value) => value
+    Err(message) => fail("project.membership.remove: " + message)
+  }
+  let pending = bots_host_decision_list(
+    state,
+    "cid_membership_intent_pending",
+    @contracts.DECISION_STATUS_PENDING,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(pending.length(), 1)
+  let decision = pending[0]
+  let intent_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_membership_intent_answer",
+      @contracts.METHOD_DECISION_RESPOND,
+      @contracts.decision_respond_params(
+        "cid_membership_intent_answer",
+        decision.id,
+        @contracts.PROJECT_ACCESS_REVOKED_DECISION_ADD_PARTICIPANT,
+        "route to another authorized participant",
+        "owner",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let intent_answer = match
+    @contracts.decision_from_result(bots_host_result(intent_text)) {
+    Ok(value) => value
+    Err(message) => fail("decision.respond add_participant: " + message)
+  }
+  assert_eq(intent_answer.status, @contracts.DECISION_STATUS_ANSWERED)
+  assert_eq(
+    intent_answer.option_id,
+    @contracts.PROJECT_ACCESS_REVOKED_DECISION_ADD_PARTICIPANT,
+  )
+  assert_eq(intent_answer.delivery_error, "")
+  state.mutex.acquire()
+  let membership_result = state.store.get_project_membership(project_id, bot.id)
+  let chat_result = state.store.get_chat(chat.id)
+  state.mutex.release()
+  match membership_result {
+    Ok(Some(value)) => assert_eq(value.state, @contracts.MEMBERSHIP_STATE_REMOVED)
+    Ok(None) => fail("removed membership disappeared")
+    Err(message) => fail("get_project_membership after intent: " + message)
+  }
+  match chat_result {
+    Ok(Some(value)) => assert_eq(value.state, @contracts.CHAT_STATE_ACTIVE)
+    Ok(None) => fail("Chat disappeared after intent")
+    Err(message) => fail("get_chat after intent: " + message)
+  }
+  let send_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_membership_intent_send",
+      @contracts.METHOD_CHAT_SEND,
+      @contracts.chat_send_params(
+        "cid_membership_intent_send",
+        chat.id,
+        "still denied",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let send_error = bots_host_error(send_text)
+  assert_eq(bots_host_error_kind(send_error), "unauthorized")
+  assert_true(send_error.message.contains("no active Project membership"))
+  let audits = bots_host_audit_records(
+    state,
+    "cid_membership_intent_audit",
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let intent_audit = match
+    bots_host_find_audit(
+      audits,
+      "project.access.add_participant.requested",
+      "resolved",
+    ) {
+    Some(value) => value
+    None => fail("add_participant audit missing")
+  }
+  assert_eq(intent_audit.decision_id, decision.id)
+  assert_eq(intent_audit.target, chat.id)
 }
 
 ///|
