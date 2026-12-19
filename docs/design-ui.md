@@ -11,7 +11,7 @@ shell spec that implements it.
 | Topic | Target | On 2026-12-19 |
 | --- | --- | --- |
 | Skin | One: paper/ink/stone tokens, two islands, a list plus a detail pane | Shipped (W6): one `Palette`, one shell and one skin. The Classic/Compact preset split is gone |
-| Primary navigation | 今日 · Bots · 自动化 · 团队, with Settings at the bottom | 今日, 自动化 and 团队 are sidebar rows above Chats; the Bot list follows Chats; Inbox, Tasks, Manage and Search stay under 工具. 团队 opens the top-level Team directory and cockpit; Manage holds Projects, Bots and Machines |
+| Primary navigation | 今日 · Bots · 自动化 · 团队, with Settings at the bottom | 今日, 自动化 and 团队 are sidebar rows above Chats; the Bot list follows Chats; Tasks, Manage, Search and the floating workspace stay under 工具. 团队 opens the top-level Team directory and cockpit; Manage holds Projects, Bots and Machines. Inbox has no sidebar or top-bar entry: Decisions live in 需要你 and open the full Decision detail sheet |
 | First screen | 今日: needs you, in progress, recent outputs | Shipped on `wzzc-dev/bot-first-workbench` (W3): 需要你 → 进行中 → 已计划 → 已关闭 across every Bot; the rail lists each Bot's state. No date (no local clock), and no output/week data until the host projects it |
 | Chat | The Bot's side of a job's progress view | The full transcript and composer, now reached from a 今日 row or the sidebar; W4 (ADR-0022) adds 交活 in the composer and a tracked-Task bar with 通过 / 要改 / 驳回; W5 adds 产出 on that bar, which opens the creation desk (336pt conversation + host-backed Markdown output); committed Bot replies render as Markdown blocks in the transcript and floating Agent pane, while streaming replies stay plain until the reveal finishes (2026-12-19) |
 | Bot home | What this Bot is doing, what it is for, and its work ledger | Shipped (W2, reworked): identity header, tabs 主页 / 聊天 / Agents / 文件, work column and a 现在 / 职责 / 高级 rail |
@@ -204,34 +204,37 @@ bottom.
   产出 and 本周 wait until the host projects them.
 - Bots are listed in the sidebar; selecting one opens its Bot home.
 - Pending Decisions merge into 需要你 on 今日 and on each Bot home. Unbound
-  Decisions with no Chat — Team Plan approvals and owner-level approvals — now
-  join the feed too: a Team row opens its cockpit (Plan for plan approvals,
-  Work & Review for Review decisions), and Review opens the full Inbox card
-  when a Decision has more than two options. The Inbox page remains for full
-  decision detail and actions.
+  Decisions with no Chat — Team Plan approvals and owner-level approvals — join
+  the feed too: a Team row opens its cockpit (Plan for plan approvals, Work &
+  Review for Review decisions). Owner-level Decisions, and the Review action for
+  Decisions with more than two options or no preset options, open a 700pt
+  Decision detail sheet over the current surface with the full detail, every
+  option and the free-text answer. The legacy Inbox route remains only for old
+  deep links and scene fixtures.
 - Projects, machines, terminals, worktrees, command/args and ids move to
   Settings → Advanced. Local execution is automatic by default.
 - External intake channels (IM, email) remain future work after W6 and will
   reuse the webhook trigger.
 
-The current routes are Today, Automations, Teams, Workroom, Bot, Inbox, Tasks,
-Manage, Search and Settings. 今日 landed in W3 as the startup route; 自动化
-landed as a top-level destination with the host `trigger.list` projection and
-per-trigger disable/enable actions; 团队 landed as a top-level destination for
-the Team directory and cockpit, with deep links from Tasks, Inbox, Bot and
-Workroom opening it. Manage holds Projects, Bots and Machines. Inbox remains a
-page for full decision detail; unbound Decisions (including Team Plan
-approvals) now join 需要你 on 今日 and on the Team lead Bot's home, with Team
-rows deep-linking to the cockpit and Review opening the Inbox for more than two
-options.
+The current routes are Today, Automations, Teams, Workroom, Bot, Tasks,
+Manage, Search and Settings; the legacy Inbox route remains reachable for old
+deep links but has no sidebar or top-bar entry. 今日 landed in W3 as the startup
+route; 自动化 landed as a top-level destination with the host `trigger.list`
+projection and per-trigger disable/enable actions; 团队 landed as a top-level
+destination for the Team directory and cockpit, with deep links from Tasks, Bot
+and Workroom opening it. Manage holds Projects, Bots and Machines. Pending
+Decisions (including unbound Team Plan approvals) join 需要你 on 今日 and on the
+Team lead Bot's home: Team rows deep-link to the cockpit; owner-level Decisions
+and Review actions for more than two or no options open the Decision detail
+sheet over Today, a Bot home, the Workroom or a Team cockpit.
 
 ## Key screens
 
 | Screen | Spec | Draft |
 | --- | --- | --- |
-| 今日 | Three sections in the 739pt work column (需要你, 进行中, 已计划; 已关闭 appears once it has rows); 292pt rail with each Bot's state | Built (W3) from [`wireframes/today.html`](wireframes/today.html); the header shows a live summary because there is no local clock for a date. Unbound Decisions, including Team Plan approvals, join 需要你 (2026-12-19): Team rows open their cockpit, Review opens the Inbox |
+| 今日 | Three sections in the 739pt work column (需要你, 进行中, 已计划; 已关闭 appears once it has rows); 292pt rail with each Bot's state | Built (W3) from [`wireframes/today.html`](wireframes/today.html); the header shows a live summary because there is no local clock for a date. Unbound Decisions, including Team Plan approvals, join 需要你 (2026-12-19): Team rows open their cockpit; owner-level Decisions and Review actions open the 700pt Decision detail sheet |
 | 自动化 | Top-level host trigger list: title, honest host summary, rows with title, state pill, Disable on active or Enable on disabled, cadence · hint, project/workspace context, and notes for expired or un-reenableable triggers | Built: reads host `trigger.list`; Disable and Enable are RPC-backed and never optimistic. Loading, host-off, failure, empty and per-row busy/action-failure states are stated honestly |
-| 团队 | Top-level Team directory (state pill, goal, project, Workers, Lead, Open) and cockpit (Plan / Work & Review, Budget header, Handoff block, Review sheet) | Built: reads host `team.list`, `team.get` and the Plan/Handoff/Review/budget projections; Refresh reloads the directory and selected cockpit. Deep links from Tasks, Inbox, Bot and Workroom open this page instead of Manage |
+| 团队 | Top-level Team directory (state pill, goal, project, Workers, Lead, Open) and cockpit (Plan / Work & Review, Budget header, Handoff block, Review sheet) | Built: reads host `team.list`, `team.get` and the Plan/Handoff/Review/budget projections; Refresh reloads the directory and selected cockpit. Deep links from Tasks, Bot and Workroom open this page instead of Manage |
 | Bot home | Identity header (38px ink avatar, 21pt name, one-line purpose); tabs 主页 / 聊天 / Agents / 文件; work column 需要你 → 进行中 → 已计划 → 已关闭; rail 现在, 职责, 高级 (runs-on and Bot id) | Built (W2) from [`wireframes/bot-home.html`](wireframes/bot-home.html); the draft's 记忆 / 产出 sections wait for their projections, while 主页 automations read host `trigger.list` through the Bot's own Agents. Lifecycle actions live on the top-level 自动化 page; a Team-scoped Decision without a Chat appears in the lead Bot's 需要你 |
 | 一件活的进行视图 | 336pt conversation on the left; the output on the right with a header (file, saved, version, 源码 / 编辑) and an acceptance bar (人工验收: 驳回 / 要改 / 通过); the job's steps in the top bar | Built (W5, ADR-0023) from [`wireframes/work-view.html`](wireframes/work-view.html): the tracked-Task bar's 产出 opens 336pt conversation + Markdown output; header shows the file, saved/version, 编辑/预览, 存为产出 and 关闭; the acceptance bar sits in the output footer. The top-bar lifecycle step strip (Handoff / Working / Review) is shipped; Run detail evidence cards keep command output and artifact rows collapsed behind Show/Hide output (2026-12-19) |
 | 创建 Bot | + → template → name and a one-line purpose → 开始; model, agent and machine folded under Advanced | Built (W2) rather than drawn: see Creating a Bot |
@@ -263,12 +266,14 @@ Navigation (target) as the slices land.
    back to its Bot page when no Chat projection exists. The active Bot takes
    the place of the fourth row when it is older than the cut. Two Chats, four
    Bots and the three primary nav rows fit above Tools at 800pt.
-6. Secondary `工具` group: Inbox, Tasks, Manage, Search, and the quiet
-   `Workspace / 浮岛工作区` toggle for the floating workspace.
+6. Secondary `工具` group: Tasks, Manage, Search, and the quiet
+   `Workspace / 浮岛工作区` toggle for the floating workspace. Inbox is folded
+   into 今日 and Bot home 需要你.
 7. Host status and Settings at the bottom.
 
-Today, Automations, Teams, Chat, Bot, Inbox, Tasks, Manage, Search and Settings
-are the routes. There is no top-level Agents page. `New Bot` is an action, not a
+Today, Automations, Teams, Chat, Bot, Tasks, Manage, Search and Settings are
+the routes; the legacy Inbox route survives only for old deep links. There is
+no top-level Agents page. `New Bot` is an action, not a
 route: it opens the wizard over whatever page is showing. `Manage` is one
 destination with Projects, Bots and Machines tabs; Teams is a primary navigation
 row. Legacy labels map for deep links and scene selection: Home/Chat/Chats →
@@ -279,8 +284,8 @@ Teams, Automation/Automations/Triggers → Automations; `today` opens Today.
 
 - Top bar: breadcrumb (`今日`, `自动化`, `团队` (returns to the Team directory),
   `对话 / <Bot> / <Chat>`, or `工具 / <page>`), compact search field, refresh
-  where relevant, and secondary overflow actions (Inbox, Tasks, Manage,
-  Settings). Breadcrumbs are clickable and preserve back behaviour.
+  where relevant, and secondary overflow actions (Tasks, Manage, Settings).
+  Breadcrumbs are clickable and preserve back behaviour.
 - 今日 header: title, a live summary (等你 N · 进行中 N · N 个 Bot) and the
   `新建 Bot` action. The work column and the Bot rail scroll apart, each with
   its own scrollport; no date is shown because the window has no local clock.
@@ -298,8 +303,8 @@ Teams, Automation/Automations/Triggers → Automations; `today` opens Today.
 - Workroom header: Chat title, status tag, Bot identity chip (opens Bot page),
   and project/workspace/updated as secondary meta.
 - Thread: date divider, user entries, continuous assistant text, inline
-  activity, and pending Decision rows with a link to Inbox. With no Chat or
-  session, an honest empty state; no invented history.
+  activity, and pending Decision rows opening the full Decision detail sheet.
+  With no Chat or session, an honest empty state; no invented history.
 - Composer: full-height 3-line text caret, Bot-name selector, project/workspace
   name selector, attach/tools, stop when a session exists, and an ink send
   button. The visible selector values are names, never ids.
@@ -530,7 +535,6 @@ top-level navigation entry.
 
 | Destination | Content and preserved actions |
 | --- | --- |
-| Inbox | Needs you / Waiting / Handled counts and decision cards; answer, approve, retry, fail, waive and free-text actions remain. |
 | Tasks | Create task, Board, task select/cancel, runs, evidence, artifacts, diff and activity. |
 | Manage → Projects | Open project, workspace list, Files/Editor/Git/Terminal/Worktree actions, project detail with back. |
 | Manage → Bots | Bot directory: create Bot, creation policy, existing Bot rows. |
@@ -540,7 +544,11 @@ top-level navigation entry.
 
 `Manage` is one secondary route with a quiet segmented control for Projects,
 Bots and Machines. They are not peer top-level pages; Teams is now a primary
-page and no longer has a tab in Manage.
+page and no longer has a tab in Manage. The legacy `Inbox` page still renders
+Needs you / Waiting / Handled counts and decision cards with the existing
+answer, approve, retry, fail, waive and free-text actions, but no current
+navigation entry leads to it; Decisions are answered from 需要你 inline or from
+the Decision detail sheet.
 
 ## Components
 
@@ -579,7 +587,7 @@ Status is text plus a hairline in its tone, never a filled badge.
 
 - This is a presentation-layer change. Host RPC, contracts, domain model,
   event log and persistence are unchanged.
-- Existing Agent session, project, machine, workspace, Task and Inbox data
+- Existing Agent session, project, machine, workspace, Task and Decision data
   powers the workroom. The current Agent session is the single active Chat
   when no Chat projection is loaded.
 - `bot.list` and `chat.list` projections are typed seams (`BotsLoaded`,
@@ -591,7 +599,8 @@ Status is text plus a hairline in its tone, never a filled badge.
   that Bot's ledger.
 - Every existing action remains reachable: session start/send/stop/resume,
   project open/files/editor/git/terminal/worktree, machine add/probe/remove,
-  Task create/select/cancel/run, Inbox decisions, Search and Settings.
+  Task create/select/cancel/run, Decision answers (inline in 需要你 or in the
+  Decision detail sheet), Search and Settings.
 - Deep links/back behaviour stays stable through `Page::from_label` and the
   existing route labels. No new ADR is introduced for this redesign.
 
@@ -615,8 +624,8 @@ radius scale of 3/4/10/pill and control height 30.
 - The vendored Lucide subset has no `monitor`, `bot`, `inbox`, `list-checks` or
   `folder-git-2`; routes map to the closest shipped glyph: Today `sun`,
   Automations `calendar`, Teams `users`, Chat `message-circle`, Bot `users`,
-  Inbox `mail`, Tasks `list`, Manage `columns-3`, Search `search`, Settings
-  `settings`.
+  Tasks `list`, Manage `columns-3`, Search `search`, Settings `settings`; the
+  legacy Inbox page uses `mail`.
 - MoUI ships `segmented_control`, but the shell keeps its hand-painted
   `ui_choice_segment` pairs so tabs and filters match the surrounding rows
   instead of importing another control style.
@@ -643,11 +652,13 @@ the editor. The 自动化 scene uses `MONEXUS_SCENE_WORK=demo`,
 `MONEXUS_SCENE_TRIGGERS=demo` and `MONEXUS_SCENE_PAGE=automations`. The 团队
 scene uses `MONEXUS_SCENE_PAGE=teams` with `MONEXUS_SCENE_TEAM=demo` for the
 cockpit, or `MONEXUS_SCENE_TEAM=off` with `MONEXUS_SCENE_WORK=demo` for the
-empty directory.
+empty directory. The Decision detail sheet scene uses
+`MONEXUS_SCENE_WORK=demo`, `MONEXUS_SCENE_PAGE=today` and
+`MONEXUS_SCENE_DECISION=dec_scene_sites`.
 
-Acceptance renders the real desktop scenes at 1280×800 in both modes for the
-workroom, Inbox, Manage (Projects/Bots/Machines), Teams, Tasks and Settings,
-plus the Bot page. Live review also covers the owner's 1248×823 window in
+Scene review renders the real desktop scenes at 1280×800 in both modes for the
+workroom, legacy Inbox, Manage (Projects/Bots/Machines), Teams, Tasks and
+Settings, plus the Bot page and the Decision detail sheet over Today. Live review also covers the owner's 1248×823 window in
 Chinese with the same seeded state, for the workroom and Bot page in both
 modes. The screenshots
 are review artifacts, not committed assets; the exact paths from the run are

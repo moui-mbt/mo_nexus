@@ -5,7 +5,7 @@
 - 依据：ADR-0020、ADR-0021、[`design-ui.md`](design-ui.md)
 - 线框：[`wireframes/team-cockpit.html`](wireframes/team-cockpit.html)、[`wireframes/plan-approval.html`](wireframes/plan-approval.html)、[`wireframes/review-packet.html`](wireframes/review-packet.html)
 - 2026-12-12 更新：[`product-direction.md`](product-direction.md) 取代了本文的两类前提。一是以 Classic 几何和「Chat 是主表面」为前提的壳约束（§1「必须保留」的后四项、「必须拒绝」的第一项）；二是「Team 不是顶级入口」（§2 与 §13 的对应验收）。目标信息架构里「团队」是四个一级入口之一。本文的 Team 语义继续有效：Plan / Work & Review、Budget header、Handoff 阻塞、Review packet、§11 每个动作对应的 RPC、§8 的空态规则。已实现的界面保持不变，直到对应切片落地；双岛几何（224 / 1032 / 8pt / 10px）在单一皮肤里保留。W6 起 `Classic`/`Compact` 两个 preset 已合并为单皮肤，本文历史段落里的旧称只指那套纸墨石双岛几何。
-- 2026-12-19 更新：Teams 升为顶层 `Teams` 页面与侧栏一级入口（今日 · 自动化 · 团队，带已加载 Team 数）。Tasks/Inbox/Bot/Workroom 的 `Open Team` 深链直接打开顶层 Teams 页面；`Manage` 不再含 Teams tab，只保留 Projects、Bots、Machines。中文界面统一用「团队」，不再用「协作组」。本文 §2–§4 与 §13 中 `Manage → Teams`、七个顶级路由等描述是历史记录；当前行为以本节与 [`design-ui.md`](design-ui.md) 为准。
+- 2026-12-19 更新：Teams 升为顶层 `Teams` 页面与侧栏一级入口（今日 · 自动化 · 团队，带已加载 Team 数）。Tasks/Inbox/Bot/Workroom 的 `Open Team` 深链直接打开顶层 Teams 页面；`Manage` 不再含 Teams tab，只保留 Projects、Bots、Machines。中文界面统一用「团队」，不再用「协作组」。同日 Inbox 并入「今日」和 Bot 主页「需要你」：侧栏与顶栏不再有 Inbox 入口，owner 级决策与超过两个选项的 Review 打开覆盖当前页面的 700pt 决策详情 sheet（完整 detail、所有选项、自由文本回答与 Chat/Team 深链）；旧 Inbox 页面仅留作遗留深链。本文 §2–§4 与 §13 中 `Manage → Teams`、七个顶级路由等描述是历史记录；当前行为以本节与 [`design-ui.md`](design-ui.md) 为准。
 
 ## 1. 目标与硬约束
 
