@@ -425,7 +425,7 @@ test "opening a Bot asks for its scoped outputs and switching drops old rows" {
   let scene = work_test_scene()
   let research = active_bot_identity(scene)
   let (_, commands) = update_full(scene, OpenBotDetail(research.id))
-  assert_eq(commands.length(), 12)
+  assert_eq(commands.length(), 13)
   let mut asked = false
   for command in commands {
     match command {

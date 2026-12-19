@@ -567,8 +567,8 @@ fn bot_output_row(
 }
 
 ///|
-/// The rail: what the Bot is doing now, what it is for, its recent saved
-/// outputs, and — under 高级 — how it is launched.
+/// The rail: what the Bot is doing now, what it is for, its shared memory, its
+/// recent saved outputs, and — under 高级 — how it is launched.
 fn bot_home_rail(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
   let lang = model.lang
   let inner = work_rail_width() - 40.0
@@ -651,7 +651,7 @@ fn bot_home_rail(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
   content.push(
     @views.padding_edges(
       ui_ghost_small(
-        tr(lang, "View and edit", "查看和编辑"),
+        tr(lang, "View Agents", "查看智能体"),
         SelectBotTab(BotAgents),
       ),
       top=8.0,
@@ -661,6 +661,18 @@ fn bot_home_rail(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
     ),
   )
   content.push(gap)
+  for view in bot_memory_rail_views(model, bot, inner) {
+    content.push(view)
+  }
+  content.push(
+    @views.container(
+      @views.empty(),
+      width=inner,
+      height=20.0,
+      background=clear_color(),
+      padding=0.0,
+    ),
+  )
   let outputs = bot_outputs_for(model, bot)
   let recent_header : Array[@moui.View[Msg]] = [
     work_block_label(tr(lang, "Recent outputs", "最近的产出")),

@@ -118,6 +118,7 @@ fn manage_tab_from_label(value : String) -> ManageTab {
 pub(all) enum BotTab {
   BotHome
   BotChats
+  BotMemory
   BotAgents
   BotFiles
 }
@@ -127,6 +128,7 @@ pub fn BotTab::label_in(self : BotTab, lang : Lang) -> String {
   match self {
     BotHome => tr(lang, "Home", "主页")
     BotChats => tr(lang, "Chats", "聊天")
+    BotMemory => tr(lang, "Memory", "记忆")
     BotAgents => tr(lang, "Agents", "Agents")
     BotFiles => tr(lang, "Files", "文件")
   }
@@ -928,6 +930,8 @@ pub struct Model {
   task : TaskState
   /// Bot home rail: one Bot's newest saved output per Task.
   bot_outputs : BotOutputsState
+  /// Shared Bot memory rail + Memory tab (`bot.memory.read`/`write`).
+  bot_memory : BotMemoryState
   /// Creation desk route (ADR-0023); empty `task_id` keeps the Chat page.
   desk : DeskState
   /// Team Lite cockpit projection. It reads only host RPC results and keeps
@@ -1439,6 +1443,7 @@ pub fn Model::new_with_preferences(
     inbox: InboxState::new(),
     task: TaskState::new(),
     bot_outputs: BotOutputsState::new(),
+    bot_memory: BotMemoryState::new(),
     desk: DeskState::new(),
     team: match @env.get_env_var("MONEXUS_SCENE_TEAM") {
       Some(value) if value.trim() != "" && value.to_lower() != "off" =>
@@ -1465,6 +1470,7 @@ pub fn Model::new_with_preferences(
     {
       ..model,
       bot_outputs: bot_outputs_without_host(bot_id),
+      bot_memory: bot_memory_without_host(bot_id),
     }
   } else {
     model
@@ -2125,6 +2131,14 @@ pub(all) enum Msg {
   /// A Bot home rail loads that Bot's newest saved output per Task.
   BotRecentOutputsLoaded(String, Array[@contracts.ArtifactRecord])
   BotRecentOutputsError(String, String)
+  /// Shared Bot memory (`bot.memory.read`/`write`, ADR-0017 §5.1).
+  BotMemoryLoaded(String, @contracts.BotMemoryReadResult)
+  BotMemoryReadError(String, String)
+  BotMemoryDraft(String)
+  BotMemorySave
+  BotMemoryRefresh
+  BotMemorySaved(String, @contracts.BotMemoryWriteResult)
+  BotMemoryWriteError(String, String)
   TaskSelect(String)
   TaskTeamFilter(String)
   TaskCancelNow(String)
@@ -2348,6 +2362,9 @@ pub(all) enum MachineCommand {
   /// `artifact.recent` with `bot_id`: newest saved output per Task for one
   /// Bot home rail.
   BotRecentOutputs(String)
+  /// `bot.memory.read` / `bot.memory.write`: one Bot's shared MEMORY.md.
+  BotMemoryRead(String)
+  BotMemoryWrite(String, String, String)
   TaskCreate(String, String, String, String)
   /// ADR-0022: create a chat Task from the composer text, then send it.
   ChatHandoff(String, String, String)
@@ -3773,11 +3790,15 @@ fn open_bot_page(
     TeamList,
   ]
   let projected = bot_projection_exists(model, target_bot)
+  let memory_tab = tab == BotHome || tab == BotMemory
   if projected {
     commands.push(BotAgentList(target_bot))
     commands.push(TriggerList)
     if tab == BotHome {
       commands.push(BotRecentOutputs(target_bot))
+    }
+    if memory_tab {
+      commands.push(BotMemoryRead(target_bot))
     }
   }
   let bot_outputs = if tab == BotHome {
@@ -3789,6 +3810,15 @@ fn open_bot_page(
   } else {
     model.bot_outputs
   }
+  let bot_memory = if memory_tab {
+    if projected {
+      bot_memory_begin(model, target_bot)
+    } else {
+      bot_memory_without_host(target_bot)
+    }
+  } else {
+    model.bot_memory
+  }
   (
     {
       ..model,
@@ -3796,6 +3826,7 @@ fn open_bot_page(
       bot_tab: tab,
       selected_bot: target_bot,
       bot_outputs,
+      bot_memory,
       bot_work_open: "",
       bot_agent_manage: false,
       bot_comment_note: "",
@@ -4487,12 +4518,22 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
       } else {
         model.bot_outputs
       }
+      let bot_memory = if page == BotDetail {
+        if bot_projected {
+          bot_memory_begin(model, bot_target)
+        } else {
+          bot_memory_without_host(bot_target)
+        }
+      } else {
+        model.bot_memory
+      }
       (
         {
           ..model,
           page,
           selected_bot: bot_target,
           bot_outputs,
+          bot_memory,
           desk: if page == Workroom { model.desk } else { DeskState::new() },
           route_target: match page {
             Workroom =>
@@ -4558,6 +4599,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
             ]
             if bot_projected {
               commands.push(BotRecentOutputs(bot_target))
+              commands.push(BotMemoryRead(bot_target))
             }
             commands
           }
@@ -4638,11 +4680,17 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
             commands.push(BotAgentList(bot_id))
             commands.push(TriggerList)
             commands.push(BotRecentOutputs(bot_id))
+            commands.push(BotMemoryRead(bot_id))
           }
           let bot_outputs = if projected {
             bot_outputs_begin(model, bot_id)
           } else {
             bot_outputs_without_host(bot_id)
+          }
+          let bot_memory = if projected {
+            bot_memory_begin(model, bot_id)
+          } else {
+            bot_memory_without_host(bot_id)
           }
           (
             {
@@ -4651,6 +4699,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
               bot_tab: BotHome,
               selected_bot: bot_id,
               bot_outputs,
+              bot_memory,
               composing_new_chat: false,
               route_target: RouteBot(bot_id),
               hover_row: "",
@@ -5032,8 +5081,12 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
         BotChats => [ChatList("", "")]
         _ => none
       }
+      let memory_tab = tab == BotHome || tab == BotMemory
       if tab == BotHome && projected {
         commands.push(BotRecentOutputs(target_bot))
+      }
+      if memory_tab && projected {
+        commands.push(BotMemoryRead(target_bot))
       }
       let bot_outputs = if tab == BotHome {
         if projected {
@@ -5044,6 +5097,15 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
       } else {
         model.bot_outputs
       }
+      let bot_memory = if memory_tab {
+        if projected {
+          bot_memory_begin(model, target_bot)
+        } else {
+          bot_memory_without_host(target_bot)
+        }
+      } else {
+        model.bot_memory
+      }
       (
         {
           ..model,
@@ -5051,6 +5113,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           bot_tab: tab,
           selected_bot: target_bot,
           bot_outputs,
+          bot_memory,
           bot_agent_manage: false,
           route_target: RouteBot(target_bot),
           scroll_epoch: model.scroll_epoch + 1,
@@ -5175,6 +5238,17 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
       } else {
         model.bot_outputs
       }
+      let bot_memory_tab = page == BotDetail &&
+        (bot_tab == BotHome || bot_tab == BotMemory)
+      let bot_memory = if bot_memory_tab {
+        if bot_projection_exists(loaded_model, selected_bot) {
+          bot_memory_begin(loaded_model, selected_bot)
+        } else {
+          bot_memory_without_host(selected_bot)
+        }
+      } else {
+        model.bot_memory
+      }
       (
         {
           ..loaded_model,
@@ -5188,6 +5262,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
             model.chat_draft
           },
           bot_outputs,
+          bot_memory,
         },
         {
           let commands = bot_agent_list_commands(loaded_model, selected_bot)
@@ -5195,6 +5270,9 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
             commands.push(TriggerList)
             if bot_home {
               commands.push(BotRecentOutputs(selected_bot))
+            }
+            if bot_memory_tab {
+              commands.push(BotMemoryRead(selected_bot))
             }
           }
           commands
@@ -7362,6 +7440,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
             commands.push(BotAgentList(selected_bot))
             commands.push(TriggerList)
             commands.push(BotRecentOutputs(selected_bot))
+            commands.push(BotMemoryRead(selected_bot))
           }
           commands
         }
@@ -7379,6 +7458,15 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           }
         _ => model.bot_outputs
       }
+      let bot_memory = match target {
+        RouteBot(_) =>
+          if bot_projection_exists(model, selected_bot) {
+            bot_memory_begin(model, selected_bot)
+          } else {
+            bot_memory_without_host(selected_bot)
+          }
+        _ => model.bot_memory
+      }
       (
         {
           ..model,
@@ -7390,6 +7478,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           selected_chat,
           selected_bot,
           bot_outputs,
+          bot_memory,
           project: { ..model.project, selected_project, },
           composing_new_chat: false,
           chat_get_chat: match target {
@@ -7530,6 +7619,20 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
         }
         if bot_projection_exists(model, selected) {
           commands.push(BotRecentOutputs(selected))
+        }
+      }
+      // A Bot memory write refreshes the open Memory tab/rail too, scoped to
+      // the selected Bot so another Bot's write never lands in this editor.
+      if event_type.has_prefix("bot.memory.") &&
+        model.page == BotDetail &&
+        (model.bot_tab == BotHome || model.bot_tab == BotMemory) {
+        let selected = if model.selected_bot != "" {
+          model.selected_bot
+        } else {
+          active_bot_identity(model).id
+        }
+        if bot_projection_exists(model, selected) {
+          commands.push(BotMemoryRead(selected))
         }
       }
       ({ ..model, host, }, commands)
@@ -9762,6 +9865,17 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
       } else {
         (model, none)
       }
+    BotMemoryLoaded(bot_id, result) =>
+      bot_memory_loaded_update(model, bot_id, result)
+    BotMemoryReadError(bot_id, message) =>
+      bot_memory_read_error_update(model, bot_id, message)
+    BotMemoryDraft(text) => bot_memory_draft_update(model, text)
+    BotMemorySave => bot_memory_save_update(model)
+    BotMemoryRefresh => bot_memory_refresh_update(model)
+    BotMemorySaved(bot_id, result) =>
+      bot_memory_saved_update(model, bot_id, result)
+    BotMemoryWriteError(bot_id, message) =>
+      bot_memory_write_error_update(model, bot_id, message)
     TaskSelect(task_id) =>
       (
         {

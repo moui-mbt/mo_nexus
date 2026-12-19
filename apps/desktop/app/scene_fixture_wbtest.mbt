@@ -17,6 +17,7 @@ fn scene_fixture_env_off() -> Unit {
     "MONEXUS_SCENE_TEAM",
     "MONEXUS_SCENE_CHAT",
     "MONEXUS_SCENE_WORK",
+    "MONEXUS_SCENE_BOT_TAB",
     "MONEXUS_SCENE_DESK",
     "MONEXUS_SCENE_DESK_EDIT",
     "MONEXUS_SCENE_TRIGGERS",
@@ -47,8 +48,12 @@ fn scene_fixture_has_loading_placeholder(
   harness.has_text("正在从主机加载自动化...") ||
   harness.has_text("Loading this Bot's Agents to match its automations...") ||
   harness.has_text("正在加载这个 Bot 的智能体以匹配自动化...") ||
-  harness.has_text("Loading recent outputs...") ||
-  harness.has_text("正在加载最近的产出...")
+    harness.has_text("Loading recent outputs...") ||
+    harness.has_text("正在加载最近的产出...") ||
+    harness.has_text("Loading shared memory...") ||
+    harness.has_text("正在加载共享记忆...") ||
+    harness.has_text("Loading shared memory from the host...") ||
+    harness.has_text("正在从主机加载共享记忆...")
 }
 
 ///|
@@ -68,6 +73,11 @@ test "the work scene is loaded and paints no loading placeholders" {
   assert_eq(model.bot_outputs.bot_id, "bot_scene_research")
   assert_eq(model.bot_outputs.error, "")
   assert_eq(model.bot_outputs.outputs.length(), 1)
+  assert_true(model.bot_memory.loaded)
+  assert_eq(model.bot_memory.bot_id, "bot_scene_research")
+  assert_eq(model.bot_memory.error, "")
+  assert_eq(bot_memory_entries(model.bot_memory.content).length(), 3)
+  assert_true(model.bot_memory.content.contains("晨报只列有变化的 5 家"))
   assert_true(model.triggers_loaded)
   assert_eq(model.triggers.length(), 0)
   assert_eq(model.chat_workspace_id, "wsp_scene")
@@ -133,8 +143,34 @@ test "the standalone Bot scene settles its project, membership and Teams loads" 
   assert_true(model.project.workspaces_loaded)
   assert_true(model.project_memberships_loaded)
   assert_true(model.team.teams_loaded)
+  assert_true(model.bot_memory.loaded)
+  assert_eq(model.bot_memory.error, "")
   let harness = work_test_harness(model)
   assert_false(scene_fixture_has_loading_placeholder(harness))
+}
+
+///|
+test "the Bot Memory tab scene paints the loaded editor without placeholders" {
+  scene_fixture_env_off()
+  @env.set_env_var("MONEXUS_LANG", "zh")
+  @env.set_env_var("MONEXUS_SCENE_WORK", "demo")
+  @env.set_env_var("MONEXUS_SCENE_PAGE", "bot")
+  @env.set_env_var("MONEXUS_SCENE_BOT_TAB", "memory")
+  defer @env.unset_env_var("MONEXUS_LANG")
+  defer @env.unset_env_var("MONEXUS_SCENE_WORK")
+  defer @env.unset_env_var("MONEXUS_SCENE_PAGE")
+  defer @env.unset_env_var("MONEXUS_SCENE_BOT_TAB")
+  let model = scene_work_model(Model::new())
+  assert_true(model.page == BotDetail)
+  assert_true(model.bot_tab == BotMemory)
+  assert_true(model.bot_memory.loaded)
+  assert_eq(model.bot_memory.error, "")
+  assert_true(model.bot_memory.draft == model.bot_memory.content)
+  let harness = work_test_harness(model)
+  assert_false(scene_fixture_has_loading_placeholder(harness))
+  assert_true(harness.has_text("记忆"))
+  assert_true(harness.has_text("保存记忆"))
+  assert_true(harness.has_text("刷新"))
 }
 
 ///|

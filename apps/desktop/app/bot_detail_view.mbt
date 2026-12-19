@@ -1585,6 +1585,7 @@ fn bot_detail_body(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
   match model.bot_tab {
     BotHome => bot_home(model, bot)
     BotChats => bot_chats_tab(model, bot)
+    BotMemory => bot_memory_tab(model, bot)
     BotAgents => bot_agents_tab(model)
     BotFiles => bot_files_tab(model, bot)
   }
@@ -1715,12 +1716,19 @@ fn bot_detail_page(model : Model) -> @moui.View[Msg] {
     background=clear_color(),
     padding=0.0,
   )
+  let memory = bot_memory_for(model, bot)
+  let memory_count = if memory.loaded && memory.error == "" && !bot.is_fallback {
+    bot_memory_entries(memory.content).length().to_string()
+  } else {
+    ""
+  }
   let tabs = @views.container(
     @views.padding_edges(
       @views.row(
         [
           bot_tab(model, BotHome, (running + needs + planned).to_string()),
           bot_tab(model, BotChats, chats.length().to_string()),
+          bot_tab(model, BotMemory, memory_count),
           bot_tab(
             model,
             BotAgents,

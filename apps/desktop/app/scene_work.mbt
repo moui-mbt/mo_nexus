@@ -363,6 +363,26 @@ fn scene_work_model(model : Model) -> Model {
     model,
     BotRecentOutputsLoaded(research.id, [snapshot_output]),
   )
+  let memory_text = "# Shared Bot memory\n\n- 对比表默认按价格从低到高排\n- 付费墙后的价格标「需登录」，不估算\n- 晨报只列有变化的 5 家\n"
+  let model = update(
+    model,
+    BotMemoryLoaded(
+      research.id,
+      @contracts.BotMemoryReadResult::{
+        bot_id: research.id,
+        content: memory_text,
+        bytes: memory_text.length(),
+        digest: "fnv-scene-memory",
+      },
+    ),
+  )
+  // A Memory-tab screenshot opens the editor on the same Bot instead of the
+  // Home rail; the seeded memory is already loaded, so it paints the editor
+  // rather than a loading message.
+  let model = match @env.get_env_var("MONEXUS_SCENE_BOT_TAB") {
+    Some(value) if value.to_lower() == "memory" => update(model, SelectBotTab(BotMemory))
+    _ => model
+  }
   // The Bot home is the fixture's default, but a page scene such as
   // `MONEXUS_SCENE_PAGE=today` keeps the page it asked for. A Tasks scene
   // opens the chat handoff so its acceptance block is drawn.

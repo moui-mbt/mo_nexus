@@ -72,6 +72,8 @@ fn machine_notice(command : MachineCommand, detail : String) -> String {
     TaskRefresh(_) => detail
     RecentOutputs => "recent outputs loaded"
     BotRecentOutputs(bot_id) => "recent outputs for " + bot_id
+    BotMemoryRead(bot_id) => "memory loaded: " + bot_id
+    BotMemoryWrite(bot_id, _, _) => "memory saved: " + bot_id
     TaskCreate(title, _, _, _) => "task created: " + title
     ChatHandoff(_, title, _) => "chat task created: " + title
     TaskReviewRpc(_, outcome, _, _, _) => "task reviewed: " + outcome
@@ -1917,6 +1919,52 @@ async fn execute_machine_command(
           }
         Err(message) =>
           dispatch(BotRecentOutputsError(bot_id, "artifact.recent: " + message))
+      }
+    }
+    BotMemoryRead(bot_id) => {
+      let id = request_id("cmd")
+      match
+        client.call_json(
+          id,
+          @contracts.METHOD_BOT_MEMORY_READ,
+          @contracts.bot_memory_read_params(id, bot_id),
+        ) {
+        Ok(json) =>
+          match @contracts.bot_memory_read_from_result(json) {
+            Ok(result) => dispatch(BotMemoryLoaded(bot_id, result))
+            Err(message) =>
+              dispatch(
+                BotMemoryReadError(bot_id, "bot.memory.read: " + message),
+              )
+          }
+        Err(message) =>
+          dispatch(BotMemoryReadError(bot_id, "bot.memory.read: " + message))
+      }
+    }
+    BotMemoryWrite(bot_id, content, base_digest) => {
+      let id = request_id("cmd")
+      match
+        client.call_json(
+          id,
+          @contracts.METHOD_BOT_MEMORY_WRITE,
+          @contracts.bot_memory_write_params(
+            id,
+            bot_id,
+            content,
+            base_digest=base_digest,
+            actor="owner",
+          ),
+        ) {
+        Ok(json) =>
+          match @contracts.bot_memory_write_from_result(json) {
+            Ok(result) => dispatch(BotMemorySaved(bot_id, result))
+            Err(message) =>
+              dispatch(
+                BotMemoryWriteError(bot_id, "bot.memory.write: " + message),
+              )
+          }
+        Err(message) =>
+          dispatch(BotMemoryWriteError(bot_id, "bot.memory.write: " + message))
       }
     }
     TaskCreate(title, goal, workspace_id, verify_text) => {

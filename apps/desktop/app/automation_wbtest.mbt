@@ -615,7 +615,7 @@ test "opening a Bot asks the host for its trigger projection" {
       _ => ()
     }
   }
-  assert_eq(commands.length(), 12)
+  assert_eq(commands.length(), 13)
   assert_true(asked_triggers)
   assert_true(asked_agents)
   let (_, routed) = update_full(scene, RouteArrived(RouteBot(research.id)))
