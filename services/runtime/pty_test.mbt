@@ -534,10 +534,11 @@ async test "pty transcript and events redact secret-named env values" {
       Err(error) => fail("pty open failed: " + error.message)
     }
     assert_true(outcome.is_new())
-    let waited = match executor.pty_wait("sess-redact") {
+    let waited = match executor.pty_wait("sess-redact", timeout_ms=15_000) {
       Ok(value) => value
       Err(error) => fail("pty wait failed: " + error.message)
     }
+    assert_true(!waited.timed_out)
     assert_true(waited.success)
     let transcript = pty_read_log_all(executor, "sess-redact")
     assert_true(transcript.contains("[redacted]"))
@@ -577,10 +578,12 @@ async test "ack and restart do not redeliver pty events" {
       "req-ack",
       ["/bin/sh", "-c", "printf 'ack-output\\n'"],
     )
-    let _ = match executor.pty_wait("sess-ack") {
+    let waited = match executor.pty_wait("sess-ack", timeout_ms=15_000) {
       Ok(value) => value
       Err(error) => fail("pty wait failed: " + error.message)
     }
+    assert_true(!waited.timed_out)
+    assert_true(waited.success)
     let events = pty_events_for(executor, "sess-ack")
     assert_true(events.length() > 0)
     let last_seq = events[events.length() - 1].seq
