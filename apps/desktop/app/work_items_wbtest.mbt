@@ -23,6 +23,28 @@ fn work_test_scene() -> Model {
 }
 
 ///|
+/// The Needs you row an unbound Decision produces on 今日.
+fn work_test_decision_item(
+  model : Model,
+  decision : @contracts.DecisionRecord,
+) -> WorkItem raise {
+  let scoped = {
+    ..model,
+    inbox: { ..model.inbox, decisions: [decision] },
+  }
+  let found : Array[WorkItem] = []
+  for item in work_items_in_group(work_today_items(scoped), NeedsYou) {
+    if item.kind == "decision" {
+      found.push(item)
+    }
+  }
+  if found.is_empty() {
+    fail("Decision did not join 今日 Needs you")
+  }
+  found[0]
+}
+
+///|
 test "the feed sorts each source into the group the owner expects" {
   let model = work_test_scene()
   let items = work_bot_items(model, active_bot_identity(model))
@@ -215,6 +237,118 @@ test "the rail shows what runs now and keeps the id under Advanced" {
   assert_true(harness.has_text("Now"))
   assert_true(harness.has_text("Advanced"))
   assert_true(harness.has_text("Bot ID"))
+}
+
+///|
+test "an unbound Team Decision joins Today and its lead Bot's Needs you feed" {
+  let state = scene_team_state("demo")
+  let decision = if state.decisions.is_empty() {
+    fail("scene Team Decision missing")
+  } else {
+    state.decisions[0]
+  }
+  let model = {
+    ..Model::new(),
+    bots: scene_team_bots(),
+    bots_loaded: true,
+    team: state,
+    inbox: { ..InboxState::new(), decisions: [decision] },
+  }
+  let today = work_items_in_group(work_today_items(model), NeedsYou)
+  assert_eq(today.length(), 1)
+  let item = today[0]
+  assert_eq(item.kind, "decision")
+  assert_eq(item.id, "decision:dec_scene_plan")
+  assert_eq(item.decision.map(record => record.id), Some("dec_scene_plan"))
+  assert_eq(item.bot_id, "bot_scene_lead")
+  assert_eq(item.chat_id, "")
+  assert_eq(item.detail, "Team Fix CI")
+  assert_eq(item.team_id, "tm_scene")
+  assert_eq(item.plan_id, "pln_scene")
+  assert_eq(item.decision_kind, @contracts.DECISION_KIND_PLAN_APPROVAL)
+  assert_eq(work_row_detail(model, item, true), "Planner · Team Fix CI")
+  // The lead Bot's home carries the Team Plan approval; a worker's does not.
+  let lead = bot_identity_for(model, scene_team_bots()[0])
+  let worker = bot_identity_for(model, scene_team_bots()[1])
+  assert_eq(work_items_count(work_bot_items(model, lead), NeedsYou), 1)
+  assert_eq(work_items_count(work_bot_items(model, worker), NeedsYou), 0)
+  // Chinese names the Team as 团队, not raw Team.
+  let zh = update(model, SetLanguage(Chinese))
+  let zh_item = work_items_in_group(work_today_items(zh), NeedsYou)[0]
+  assert_eq(zh_item.detail, "团队 Fix CI")
+}
+
+///|
+test "unbound Decisions route to their Team cockpit or the Inbox" {
+  let model = work_test_scene()
+  let plan_decision = @contracts.DecisionRecord::new(
+    id="dec_plan",
+    kind=@contracts.DECISION_KIND_PLAN_APPROVAL,
+    title="Approve Plan",
+    detail="",
+    session_id="",
+    agent_id="",
+    options=[],
+    created_at="2026-12-12T10:00:00Z",
+  ).with_team_scope(team_id="tm_scene", plan_id="pln_scene", plan_hash="sha256:x")
+  let item = work_test_decision_item(model, plan_decision)
+  match work_open_msg(item, SelectPage(Tasks)) {
+    TeamOpenNow(team_id, tab, review, plan_id) => {
+      assert_eq(team_id, "tm_scene")
+      assert_true(tab == TeamPlan)
+      assert_false(review)
+      assert_eq(plan_id, "pln_scene")
+    }
+    _ => fail("expected Team Plan cockpit")
+  }
+  let review_item = work_test_decision_item(
+    model,
+    { ..plan_decision, kind: @contracts.DECISION_KIND_REVIEW },
+  )
+  match work_open_msg(review_item, SelectPage(Tasks)) {
+    TeamOpenNow(team_id, tab, review, plan_id) => {
+      assert_eq(team_id, "tm_scene")
+      assert_true(tab == TeamWorkReview)
+      assert_true(review)
+      assert_eq(plan_id, "pln_scene")
+    }
+    _ => fail("expected Team Work & Review cockpit")
+  }
+  let owner_item = work_test_decision_item(
+    model,
+    { ..plan_decision, team_id: "", plan_id: "", plan_hash: "", review_hash: "" },
+  )
+  match work_open_msg(owner_item, SelectPage(Tasks)) {
+    SelectPage(Inbox) => ()
+    _ => fail("expected the Inbox for an unbound owner-level Decision")
+  }
+}
+
+///|
+test "Today shows a Team Plan Decision and routes its row and Review action" {
+  let state = scene_team_state("demo")
+  let decision = state.decisions[0]
+  let model = {
+    ..Model::new(),
+    page: Today,
+    bots: scene_team_bots(),
+    bots_loaded: true,
+    team: state,
+    inbox: { ..InboxState::new(), decisions: [decision] },
+  }
+  let harness = work_test_harness(model)
+  assert_true(harness.has_text("Approve Plan v2: Fix CI"))
+  assert_true(harness.has_text("Planner · Team Fix CI"))
+  assert_true(harness.has_text("Review"))
+  // The row opens the Team cockpit on the Plan tab.
+  harness.tap_text("Approve Plan v2: Fix CI")
+  assert_true(harness.has_text("Teams / Fix CI"))
+  assert_true(harness.has_text("Plan"))
+  // Review spells the whole Decision out in the Inbox.
+  let review_harness = work_test_harness(model)
+  review_harness.tap_text("Review")
+  assert_true(review_harness.has_text("Approvals"))
+  assert_true(review_harness.has_text("Approve Plan v2: Fix CI"))
 }
 
 ///|

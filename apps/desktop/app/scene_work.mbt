@@ -462,9 +462,17 @@ fn scene_work_model(model : Model) -> Model {
     _ => []
   }
   let model = update(model, TriggersLoaded(triggers, 1_797_069_600_000L))
+  // A real window loads every waiting Decision through `decision.list`; the
+  // scene starts from the Chat Decision and includes any Team Decision the
+  // Team fixture holds, so Today and Bot homes show Team Plan approvals too.
+  let inbox_decisions = model.inbox.decisions.copy()
+  inbox_decisions.push(decision)
+  for team_decision in model.team.decisions {
+    inbox_decisions.push(team_decision)
+  }
   {
     ..model,
     team: { ..model.team, teams_loaded: true, teams_error: "" },
-    inbox: { ..model.inbox, decisions: [decision] },
+    inbox: { ..model.inbox, decisions: inbox_decisions },
   }
 }

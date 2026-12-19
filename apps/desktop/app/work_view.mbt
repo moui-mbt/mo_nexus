@@ -98,8 +98,42 @@ fn work_row_detail(
 }
 
 ///|
-/// One row. A tap opens the Chat the row comes from; a Task goes where its
-/// page sends it (`task_msg`).
+/// Where a tap on an unbound Decision goes. A Team-scoped Decision opens its
+/// Team cockpit on the tab that holds it: Plan approval on Plan, a Review or
+/// other Team Decision on Work & Review. A Decision with no Team has no
+/// cockpit, so the Inbox is where it is spelled out.
+fn work_unbound_decision_msg(item : WorkItem) -> Msg {
+  match item.decision_kind {
+    @contracts.DECISION_KIND_PLAN_APPROVAL =>
+      TeamOpenNow(item.team_id, TeamPlan, false, item.plan_id)
+    @contracts.DECISION_KIND_REVIEW =>
+      TeamOpenNow(item.team_id, TeamWorkReview, true, item.plan_id)
+    _ => TeamOpenNow(item.team_id, TeamWorkReview, false, item.plan_id)
+  }
+}
+
+///|
+/// Where a row tap goes: the Chat it comes from, the Team cockpit for an
+/// unbound Team Decision, the Inbox for an owner-level Decision, or the Task
+/// page for a Task (`task_msg`).
+fn work_open_msg(item : WorkItem, task_msg : Msg) -> Msg {
+  if item.chat_id != "" {
+    SelectChat(item.chat_id)
+  } else if item.kind == "decision" {
+    if item.team_id != "" {
+      work_unbound_decision_msg(item)
+    } else {
+      SelectPage(Inbox)
+    }
+  } else {
+    task_msg
+  }
+}
+
+///|
+/// One row. A tap opens the Chat the row comes from; an unbound Decision goes
+/// to its Team cockpit or the Inbox; a Task goes where its page sends it
+/// (`task_msg`).
 fn work_row(
   model : Model,
   item : WorkItem,
@@ -177,7 +211,7 @@ fn work_row(
     },
     padding=0.0,
   )
-  .on_tap(if item.chat_id != "" { SelectChat(item.chat_id) } else { task_msg })
+  .on_tap(work_open_msg(item, task_msg))
   .on_hover(fn(over) { HoverRow(hover_key, over) })
   .cursor(@core.CursorStyle::Icon(@core.CursorIcon::CursorPointer))
   .accessibility_label(item.title)

@@ -203,7 +203,12 @@ bottom.
   this week's numbers. No charts. W3 ships the feed and the Bot rail; 最近的
   产出 and 本周 wait until the host projects them.
 - Bots are listed in the sidebar; selecting one opens its Bot home.
-- The Inbox merges into 需要你 on 今日 and on each Bot home.
+- Pending Decisions merge into 需要你 on 今日 and on each Bot home. Unbound
+  Decisions with no Chat — Team Plan approvals and owner-level approvals — now
+  join the feed too: a Team row opens its cockpit (Plan for plan approvals,
+  Work & Review for Review decisions), and Review opens the full Inbox card
+  when a Decision has more than two options. The Inbox page remains for full
+  decision detail and actions.
 - Projects, machines, terminals, worktrees, command/args and ids move to
   Settings → Advanced. Local execution is automatic by default.
 - External intake channels (IM, email) remain future work after W6 and will
@@ -215,16 +220,19 @@ landed as a top-level destination with the host `trigger.list` projection and
 per-trigger disable/enable actions; 团队 landed as a top-level destination for
 the Team directory and cockpit, with deep links from Tasks, Inbox, Bot and
 Workroom opening it. Manage holds Projects, Bots and Machines. Inbox remains a
-page for now; folding it into 需要你 is future work.
+page for full decision detail; unbound Decisions (including Team Plan
+approvals) now join 需要你 on 今日 and on the Team lead Bot's home, with Team
+rows deep-linking to the cockpit and Review opening the Inbox for more than two
+options.
 
 ## Key screens
 
 | Screen | Spec | Draft |
 | --- | --- | --- |
-| 今日 | Three sections in the 739pt work column (需要你, 进行中, 已计划; 已关闭 appears once it has rows); 292pt rail with each Bot's state | Built (W3) from [`wireframes/today.html`](wireframes/today.html); the header shows a live summary because there is no local clock for a date |
+| 今日 | Three sections in the 739pt work column (需要你, 进行中, 已计划; 已关闭 appears once it has rows); 292pt rail with each Bot's state | Built (W3) from [`wireframes/today.html`](wireframes/today.html); the header shows a live summary because there is no local clock for a date. Unbound Decisions, including Team Plan approvals, join 需要你 (2026-12-19): Team rows open their cockpit, Review opens the Inbox |
 | 自动化 | Top-level host trigger list: title, honest host summary, rows with title, state pill, Disable on active or Enable on disabled, cadence · hint, project/workspace context, and notes for expired or un-reenableable triggers | Built: reads host `trigger.list`; Disable and Enable are RPC-backed and never optimistic. Loading, host-off, failure, empty and per-row busy/action-failure states are stated honestly |
 | 团队 | Top-level Team directory (state pill, goal, project, Workers, Lead, Open) and cockpit (Plan / Work & Review, Budget header, Handoff block, Review sheet) | Built: reads host `team.list`, `team.get` and the Plan/Handoff/Review/budget projections; Refresh reloads the directory and selected cockpit. Deep links from Tasks, Inbox, Bot and Workroom open this page instead of Manage |
-| Bot home | Identity header (38px ink avatar, 21pt name, one-line purpose); tabs 主页 / 聊天 / Agents / 文件; work column 需要你 → 进行中 → 已计划 → 已关闭; rail 现在, 职责, 高级 (runs-on and Bot id) | Built (W2) from [`wireframes/bot-home.html`](wireframes/bot-home.html); the draft's 记忆 / 产出 sections wait for their projections, while 主页 automations read host `trigger.list` through the Bot's own Agents. Lifecycle actions live on the top-level 自动化 page |
+| Bot home | Identity header (38px ink avatar, 21pt name, one-line purpose); tabs 主页 / 聊天 / Agents / 文件; work column 需要你 → 进行中 → 已计划 → 已关闭; rail 现在, 职责, 高级 (runs-on and Bot id) | Built (W2) from [`wireframes/bot-home.html`](wireframes/bot-home.html); the draft's 记忆 / 产出 sections wait for their projections, while 主页 automations read host `trigger.list` through the Bot's own Agents. Lifecycle actions live on the top-level 自动化 page; a Team-scoped Decision without a Chat appears in the lead Bot's 需要你 |
 | 一件活的进行视图 | 336pt conversation on the left; the output on the right with a header (file, saved, version, 源码 / 编辑) and an acceptance bar (人工验收: 驳回 / 要改 / 通过); the job's steps in the top bar | Built (W5, ADR-0023) from [`wireframes/work-view.html`](wireframes/work-view.html): the tracked-Task bar's 产出 opens 336pt conversation + Markdown output; header shows the file, saved/version, 编辑/预览, 存为产出 and 关闭; the acceptance bar sits in the output footer. The top-bar step strip and evidence folding are still open |
 | 创建 Bot | + → template → name and a one-line purpose → 开始; model, agent and machine folded under Advanced | Built (W2) rather than drawn: see Creating a Bot |
 | 审阅与验收 | Output preview at 60%; acceptance points, the Bot's own summary and evidence (command results collapsed); 通过 / 要改 / 驳回, the last two need a reason | 聊天验收条与 Task 详情（W4，ADR-0022），以及创作台产出预览 + 页脚验收条（W5，ADR-0023）已实现；通过 / 要改 / 驳回，后两者要求理由。Bot 自述总结与证据折叠仍待做 |

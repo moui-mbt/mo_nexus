@@ -242,7 +242,7 @@ Inbox Needs you 的排序（高到低）：
 6. `handoff` 阻塞下游；
 7. 80% 预算警告。
 
-每行最多 2 个内联动作；其余进 Review/Plan 详情。`waiting` 和 `handled` 分桶沿用现有 Inbox。没有事项时显示一行 `没有需要你处理的事项`，不显示假计数。
+每行最多 2 个内联动作；其余进 Review/Plan 详情。`waiting` 和 `handled` 分桶沿用现有 Inbox。没有事项时显示一行 `没有需要你处理的事项`，不显示假计数。无 Chat 的 Team Decision 同时并入「今日」与 Team lead Bot 首页的「需要你」：点击行打开对应 Team cockpit（Plan 审批进 Plan，Review 进 Work & Review），超过两个选项的 Review 进入 Inbox 完整卡片（2026-12-19）。
 
 ## 8. 状态、空态与错误
 

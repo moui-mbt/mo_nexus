@@ -37,6 +37,12 @@ pub(all) struct WorkItem {
   updated_at : String
   /// The Decision behind a 需要你 row, for its inline answers.
   decision : @contracts.DecisionRecord?
+  /// Team a Decision is scoped to; empty for a Bot/Chat decision.
+  team_id : String
+  /// Plan referenced by a Team Decision; empty otherwise.
+  plan_id : String
+  /// Decision kind, for routing a Team Decision to Plan or Review.
+  decision_kind : String
 }
 
 ///|
@@ -67,10 +73,12 @@ fn work_push_sorted(items : Array[WorkItem], item : WorkItem) -> Unit {
 }
 
 ///|
+/// Name of a loaded Bot; empty when the Bot is not loaded, so a row never
+/// claims a name the host did not give it.
 fn work_bot_name(model : Model, bot_id : String) -> String {
   match bot_by_id(model.bots, bot_id) {
     Some(record) => bot_name(record)
-    None => tr(model.lang, "MoNexus", "MoNexus")
+    None => ""
   }
 }
 
@@ -128,6 +136,9 @@ fn work_session_item(
     status: state,
     updated_at: chat.updated_at,
     decision: None,
+    team_id: "",
+    plan_id: "",
+    decision_kind: "",
   }
 }
 
@@ -165,6 +176,48 @@ fn work_broken_session_item(
 }
 
 ///|
+/// Team context for a Team-scoped Decision, in the owner's language. A Team
+/// that is not loaded is named honestly rather than shown as a raw id.
+fn work_team_detail(model : Model, team_id : String) -> String {
+  match team_by_id(model.team.teams, team_id) {
+    Some(team) => tr(model.lang, "Team ", "团队 ") + team.name
+    None =>
+      if model.team.teams_loaded {
+        tr(model.lang, "Team not loaded", "团队未加载")
+      } else {
+        tr(model.lang, "Team loading...", "团队加载中...")
+      }
+  }
+}
+
+///|
+/// The Bot an unbound Decision belongs with. A Team Decision belongs to the
+/// Team's lead Bot; a Decision raised by an Agent falls back to that Agent's
+/// Bot. An owner-level Decision with neither has no Bot and still appears on
+/// 今日.
+fn work_decision_owner_bot(
+  model : Model,
+  record : @contracts.DecisionRecord,
+) -> String {
+  if record.team_id != "" {
+    match team_by_id(model.team.teams, record.team_id) {
+      Some(team) => return team.lead_bot_id
+      None => ()
+    }
+  }
+  if record.agent_id != "" {
+    match agent_record_by_id(model.bot_agents, record.agent_id) {
+      Some(agent) =>
+        if agent.bot_id != "" {
+          return agent.bot_id
+        }
+      None => ()
+    }
+  }
+  ""
+}
+
+///|
 /// The feed for one Bot, or for every Bot when `bot_id` is empty. Tasks join
 /// through `task_items` so the two pages share one rule per source.
 fn work_items_for(
@@ -176,14 +229,55 @@ fn work_items_for(
   let items : Array[WorkItem] = []
   // Every Bot when `bot_id` is empty, otherwise only that Bot.
   let in_scope = fn(id : String) { bot_id == "" || id == bot_id }
-  // 1. Decisions that wait for the owner. They belong to the Chat whose
-  //    session raised them; a Chat with one is not listed again as running.
+  // 1. Decisions that wait for the owner. A Chat decision belongs to the Chat
+  //    whose session raised it; a Chat with one is not listed again as
+  //    running. An unbound Decision (Team Plan approval, owner-level approval)
+  //    has no Chat and still waits on 今日, with its Team's lead Bot when it
+  //    has one.
   let blocked_chats : Array[String] = []
   for record in model.inbox.decisions {
     if inbox_bucket_of(record) != @contracts.INBOX_NEEDS_YOU {
       continue
     }
+    let title = if record.title.trim() == "" {
+      if record.team_id != "" {
+        tr(lang, "A Team needs your decision", "团队需要你做一个决定")
+      } else {
+        tr(lang, "A Bot needs your decision", "需要你做一个决定")
+      }
+    } else {
+      record.title
+    }
     if record.session_id == "" {
+      let owner_bot = work_decision_owner_bot(model, record)
+      if !in_scope(owner_bot) {
+        continue
+      }
+      let detail = if record.team_id != "" {
+        work_team_detail(model, record.team_id)
+      } else {
+        decision_kind_label_in(record.kind, lang)
+      }
+      work_push_sorted(
+        items,
+        {
+          id: "decision:" + record.id,
+          kind: "decision",
+          group: NeedsYou,
+          title,
+          detail,
+          bot_id: owner_bot,
+          chat_id: "",
+          task_id: "",
+          tag: "",
+          status: "waiting_approval",
+          updated_at: record.created_at,
+          decision: Some(record),
+          team_id: record.team_id,
+          plan_id: record.plan_id,
+          decision_kind: record.kind,
+        },
+      )
       continue
     }
     let chat = match chat_for_session(model, record.session_id) {
@@ -194,11 +288,6 @@ fn work_items_for(
       continue
     }
     blocked_chats.push(chat.id)
-    let title = if record.title.trim() == "" {
-      tr(lang, "A Bot needs your decision", "需要你做一个决定")
-    } else {
-      record.title
-    }
     work_push_sorted(
       items,
       {
@@ -218,6 +307,9 @@ fn work_items_for(
           chat.updated_at
         },
         decision: Some(record),
+        team_id: record.team_id,
+        plan_id: record.plan_id,
+        decision_kind: record.kind,
       },
     )
   }
@@ -371,6 +463,9 @@ fn work_task_item(
     status: task.status,
     updated_at: task.updated_at,
     decision: None,
+    team_id: "",
+    plan_id: "",
+    decision_kind: "",
   }
 }
 
