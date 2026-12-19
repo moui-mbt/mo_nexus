@@ -311,6 +311,54 @@ test "Manage machine picker scrolls to every machine and closes on selection" {
 }
 
 ///|
+fn manage_picker_test_full_harness(model : Model) -> @test_support.WidgetHarness {
+  let cell : Ref[Model] = Ref(model)
+  @test_support.WidgetHarness::from_program(
+    program=@moui.Program::new_with_environment(
+      init=() => (cell.val, @moui.Effect::none()),
+      update=(current, msg) => {
+        let next = update(current, msg)
+        cell.val = next
+        (next, @moui.Effect::none())
+      },
+      view=(current, environment) => view(current, environment),
+    ),
+    width=1280.0,
+    height=800.0,
+  )
+}
+
+///|
+test "Manage Projects labels its Project picker once" {
+  let (manage, _) = update_full(Model::new(), SelectPage(Manage))
+  let project = @contracts.ProjectRecord::new(
+    id="prj_1",
+    name="Release",
+    repo_url="",
+    default_branch="main",
+    verify=[],
+    created_at="2026-01-01T00:00:00Z",
+  )
+  let empty = update(manage, ProjectCatalogLoaded([]))
+  let harness = manage_picker_test_full_harness(empty)
+  assert_eq(manage_picker_test_count_text(harness.commands(), "Project"), 1)
+  assert_true(harness.has_text("Select a Project"))
+  let model = update(manage, ProjectCatalogLoaded([project]))
+  let selected_harness = manage_picker_test_full_harness(model)
+  assert_eq(
+    manage_picker_test_count_text(selected_harness.commands(), "Project"),
+    1,
+  )
+  assert_true(selected_harness.has_text("Release"))
+  assert_false(selected_harness.has_text("Select a Project"))
+  let zh = update(empty, SetLanguage(Chinese))
+  let zh_harness = manage_picker_test_full_harness(zh)
+  // Once for the Manage tab and once for the card's picker label.
+  assert_eq(manage_picker_test_count_text(zh_harness.commands(), "项目"), 2)
+  assert_true(zh_harness.has_text("选择项目"))
+}
+
+///|
 test "Manage page pickers open in the full shell layout" {
   let (manage, _) = update_full(Model::new(), SelectPage(Manage))
   let cell : Ref[Model] = Ref(manage)

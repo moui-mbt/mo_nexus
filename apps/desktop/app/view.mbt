@@ -2420,8 +2420,6 @@ fn project_chat_directory(model : Model) -> @moui.View[Msg] {
   let rows : Array[@moui.View[Msg]] = [
     @views.row(
       [
-        ui_section(tr(model.lang, "Project", "项目")),
-        @views.spacer(weight=1.0),
         ui_select_field(
           tr(model.lang, "Project", "项目"),
           project_catalog_menu_items(model, fn(value) { SelectProject(value) }),
@@ -2435,6 +2433,7 @@ fn project_chat_directory(model : Model) -> @moui.View[Msg] {
           },
           300.0,
         ),
+        @views.spacer(weight=1.0),
         if project_id == "" {
           @views.empty()
         } else {
