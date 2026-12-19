@@ -11,6 +11,8 @@
 # waiting_approval -> accept), the Bot reply as the Task's result_summary,
 # a Task's document output (artifact.save v1/v2, artifact.list/read/recent, a
 # global and bot_id-scoped recent projection, a stale base_version refused),
+# Bot shared memory (bot.memory.read/write, base_digest conflict, injection
+# into the Bot Agent session, diff Artifact, surviving a host restart),
 # and the records surviving a host restart.
 #
 # Usage:
@@ -124,6 +126,60 @@ CHAT="$(rpc chat.create "$(jq -cn --arg bot "$BOT_ID" --arg id "$CHAT_ID" \
     bot_id:$bot,participant_bot_ids:[$bot]}')")"
 check "chat.create makes the Chat" ".chat.id == \"$CHAT_ID\"" "$CHAT"
 
+# ADR-0017 §5.1: one shared memory file per Bot, host-mediated writes with a
+# stale base_digest refused. The Bot Agent session injects this shared memory,
+# not a private per-Agent MEMORY.md.
+BOT_MEM_EMPTY="$(rpc bot.memory.read "$(jq -cn --arg bot "$BOT_ID" \
+  '{bot_id:$bot}')")"
+check "bot.memory.read starts empty with a digest" \
+  ".bot_id == \"$BOT_ID\" and .content == \"\" and (.digest | startswith(\"fnv-\"))" \
+  "$BOT_MEM_EMPTY"
+DIGEST0="$(pick "$BOT_MEM_EMPTY" 'digest')"
+BOT_MEM_BODY="# Shared Bot memory
+
+SMOKE-MEMORY: shared pricing note
+"
+BOT_MEM_WRITE="$(rpc bot.memory.write "$(jq -cn --arg bot "$BOT_ID" \
+  --arg content "$BOT_MEM_BODY" --arg base "$DIGEST0" \
+  '{bot_id:$bot,content:$content,base_digest:$base,actor:"owner"}')")"
+MEM_BYTES="$(printf '%s' "$BOT_MEM_BODY" | wc -c | tr -d ' ')"
+check "bot.memory.write commits shared memory with a new digest" \
+  ".ok == true and .bot_id == \"$BOT_ID\" and .redacted == false and
+   .bytes == $MEM_BYTES and (.digest | startswith(\"fnv-\")) and
+   (.artifact_id | startswith(\"art_\"))" "$BOT_MEM_WRITE"
+DIGEST1="$(pick "$BOT_MEM_WRITE" 'digest')"
+ART_MEM_ID="$(pick "$BOT_MEM_WRITE" 'artifact_id')"
+BOT_MEM_READ1="$(rpc bot.memory.read "$(jq -cn --arg bot "$BOT_ID" \
+  '{bot_id:$bot}')")"
+check "bot.memory.read returns the saved shared memory" \
+  '(.content | contains("SMOKE-MEMORY: shared pricing note")) and
+   .digest == "'"$DIGEST1"'"' "$BOT_MEM_READ1"
+if [ -f "$STATE/bots/$BOT_ID/MEMORY.md" ] && [ -f "$STATE/bots/$BOT_ID/artifacts/$ART_MEM_ID.diff" ]; then
+  pass "Bot shared memory and its snapshot diff live under bots/<bot_id>"
+else
+  fail "Bot shared memory and its snapshot diff live under bots/<bot_id>" "$BOT_MEM_WRITE"
+fi
+if grep -q 'SMOKE-MEMORY: shared pricing note' "$STATE/bots/$BOT_ID/artifacts/$ART_MEM_ID.diff"; then
+  pass "the Bot memory diff Artifact records the added line"
+else
+  fail "the Bot memory diff Artifact records the added line" "$STATE/bots/$BOT_ID/artifacts/$ART_MEM_ID.diff"
+fi
+BOT_MEM_STALE="$(rpc bot.memory.write "$(jq -cn --arg bot "$BOT_ID" \
+  --arg base "$DIGEST0" '{bot_id:$bot,content:"stale overwrite",base_digest:$base}')")"
+if printf '%s' "$BOT_MEM_STALE" | grep -q 'Bot memory changed'; then
+  pass "a stale Bot memory base_digest is refused"
+else
+  fail "a stale Bot memory base_digest is refused" "$BOT_MEM_STALE"
+fi
+BOT_MEM_STILL="$(rpc bot.memory.read "$(jq -cn --arg bot "$BOT_ID" \
+  '{bot_id:$bot}')")"
+if printf '%s' "$BOT_MEM_STILL" | jq -e --arg body "$BOT_MEM_BODY" \
+  '(.result // .) | .content == $body' >/dev/null 2>&1; then
+  pass "a refused stale write leaves the shared memory intact"
+else
+  fail "a refused stale write leaves the shared memory intact" "$BOT_MEM_STILL"
+fi
+
 SESSION="$(rpc chat.agent_session.start "$(jq -cn --arg chat "$CHAT_ID" \
   --arg agent "$AGENT_ID" --arg ws "$WS_ID" --arg root "$WS_ROOT_RESOLVED" \
   '{chat_id:$chat,agent_id:$agent,workspace_id:$ws,
@@ -183,6 +239,21 @@ if [ -n "$ASSISTANT_BODY" ] && [ "$SUMMARY" = "$ASSISTANT_BODY" ]; then
 else
   fail "the Task summary is the Bot reply" \
     "summary=$SUMMARY assistant=$ASSISTANT_BODY"
+fi
+# The mock ACP Agent emits MEMORY_SEEN only when its prompt carried
+# SMOKE-MEMORY. Reaching the reply proves the host injected the Bot's shared
+# memory into the Bot-owned Agent session.
+if printf '%s' "$ASSISTANT_BODY" | grep -q 'MEMORY_SEEN'; then
+  pass "the Bot Agent session is injected with the shared Bot memory"
+else
+  fail "the Bot Agent session is injected with the shared Bot memory" \
+    "$ASSISTANT_BODY"
+fi
+if [ -f "$STATE/bots/$BOT_ID/MEMORY.md" ] && [ ! -f "$STATE/agents/$AGENT_ID/MEMORY.md" ]; then
+  pass "a Bot-owned Agent creates no private MEMORY.md"
+else
+  fail "a Bot-owned Agent creates no private MEMORY.md" \
+    "bots=$STATE/bots/$BOT_ID/MEMORY.md agents=$STATE/agents/$AGENT_ID/MEMORY.md"
 fi
 
 REVIEW="$(rpc task.review "$(jq -cn --arg id "$TASK_ID" \
@@ -313,6 +384,38 @@ RECENT_BOT2="$(rpc artifact.recent "$(jq -cn --arg bot "$BOT_ID" \
 check "the Bot-scoped recent projection survives a host restart" \
   '(.artifacts | length) == 1 and .artifacts[0].version == 2 and
    .artifacts[0].id == "'"$ART2_ID"'"' "$RECENT_BOT2"
+BOT_MEM_PERSIST="$(rpc bot.memory.read "$(jq -cn --arg bot "$BOT_ID" \
+  '{bot_id:$bot}')")"
+check "the shared Bot memory survives a host restart" \
+  '(.content | contains("SMOKE-MEMORY: shared pricing note")) and
+   .digest == "'"$DIGEST1"'"' "$BOT_MEM_PERSIST"
+BOT_MEM_UPDATED="# Shared Bot memory
+
+SMOKE-MEMORY: shared pricing note
+- updated after restart
+"
+MEM_BYTES2="$(printf '%s' "$BOT_MEM_UPDATED" | wc -c | tr -d ' ')"
+BOT_MEM_WRITE2="$(rpc bot.memory.write "$(jq -cn --arg bot "$BOT_ID" \
+  --arg content "$BOT_MEM_UPDATED" --arg base "$DIGEST1" \
+  '{bot_id:$bot,content:$content,base_digest:$base,actor:"owner"}')")"
+check "a Bot memory save after restart records a new diff Artifact" \
+  '.ok == true and .bytes == '"$MEM_BYTES2"' and .redacted == false and
+   (.digest != "'"$DIGEST1"'") and (.artifact_id | startswith("art_"))' \
+  "$BOT_MEM_WRITE2"
+DIGEST2="$(pick "$BOT_MEM_WRITE2" 'digest')"
+ART_MEM_ID2="$(pick "$BOT_MEM_WRITE2" 'artifact_id')"
+BOT_MEM_READ2="$(rpc bot.memory.read "$(jq -cn --arg bot "$BOT_ID" \
+  '{bot_id:$bot}')")"
+check "the updated shared Bot memory reads back" \
+  '(.content | contains("updated after restart")) and .digest == "'"$DIGEST2"'"' \
+  "$BOT_MEM_READ2"
+if [ -f "$STATE/bots/$BOT_ID/artifacts/$ART_MEM_ID.diff" ] &&
+   [ -f "$STATE/bots/$BOT_ID/artifacts/$ART_MEM_ID2.diff" ]; then
+  pass "the first Bot memory diff Artifact stays immutable after a new save"
+else
+  fail "the first Bot memory diff Artifact stays immutable after a new save" \
+    "$STATE/bots/$BOT_ID/artifacts"
+fi
 
 printf '\nSUMMARY  passed=%d failed=%d\n' "$PASSED" "$FAILED"
 [ "$FAILED" -eq 0 ]

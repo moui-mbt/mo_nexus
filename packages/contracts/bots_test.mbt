@@ -870,3 +870,67 @@ test "ADR-0017 P0.3 RPC params validate and map errors" {
   let invalid = bots_error_from_message("bot_id is required")
   assert_true(invalid.message.contains("InvalidRequest"))
 }
+
+///|
+test "bot.memory RPC params and results round-trip" {
+  let read_params = bot_memory_read_params("cid_mem_read", "bot_shared")
+  match bot_id_param(read_params) {
+    Ok(value) => assert_eq(value, "bot_shared")
+    Err(reason) => fail("bot_id_param rejected bot.memory.read params: " + reason)
+  }
+  let write_params = bot_memory_write_params(
+    "cid_mem_write",
+    "bot_shared",
+    "# Memory\n- keeps pricing decisions\n",
+    base_digest="fnv-before",
+    actor="owner",
+    agent_id="agw_1",
+    agent_session_id="asn_1",
+  )
+  assert_eq(
+    bot_memory_content_param(write_params),
+    "# Memory\n- keeps pricing decisions\n",
+  )
+  assert_eq(bot_memory_base_digest_param(write_params), "fnv-before")
+  assert_eq(bot_memory_agent_id_param(write_params), "agw_1")
+  assert_eq(bot_memory_agent_session_id_param(write_params), "asn_1")
+  assert_eq(bot_memory_content_param(Map([])), "")
+  assert_eq(bot_memory_base_digest_param(Map([])), "")
+  let read_json = bot_memory_read_result(
+    "bot_shared",
+    "# Memory\n- keeps pricing decisions\n",
+    "fnv-123-22",
+  )
+  match bot_memory_read_from_result(round_trip_json(read_json)) {
+    Ok(parsed) => {
+      assert_eq(parsed.bot_id, "bot_shared")
+      assert_eq(parsed.content, "# Memory\n- keeps pricing decisions\n")
+      assert_eq(parsed.bytes, parsed.content.length())
+      assert_eq(parsed.digest, "fnv-123-22")
+    }
+    Err(reason) => fail("bot.memory.read result rejected: " + reason)
+  }
+  let saved_text = "# Memory\n- keeps pricing decisions\n"
+  let write_json = bot_memory_write_result(
+    "bot_shared",
+    saved_text,
+    saved_text.length(),
+    "fnv-after-31",
+    "art_mem_1",
+    redacted=true,
+  )
+  match bot_memory_write_from_result(round_trip_json(write_json)) {
+    Ok(saved) => {
+      assert_eq(saved.bot_id, "bot_shared")
+      assert_eq(saved.content, saved_text)
+      assert_eq(saved.bytes, saved_text.length())
+      assert_eq(saved.digest, "fnv-after-31")
+      assert_eq(saved.artifact_id, "art_mem_1")
+      assert_true(saved.redacted)
+    }
+    Err(reason) => fail("bot.memory.write result rejected: " + reason)
+  }
+  assert_eq(METHOD_BOT_MEMORY_READ, "bot.memory.read")
+  assert_eq(METHOD_BOT_MEMORY_WRITE, "bot.memory.write")
+  assert_eq(BOT_MEMORY_MAX_BYTES, 262_144)
+}

@@ -24,6 +24,19 @@ pub const METHOD_BOT_UPDATE : String = "bot.update"
 pub const METHOD_BOT_ARCHIVE : String = "bot.archive"
 
 ///|
+/// Read a Bot's one shared memory file (ADR-0017 §5.1). Host-mediated.
+pub const METHOD_BOT_MEMORY_READ : String = "bot.memory.read"
+
+///|
+/// Host-mediated write of a Bot's shared memory. `base_digest` is the digest
+/// last read by the editor; a stale digest is refused instead of overwriting.
+pub const METHOD_BOT_MEMORY_WRITE : String = "bot.memory.write"
+
+///|
+/// Shared memory content limit, matching the document output cap.
+pub const BOT_MEMORY_MAX_BYTES : Int = 262_144
+
+///|
 pub const METHOD_BOT_AGENT_LIST : String = "bot.agent.list"
 
 ///|
@@ -451,6 +464,38 @@ pub fn bot_archive_params(
 }
 
 ///|
+pub fn bot_memory_read_params(
+  client_request_id : String,
+  bot_id : String,
+) -> Map[String, @json.Json] {
+  Map([
+    ("client_request_id", json_string(client_request_id)),
+    ("bot_id", json_string(bot_id)),
+  ])
+}
+
+///|
+pub fn bot_memory_write_params(
+  client_request_id : String,
+  bot_id : String,
+  content : String,
+  base_digest~ : String = "",
+  actor~ : String = "owner",
+  agent_id~ : String = "",
+  agent_session_id~ : String = "",
+) -> Map[String, @json.Json] {
+  Map([
+    ("client_request_id", json_string(client_request_id)),
+    ("bot_id", json_string(bot_id)),
+    ("content", json_string(content)),
+    ("base_digest", json_string(base_digest)),
+    ("actor", json_string(actor)),
+    ("agent_id", json_string(agent_id)),
+    ("agent_session_id", json_string(agent_session_id)),
+  ])
+}
+
+///|
 pub fn bot_agent_list_params(
   client_request_id : String,
   bot_id : String,
@@ -823,6 +868,29 @@ pub fn bot_decision_id_param(params : Map[String, @json.Json]) -> String {
 }
 
 ///|
+/// Empty content is valid: clearing shared memory is an owner action.
+pub fn bot_memory_content_param(params : Map[String, @json.Json]) -> String {
+  string_field_or(params, "content", "")
+}
+
+///|
+pub fn bot_memory_base_digest_param(params : Map[String, @json.Json]) -> String {
+  string_field_or(params, "base_digest", "")
+}
+
+///|
+pub fn bot_memory_agent_id_param(params : Map[String, @json.Json]) -> String {
+  string_field_or(params, "agent_id", "")
+}
+
+///|
+pub fn bot_memory_agent_session_id_param(
+  params : Map[String, @json.Json],
+) -> String {
+  string_field_or(params, "agent_session_id", "")
+}
+
+///|
 pub fn chat_project_param(params : Map[String, @json.Json]) -> String {
   string_field_or(params, "project_id", "")
 }
@@ -976,6 +1044,118 @@ pub fn bot_from_result(json : @json.Json) -> Result[BotRecord, String] {
       }
     None => Err("result has no bot")
   }
+}
+
+///|
+pub(all) struct BotMemoryReadResult {
+  bot_id : String
+  content : String
+  bytes : Int
+  digest : String
+}
+
+///|
+pub(all) struct BotMemoryWriteResult {
+  bot_id : String
+  /// The redacted content the host persisted, so the editor can settle on the
+  /// saved text without a second read.
+  content : String
+  bytes : Int
+  digest : String
+  artifact_id : String
+  redacted : Bool
+}
+
+///|
+pub fn bot_memory_read_result(
+  bot_id : String,
+  content : String,
+  digest : String,
+) -> @json.Json {
+  json_object([
+    ("bot_id", json_string(bot_id)),
+    ("content", json_string(content)),
+    ("bytes", json_int(content.length())),
+    ("digest", json_string(digest)),
+  ])
+}
+
+///|
+pub fn bot_memory_read_from_result(
+  json : @json.Json,
+) -> Result[BotMemoryReadResult, String] {
+  let object = match as_object(json) {
+    Some(value) => value
+    None => return Err("result is not an object")
+  }
+  let bot_id = match string_field(object, "bot_id") {
+    Some(value) if value != "" => value
+    _ => return Err("result has no bot_id")
+  }
+  let content = match string_field(object, "content") {
+    Some(value) => value
+    None => return Err("result has no content")
+  }
+  let digest = match string_field(object, "digest") {
+    Some(value) => value
+    None => return Err("result has no digest")
+  }
+  Ok({
+    bot_id,
+    content,
+    bytes: int_field_or(object, "bytes", content.length()),
+    digest,
+  })
+}
+
+///|
+pub fn bot_memory_write_result(
+  bot_id : String,
+  content : String,
+  bytes : Int,
+  digest : String,
+  artifact_id : String,
+  redacted~ : Bool = false,
+) -> @json.Json {
+  json_object([
+    ("ok", json_bool(true)),
+    ("bot_id", json_string(bot_id)),
+    ("content", json_string(content)),
+    ("bytes", json_int(bytes)),
+    ("digest", json_string(digest)),
+    ("artifact_id", json_string(artifact_id)),
+    ("redacted", json_bool(redacted)),
+  ])
+}
+
+///|
+pub fn bot_memory_write_from_result(
+  json : @json.Json,
+) -> Result[BotMemoryWriteResult, String] {
+  let object = match as_object(json) {
+    Some(value) => value
+    None => return Err("result is not an object")
+  }
+  let bot_id = match string_field(object, "bot_id") {
+    Some(value) if value != "" => value
+    _ => return Err("result has no bot_id")
+  }
+  let content = match string_field(object, "content") {
+    Some(value) => value
+    None => return Err("result has no content")
+  }
+  let digest = match string_field(object, "digest") {
+    Some(value) => value
+    None => return Err("result has no digest")
+  }
+  Ok({
+    bot_id,
+    content,
+    bytes: int_field_or(object, "bytes", content.length()),
+    digest,
+    artifact_id: string_field_or(object, "artifact_id", ""),
+    redacted: bool_field_or(object, "redacted", false),
+  })
 }
 
 ///|

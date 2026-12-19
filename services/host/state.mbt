@@ -270,7 +270,16 @@ pub struct AgentSessionRuntime {
   /// `chat.read` only and never projected into `chat.messages`.
   chat_thinking : Ref[String]
   home : String
+  /// Path of the memory file this session reads and snapshots at the end.
+  /// Bot-owned Agents share `<state_dir>/bots/<bot_id>/MEMORY.md`; legacy
+  /// Agents keep `<state_dir>/agents/<agent_id>/MEMORY.md`.
+  memory_path : String
   memory_before : String
+  /// Bounded AGENTS.md/MEMORY.md context block composed at session start for a
+  /// session with no initial prompt (Chat sessions). It is prepended to the
+  /// session's first `agent.send` once, before any Chat continuation prefix.
+  context_block : String
+  context_pending : Ref[Bool]
   /// Capability token for this session's stdio skill gateway ("" when skills
   /// are off, unavailable or the session is remote). Never persisted.
   skill_token : String

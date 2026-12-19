@@ -92,6 +92,10 @@ async fn ensure_agent_home(
       "agent_id may contain only letters, digits, '.', '-' and '_' (max 64)",
     )
   }
+  let bot_id = match agent_owned_bot_id(state, agent_id) {
+    Ok(value) => value
+    Err(message) => return Err("cannot resolve agent: " + message)
+  }
   let home = state.state_dir + "/agents/" + agent_id
   @fs.mkdir(home, permission=0o700, recursive=true, allow_exist=true) catch {
     error => return Err("cannot create agent home: " + error.to_string())
@@ -118,15 +122,19 @@ async fn ensure_agent_home(
   @fs.chmod(agents_path, 0o444) catch {
     _ => ()
   }
-  let memory_path = home + "/" + MEMORY_FILE
-  let memory_exists = @fs.exists(memory_path) catch { _ => false }
-  if !memory_exists {
-    @fs.write_file(memory_path, "", permission=0o644) catch {
-      error => return Err("cannot write MEMORY.md: " + error.to_string())
+  // Bot-owned Agents have no private MEMORY.md: their memory lives in the
+  // Bot's shared namespace. Only legacy Agents keep a per-agent memory file.
+  if bot_id == "" {
+    let memory_path = home + "/" + MEMORY_FILE
+    let memory_exists = @fs.exists(memory_path) catch { _ => false }
+    if !memory_exists {
+      @fs.write_file(memory_path, "", permission=0o644) catch {
+        error => return Err("cannot write MEMORY.md: " + error.to_string())
+      }
     }
-  }
-  @fs.chmod(memory_path, 0o644) catch {
-    _ => ()
+    @fs.chmod(memory_path, 0o644) catch {
+      _ => ()
+    }
   }
   Ok(home)
 }
@@ -141,7 +149,15 @@ async fn read_agent_file(
     Ok(value) => value
     Err(message) => return Err(message)
   }
-  let text = @fs.read_file(home + "/" + file).text() catch {
+  let path = if file == MEMORY_FILE {
+    match agent_memory_path(state, agent_id, home) {
+      Ok(value) => value
+      Err(message) => return Err(message)
+    }
+  } else {
+    home + "/" + file
+  }
+  let text = @fs.read_file(path).text() catch {
     error => return Err("cannot read " + file + ": " + error.to_string())
   }
   Ok(text)
@@ -149,9 +165,13 @@ async fn read_agent_file(
 
 ///|
 /// Deterministic non-cryptographic content fingerprint. It is only used to
-/// show whether a memory snapshot changed and to label artifacts.
+/// show whether a memory snapshot changed and to label artifacts. String's
+/// default hash uses a randomized per-process seed, so pin the seed for a
+/// digest that stays comparable across host restarts.
 fn content_digest(text : String) -> String {
-  "fnv-" + text.hash().to_string() + "-" + text.length().to_string()
+  let hasher = Hasher(seed=0)
+  hasher.combine_string(text)
+  "fnv-" + hasher.finalize().to_string() + "-" + text.length().to_string()
 }
 
 ///|
@@ -292,7 +312,11 @@ async fn write_memory_artifact(
   state : HostState,
   runtime : AgentSessionRuntime,
 ) -> String? {
-  let memory_path = runtime.home + "/" + MEMORY_FILE
+  let memory_path = if runtime.memory_path != "" {
+    runtime.memory_path
+  } else {
+    runtime.home + "/" + MEMORY_FILE
+  }
   let after = @fs.read_file(memory_path).text() catch { _ => return None }
   let diff = memory_diff(runtime.memory_before, after)
   if diff == "" {
@@ -1333,7 +1357,7 @@ async fn handle_agent_start(
       return
     }
   }
-  let memory_text = match read_agent_file(state, agent_id, MEMORY_FILE) {
+  let memory_path = match agent_memory_path(state, agent_id, home) {
     Ok(value) => value
     Err(message) => {
       agent_io_error(
@@ -1342,6 +1366,18 @@ async fn handle_agent_start(
         request,
         client_request_id,
         agent_internal(message),
+      )
+      return
+    }
+  }
+  let memory_text = @fs.read_file(memory_path).text() catch {
+    error => {
+      agent_io_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        agent_internal("cannot read MEMORY.md: " + error.to_string()),
       )
       return
     }
@@ -1673,7 +1709,14 @@ async fn handle_agent_start(
     chat_text: Ref(""),
     chat_thinking: Ref(""),
     home,
+    memory_path,
     memory_before: memory_text,
+    context_block: if prompt == "" {
+      composed
+    } else {
+      ""
+    },
+    context_pending: Ref(prompt == "" && composed != ""),
     stderr_tail,
     finalized: Ref(false),
     skill_token: skill_setup.token,
@@ -1915,6 +1958,13 @@ async fn handle_agent_send(
   runtime.turn_text.val = ""
   runtime.chat_text.val = ""
   runtime.chat_thinking.val = ""
+  let consumed_context = runtime.context_pending.val
+  let outbound_text = if consumed_context {
+    runtime.context_pending.val = false
+    runtime.context_block + text
+  } else {
+    text
+  }
   let now = @async.now()
   let timestamp = @contracts.format_rfc3339(now)
   let updated = {
@@ -1948,12 +1998,15 @@ async fn handle_agent_send(
     @agent.acp_rpc_request(
       prompt_id,
       "session/prompt",
-      @agent.acp_prompt_params(record.acp_session_id, text),
+      @agent.acp_prompt_params(record.acp_session_id, outbound_text),
     ),
   )
   if !written {
     state.mutex.acquire()
     runtime.active_prompts.remove(prompt_id)
+    if consumed_context {
+      runtime.context_pending.val = true
+    }
     state.mutex.release()
     agent_io_error(
       state,
@@ -2276,8 +2329,7 @@ async fn handle_agent_resume(
       return
     }
   }
-  let memory_before = match
-    read_agent_file(state, record.agent_id, MEMORY_FILE) {
+  let memory_path = match agent_memory_path(state, record.agent_id, home) {
     Ok(value) => value
     Err(message) => {
       agent_io_error(
@@ -2286,6 +2338,18 @@ async fn handle_agent_resume(
         request,
         client_request_id,
         agent_internal(message),
+      )
+      return
+    }
+  }
+  let memory_before = @fs.read_file(memory_path).text() catch {
+    error => {
+      agent_io_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        agent_internal("cannot read MEMORY.md: " + error.to_string()),
       )
       return
     }
@@ -2365,7 +2429,10 @@ async fn handle_agent_resume(
     chat_text: Ref(""),
     chat_thinking: Ref(""),
     home,
+    memory_path,
     memory_before,
+    context_block: "",
+    context_pending: Ref(false),
     stderr_tail,
     finalized: Ref(false),
     skill_token: "",
@@ -2500,6 +2567,52 @@ async fn handle_agent_memory_write(
   }
   let content = @contracts.agent_memory_content_param(request.params)
   let actor = @contracts.agent_actor_param(request.params)
+  let bot_id = match agent_owned_bot_id(state, agent_id) {
+    Ok(value) => value
+    Err(message) => {
+      agent_io_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        agent_internal("cannot resolve agent: " + message),
+      )
+      return
+    }
+  }
+  if bot_id != "" {
+    // Bot-owned Agents share the Bot memory; this write is host-mediated,
+    // redacted, audited with bot.memory.write.* events and an Artifact diff.
+    match bot_memory_commit(state, bot_id, content, "", actor, agent_id, "") {
+      Ok(outcome) => {
+        send_machine_result(
+          state,
+          sink,
+          request,
+          client_request_id,
+          @contracts.agent_memory_write_result(
+            agent_id,
+            file,
+            outcome.bytes,
+            outcome.digest,
+          ),
+        )
+      }
+      Err(failure) => {
+        let rpc_error = if failure.kind == "conflict" {
+          agent_conflict(failure.message)
+        } else if failure.kind == "not_found" {
+          agent_not_found(failure.message)
+        } else if failure.kind == "invalid" {
+          agent_invalid(failure.message)
+        } else {
+          agent_internal(failure.message)
+        }
+        agent_io_error(state, sink, request, client_request_id, rpc_error)
+      }
+    }
+    return
+  }
   let home = match ensure_agent_home(state, agent_id) {
     Ok(value) => value
     Err(message) => {

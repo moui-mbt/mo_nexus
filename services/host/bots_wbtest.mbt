@@ -3679,3 +3679,621 @@ async test "Chat agent_session.start failure records a failed session and a term
     None => ()
   }
 }
+
+///|
+async fn bots_host_memory_read(
+  state : HostState,
+  request_id : String,
+  client_id : String,
+  bot_id : String,
+) -> String raise {
+  bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      request_id,
+      @contracts.METHOD_BOT_MEMORY_READ,
+      @contracts.bot_memory_read_params(client_id, bot_id),
+    ),
+  )
+}
+
+///|
+async fn bots_host_memory_write(
+  state : HostState,
+  request_id : String,
+  client_id : String,
+  bot_id : String,
+  content : String,
+  base_digest : String,
+) -> String raise {
+  bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      request_id,
+      @contracts.METHOD_BOT_MEMORY_WRITE,
+      @contracts.bot_memory_write_params(
+        client_id,
+        bot_id,
+        content,
+        base_digest~,
+        actor="owner",
+      ),
+    ),
+  )
+}
+
+///|
+async test "Bot shared memory round-trips, audits, redacts and refuses stale saves" {
+  let dir = "/tmp/monexus-host-bot-memory-test"
+  @fs.rmdir(dir, recursive=true) catch { _ => () }
+  let state = host_test_state(dir, false) catch {
+    error => fail(error.to_string())
+  }
+  let bot_id = @contracts.new_bot_id(7_300L)
+  let bot = {
+    ..bots_host_bot(),
+    id: bot_id,
+    home: "",
+    memory_ref: @bots.bot_memory_namespace(bot_id),
+  }
+  let created_text = bots_host_create(
+    state,
+    "req_mem_bot_create",
+    "cid_mem_bot_create",
+    bot,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let created = match @contracts.bot_from_result(bots_host_result(created_text)) {
+    Ok(value) => value
+    Err(message) => fail("bot.create result: " + message)
+  }
+  assert_eq(created.memory_ref, @bots.bot_memory_namespace(bot_id))
+  let memory_path = state.state_dir + "/bots/" + bot_id + "/MEMORY.md"
+  let before_read = bots_host_memory_read(
+    state,
+    "req_mem_read_empty",
+    "cid_mem_read_empty",
+    bot_id,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let empty = match
+    @contracts.bot_memory_read_from_result(bots_host_result(before_read)) {
+    Ok(value) => value
+    Err(message) => fail("bot.memory.read result: " + message)
+  }
+  assert_eq(empty.content, "")
+  assert_eq(empty.bytes, 0)
+  assert_true(empty.digest.has_prefix("fnv-"))
+
+  let first_body = "# Shared memory\n\n- keeps pricing decisions\n- owner prefers short briefs\n"
+  let before_write = bots_last_seq_or_zero(state)
+  let first_write = bots_host_memory_write(
+    state,
+    "req_mem_write_first",
+    "cid_mem_write_first",
+    bot_id,
+    first_body,
+    empty.digest,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let first = match
+    @contracts.bot_memory_write_from_result(bots_host_result(first_write)) {
+    Ok(value) => value
+    Err(message) => fail("bot.memory.write result: " + message)
+  }
+  assert_eq(first.bot_id, bot_id)
+  assert_eq(first.bytes, first_body.length())
+  assert_true(first.digest != empty.digest)
+  assert_false(first.redacted)
+  assert_true(first.artifact_id.has_prefix("art_"))
+  let file_after_first = @fs.read_file(memory_path).text() catch {
+    error => fail("cannot read Bot memory file: " + error.to_string())
+  }
+  assert_eq(file_after_first, first_body)
+  let diff_path = state.state_dir +
+    "/bots/" +
+    bot_id +
+    "/artifacts/" +
+    first.artifact_id +
+    ".diff"
+  assert_true(@fs.exists(diff_path))
+  let diff_text = @fs.read_file(diff_path).text() catch {
+    error => fail("cannot read Bot memory diff: " + error.to_string())
+  }
+  assert_true(diff_text.contains("+ - keeps pricing decisions"))
+  assert_true(diff_text.contains("before="))
+
+  let requested = bots_host_events_of_type(
+    state,
+    before_write,
+    @contracts.EVENT_BOT_MEMORY_WRITE_REQUESTED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let committed = bots_host_events_of_type(
+    state,
+    before_write,
+    @contracts.EVENT_BOT_MEMORY_WRITE_COMMITTED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(requested.length(), 1)
+  assert_eq(committed.length(), 1)
+  assert_eq(requested[0].subject, "bot/" + bot_id)
+  assert_eq(committed[0].subject, "bot/" + bot_id)
+  let requested_payload = match @contracts.as_object(requested[0].payload) {
+    Some(value) => value
+    None => fail("requested event payload is not an object")
+  }
+  assert_eq(
+    @contracts.string_field_or(requested_payload, "requested_scope", ""),
+    @bots.bot_memory_namespace(bot_id),
+  )
+  assert_eq(@contracts.string_field_or(requested_payload, "actor", ""), "owner")
+  let committed_payload = match @contracts.as_object(committed[0].payload) {
+    Some(value) => value
+    None => fail("committed event payload is not an object")
+  }
+  assert_eq(
+    @contracts.string_field_or(committed_payload, "artifact_id", ""),
+    first.artifact_id,
+  )
+  assert_eq(@contracts.string_field_or(committed_payload, "digest", ""), first.digest)
+  assert_eq(@contracts.int_field_or(committed_payload, "bytes", 0), first.bytes)
+
+  let read_first = bots_host_memory_read(
+    state,
+    "req_mem_read_first",
+    "cid_mem_read_first",
+    bot_id,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let read_after_first = match
+    @contracts.bot_memory_read_from_result(bots_host_result(read_first)) {
+    Ok(value) => value
+    Err(message) => fail("bot.memory.read result: " + message)
+  }
+  assert_eq(read_after_first.content, first_body)
+  assert_eq(read_after_first.digest, first.digest)
+
+  // Re-saving identical text is a no-op: no fake audit entry or artifact.
+  let noop_text = bots_host_memory_write(
+    state,
+    "req_mem_write_noop",
+    "cid_mem_write_noop",
+    bot_id,
+    first_body,
+    first.digest,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let noop = match
+    @contracts.bot_memory_write_from_result(bots_host_result(noop_text)) {
+    Ok(value) => value
+    Err(message) => fail("bot.memory.write result: " + message)
+  }
+  assert_eq(noop.artifact_id, "")
+  assert_eq(noop.digest, first.digest)
+  let committed_after_noop = bots_host_events_of_type(
+    state,
+    before_write,
+    @contracts.EVENT_BOT_MEMORY_WRITE_COMMITTED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(committed_after_noop.length(), 1)
+
+  // A stale base_digest is refused, audited as denied and never overwrites.
+  let stale_seq = bots_last_seq_or_zero(state)
+  let stale_text = bots_host_memory_write(
+    state,
+    "req_mem_write_stale",
+    "cid_mem_write_stale",
+    bot_id,
+    "# overwrite me\n",
+    empty.digest,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let stale_error = bots_host_error(stale_text)
+  assert_true(stale_error.message.contains("Conflict"))
+  assert_true(stale_error.message.contains("Bot memory changed"))
+  let file_after_stale = @fs.read_file(memory_path).text() catch {
+    error => fail("cannot read Bot memory file: " + error.to_string())
+  }
+  assert_eq(file_after_stale, first_body)
+  let denied = bots_host_events_of_type(
+    state,
+    stale_seq,
+    @contracts.EVENT_BOT_MEMORY_WRITE_DENIED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(denied.length(), 1)
+  let denied_payload = match @contracts.as_object(denied[0].payload) {
+    Some(value) => value
+    None => fail("denied event payload is not an object")
+  }
+  assert_true(
+    @contracts.string_field_or(denied_payload, "reason", "").contains("changed"),
+  )
+  assert_eq(
+    @contracts.string_field_or(denied_payload, "bot_id", ""),
+    bot_id,
+  )
+
+  let second_body = "# Shared memory\n\n- keeps pricing decisions\n- now prefers tables\n"
+  let second_write = bots_host_memory_write(
+    state,
+    "req_mem_write_second",
+    "cid_mem_write_second",
+    bot_id,
+    second_body,
+    first.digest,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let second = match
+    @contracts.bot_memory_write_from_result(bots_host_result(second_write)) {
+    Ok(value) => value
+    Err(message) => fail("bot.memory.write result: " + message)
+  }
+  assert_true(second.digest != first.digest)
+  assert_true(second.artifact_id != first.artifact_id)
+  assert_true(@fs.exists(diff_path))
+  let second_diff_path = state.state_dir +
+    "/bots/" +
+    bot_id +
+    "/artifacts/" +
+    second.artifact_id +
+    ".diff"
+  assert_true(@fs.exists(second_diff_path))
+  let read_second = bots_host_memory_read(
+    state,
+    "req_mem_read_second",
+    "cid_mem_read_second",
+    bot_id,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let after_second = match
+    @contracts.bot_memory_read_from_result(bots_host_result(read_second)) {
+    Ok(value) => value
+    Err(message) => fail("bot.memory.read result: " + message)
+  }
+  assert_eq(after_second.content, second_body)
+  assert_eq(after_second.digest, second.digest)
+
+  // Secret-shaped text is redacted before disk, artifact, event payload and
+  // the returned digest; the response tells the caller it was redacted.
+  let secret_seq = bots_last_seq_or_zero(state)
+  let secret_body = "password=ghost-secret\nuse sk-abcdef1234567890 now\n"
+  let secret_write = bots_host_memory_write(
+    state,
+    "req_mem_write_secret",
+    "cid_mem_write_secret",
+    bot_id,
+    secret_body,
+    second.digest,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let secret_saved = match
+    @contracts.bot_memory_write_from_result(bots_host_result(secret_write)) {
+    Ok(value) => value
+    Err(message) => fail("bot.memory.write result: " + message)
+  }
+  assert_true(secret_saved.redacted)
+  let secret_memory = @fs.read_file(memory_path).text() catch {
+    error => fail("cannot read redacted Bot memory: " + error.to_string())
+  }
+  assert_false(secret_memory.contains("ghost-secret"))
+  assert_false(secret_memory.contains("abcdef1234567890"))
+  assert_true(secret_memory.contains("[redacted]"))
+  let secret_diff_path = state.state_dir +
+    "/bots/" +
+    bot_id +
+    "/artifacts/" +
+    secret_saved.artifact_id +
+    ".diff"
+  let secret_diff = @fs.read_file(secret_diff_path).text() catch {
+    error => fail("cannot read redacted diff: " + error.to_string())
+  }
+  assert_false(secret_diff.contains("ghost-secret"))
+  assert_false(secret_diff.contains("abcdef1234567890"))
+  let secret_committed = bots_host_events_of_type(
+    state,
+    secret_seq,
+    @contracts.EVENT_BOT_MEMORY_WRITE_COMMITTED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(secret_committed.length(), 1)
+  assert_false(secret_committed[0].payload.stringify().contains("ghost-secret"))
+  assert_false(secret_committed[0].payload.stringify().contains("abcdef1234567890"))
+  let secret_requested = bots_host_events_of_type(
+    state,
+    secret_seq,
+    @contracts.EVENT_BOT_MEMORY_WRITE_REQUESTED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(secret_requested.length(), 1)
+  assert_false(secret_requested[0].payload.stringify().contains("ghost-secret"))
+
+  // The content cap is enforced before any write and leaves memory unchanged.
+  let latest_read = bots_host_memory_read(
+    state,
+    "req_mem_read_latest",
+    "cid_mem_read_latest",
+    bot_id,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let latest = match
+    @contracts.bot_memory_read_from_result(bots_host_result(latest_read)) {
+    Ok(value) => value
+    Err(message) => fail("bot.memory.read result: " + message)
+  }
+  let mut huge = ""
+  for i = 0; i < @contracts.BOT_MEMORY_MAX_BYTES + 1; i = i + 1 {
+    huge = huge + "x"
+  }
+  let huge_text = bots_host_memory_write(
+    state,
+    "req_mem_write_huge",
+    "cid_mem_write_huge",
+    bot_id,
+    huge,
+    latest.digest,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_true(bots_host_error(huge_text).message.contains("262144"))
+  let file_after_huge = @fs.read_file(memory_path).text() catch {
+    error => fail("cannot read Bot memory file: " + error.to_string())
+  }
+  assert_eq(file_after_huge, secret_memory)
+
+  // Unknown Bots are NotFound and create no memory folder.
+  let missing_id = @contracts.new_bot_id(7_399L)
+  let missing_read = bots_host_memory_read(
+    state,
+    "req_mem_read_missing",
+    "cid_mem_read_missing",
+    missing_id,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_true(bots_host_error(missing_read).message.contains("NotFound"))
+  let missing_write = bots_host_memory_write(
+    state,
+    "req_mem_write_missing",
+    "cid_mem_write_missing",
+    missing_id,
+    "no bot",
+    "",
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_true(bots_host_error(missing_write).message.contains("NotFound"))
+  assert_false(@fs.exists(state.state_dir + "/bots/" + missing_id + "/MEMORY.md"))
+}
+
+///|
+async test "Bot-owned Agents share Bot memory while legacy Agents keep private memory" {
+  let dir = "/tmp/monexus-host-bot-memory-agents-test"
+  @fs.rmdir(dir, recursive=true) catch { _ => () }
+  let state = host_test_state(dir, false) catch {
+    error => fail(error.to_string())
+  }
+  let bot_id = @contracts.new_bot_id(7_310L)
+  let bot = {
+    ..bots_host_bot(),
+    id: bot_id,
+    home: "",
+    memory_ref: @bots.bot_memory_namespace(bot_id),
+  }
+  let bot_text = bots_host_create(
+    state,
+    "req_mem_agent_bot",
+    "cid_mem_agent_bot",
+    bot,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  match @contracts.bot_from_result(bots_host_result(bot_text)) {
+    Ok(created) => assert_eq(created.id, bot_id)
+    Err(message) => fail("bot.create result: " + message)
+  }
+  let agent_id = @contracts.new_agent_id(7_311L)
+  let agent = { ..bots_host_agent(bot), id: agent_id, bot_id: bot_id, }
+  let agent_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_mem_agent_create",
+      @contracts.METHOD_BOT_AGENT_CREATE,
+      @contracts.bot_agent_create_params(
+        "cid_mem_agent_create",
+        bot_id,
+        agent,
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  match @contracts.agent_from_result(bots_host_result(agent_text)) {
+    Ok(created) => assert_eq(created.id, agent_id)
+    Err(message) => fail("bot.agent.create result: " + message)
+  }
+  let agent_home = state.state_dir + "/agents/" + agent_id
+  let agents_read = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_mem_agent_agents",
+      @contracts.METHOD_AGENT_MEMORY_READ,
+      @contracts.agent_memory_read_params(
+        "cid_mem_agent_agents",
+        agent_id,
+        "AGENTS.md",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  match @contracts.as_object(bots_host_result(agents_read)) {
+    Some(object) =>
+      assert_true(
+        @contracts.string_field_or(object, "content", "").contains(
+          "read-only operating contract",
+        ),
+      )
+    None => fail("agent.memory.read result is not an object")
+  }
+  // A Bot-owned Agent has no private MEMORY.md; only its AGENTS.md exists.
+  assert_true(@fs.exists(agent_home + "/AGENTS.md"))
+  assert_false(@fs.exists(agent_home + "/MEMORY.md"))
+
+  let shared_body = "# Bot shared memory\n\n- Agent learned: weekly pricing review\n"
+  let before_agent_write = bots_last_seq_or_zero(state)
+  let write_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_mem_agent_write",
+      @contracts.METHOD_AGENT_MEMORY_WRITE,
+      @contracts.agent_memory_write_params(
+        "cid_mem_agent_write",
+        agent_id,
+        "MEMORY.md",
+        shared_body,
+        "owner",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  match @contracts.as_object(bots_host_result(write_text)) {
+    Some(object) => {
+      assert_true(@contracts.bool_field_or(object, "ok", false))
+      assert_eq(@contracts.int_field_or(object, "bytes", 0), shared_body.length())
+      assert_true(
+        @contracts.string_field_or(object, "digest", "").has_prefix("fnv-"),
+      )
+    }
+    None => fail("agent.memory.write result is not an object")
+  }
+  let bot_memory_path = state.state_dir + "/bots/" + bot_id + "/MEMORY.md"
+  let shared_file = @fs.read_file(bot_memory_path).text() catch {
+    error => fail("cannot read shared Bot memory: " + error.to_string())
+  }
+  assert_eq(shared_file, shared_body)
+  assert_false(@fs.exists(agent_home + "/MEMORY.md"))
+  let read_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_mem_agent_read",
+      @contracts.METHOD_AGENT_MEMORY_READ,
+      @contracts.agent_memory_read_params(
+        "cid_mem_agent_read",
+        agent_id,
+        "MEMORY.md",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  match @contracts.as_object(bots_host_result(read_text)) {
+    Some(object) =>
+      assert_eq(@contracts.string_field_or(object, "content", ""), shared_body)
+    None => fail("agent.memory.read result is not an object")
+  }
+  let bot_read = bots_host_memory_read(
+    state,
+    "req_mem_agent_bot_read",
+    "cid_mem_agent_bot_read",
+    bot_id,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  match @contracts.bot_memory_read_from_result(bots_host_result(bot_read)) {
+    Ok(record) => assert_eq(record.content, shared_body)
+    Err(message) => fail("bot.memory.read result: " + message)
+  }
+  // The Agent memory write on a Bot-owned Agent is audited on bot.memory.*
+  // with the initiating Agent, not as a private agent.memory.updated write.
+  let committed = bots_host_events_of_type(
+    state,
+    before_agent_write,
+    @contracts.EVENT_BOT_MEMORY_WRITE_COMMITTED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(committed.length(), 1)
+  let committed_payload = match @contracts.as_object(committed[0].payload) {
+    Some(value) => value
+    None => fail("committed event payload is not an object")
+  }
+  assert_eq(
+    @contracts.string_field_or(committed_payload, "agent_id", ""),
+    agent_id,
+  )
+  let agent_updated_events = bots_host_events_of_type(
+    state,
+    before_agent_write,
+    @contracts.EVENT_AGENT_MEMORY_UPDATED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(agent_updated_events.length(), 0)
+
+  // Legacy Agents without a stored Agent record keep their private MEMORY.md.
+  let legacy_body = "# Legacy memory\n\n- mock agent keeps concise replies\n"
+  let legacy_write = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_mem_legacy_write",
+      @contracts.METHOD_AGENT_MEMORY_WRITE,
+      @contracts.agent_memory_write_params(
+        "cid_mem_legacy_write",
+        "mock",
+        "MEMORY.md",
+        legacy_body,
+        "owner",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  match @contracts.as_object(bots_host_result(legacy_write)) {
+    Some(object) => assert_true(@contracts.bool_field_or(object, "ok", false))
+    None => fail("legacy agent.memory.write result is not an object")
+  }
+  let legacy_path = state.state_dir + "/agents/mock/MEMORY.md"
+  let legacy_file = @fs.read_file(legacy_path).text() catch {
+    error => fail("cannot read legacy MEMORY.md: " + error.to_string())
+  }
+  assert_eq(legacy_file, legacy_body)
+  let legacy_read = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_mem_legacy_read",
+      @contracts.METHOD_AGENT_MEMORY_READ,
+      @contracts.agent_memory_read_params(
+        "cid_mem_legacy_read",
+        "mock",
+        "MEMORY.md",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  match @contracts.as_object(bots_host_result(legacy_read)) {
+    Some(object) =>
+      assert_eq(@contracts.string_field_or(object, "content", ""), legacy_body)
+    None => fail("legacy agent.memory.read result is not an object")
+  }
+}

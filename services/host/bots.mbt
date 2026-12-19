@@ -67,6 +67,10 @@ async fn handle_bots_rpc(
       handle_bot_update(state, sink, request, client_request_id)
     @contracts.METHOD_BOT_ARCHIVE =>
       handle_bot_archive(state, sink, request, client_request_id)
+    @contracts.METHOD_BOT_MEMORY_READ =>
+      handle_bot_memory_read(state, sink, request, client_request_id)
+    @contracts.METHOD_BOT_MEMORY_WRITE =>
+      handle_bot_memory_write(state, sink, request, client_request_id)
     @contracts.METHOD_BOT_AGENT_LIST =>
       handle_bot_agent_list(state, sink, request, client_request_id)
     @contracts.METHOD_BOT_AGENT_CREATE =>
@@ -1502,7 +1506,7 @@ async fn handle_chat_agent_session_start(
     workspace.id,
     worktree_id,
     "",
-    0,
+    4_096,
     Map([]),
   )
   let runtime = match
