@@ -265,6 +265,29 @@ async fn w5_recent(
 }
 
 ///|
+async fn w5_recent_for_bot(
+  state : HostState,
+  bot_id : String,
+  client_request_id : String,
+) -> Array[@contracts.ArtifactRecord] raise {
+  let text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_" + client_request_id,
+      @contracts.METHOD_ARTIFACT_RECENT,
+      Map([
+        ("client_request_id", @contracts.json_string(client_request_id)),
+        ("bot_id", @contracts.json_string(bot_id)),
+      ]),
+    ),
+  )
+  match @contracts.parse_artifact_list(bots_host_result(text)) {
+    Ok(value) => value
+    Err(message) => fail("artifact.recent bot: " + message)
+  }
+}
+
+///|
 async test "artifact.recent returns the latest saved version per Task" {
   let state = host_test_state("/tmp/monexus-host-artifact-recent-test", false)
     catch {
@@ -312,4 +335,38 @@ async test "artifact.recent returns the latest saved version per Task" {
   assert_eq(seen_a[0].title, "Morning brief.md")
   assert_eq(seen_b.length(), 1)
   assert_eq(seen_b[0].version, 1)
+  // Each Chat Task is attributed to its own Bot; the optional `bot_id` scope
+  // returns only that Bot's newest saved version per Task.
+  assert_true(task_a.assignee_bot_id != "")
+  assert_true(task_b.assignee_bot_id != "")
+  assert_true(task_a.assignee_bot_id != task_b.assignee_bot_id)
+  let for_a = w5_recent_for_bot(
+    state,
+    task_a.assignee_bot_id,
+    "cid_w5_recent_a",
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(for_a.length(), 1)
+  assert_eq(for_a[0].task_id, task_a.id)
+  assert_eq(for_a[0].version, 2)
+  assert_eq(for_a[0].title, "Morning brief.md")
+  let for_b = w5_recent_for_bot(
+    state,
+    task_b.assignee_bot_id,
+    "cid_w5_recent_b",
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(for_b.length(), 1)
+  assert_eq(for_b[0].task_id, task_b.id)
+  assert_eq(for_b[0].version, 1)
+  let unknown = w5_recent_for_bot(
+    state,
+    "bot_01J00000000000000000000099",
+    "cid_w5_recent_none",
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(unknown.length(), 0)
 }

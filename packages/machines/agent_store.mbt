@@ -547,6 +547,49 @@ pub fn MachineStore::list_recent_task_artifacts(
 }
 
 ///|
+/// The newest saved document version of each Task assigned to one Bot,
+/// newest Task first, capped at `limit` (that Bot's home rail). Legacy
+/// artifacts and Tasks assigned to other Bots never appear.
+pub fn MachineStore::list_recent_bot_artifacts(
+  self : MachineStore,
+  bot_id : String,
+  limit : Int,
+) -> Result[Array[@contracts.ArtifactRecord], String] {
+  let out : Array[@contracts.ArtifactRecord] = []
+  if bot_id == "" || limit <= 0 {
+    return Ok(out)
+  }
+  try {
+    let stmt = self.conn.prepare(
+      "SELECT a.record_json FROM artifacts a JOIN tasks t ON t.id = a.task_id " +
+      "WHERE a.task_id != '' AND a.kind=?1 AND t.assignee_bot_id=?2 " +
+      "ORDER BY a.created_at DESC, a.version DESC, a.id DESC",
+    )
+    stmt.bind(index=1, @contracts.ARTIFACT_KIND_DOCUMENT)
+    stmt.bind(index=2, bot_id)
+    let seen : Array[String] = []
+    while stmt.step() {
+      let text : String = stmt.column(index=0)
+      let parsed = @json.parse(text) catch { _ => continue }
+      match @contracts.artifact_from_json(parsed) {
+        Some(record) if !seen.contains(record.task_id) => {
+          seen.push(record.task_id)
+          out.push(record)
+          if out.length() >= limit {
+            break
+          }
+        }
+        _ => ()
+      }
+    }
+    stmt.finalize()
+  } catch {
+    error => return Err(sqlite_text(error))
+  }
+  Ok(out)
+}
+
+///|
 pub fn MachineStore::get_artifact(
   self : MachineStore,
   artifact_id : String,

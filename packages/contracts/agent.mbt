@@ -842,7 +842,8 @@ pub const ARTIFACT_MEDIA_TEXT : String = "text/plain"
 pub const ARTIFACT_SAVE_MAX_BYTES : Int = 262_144
 
 /// How many Tasks `artifact.recent` lists at most: the newest saved version
-/// of each Task, so Today's rail stays a short honest projection.
+/// of each Task, so Today's and a Bot home's rails stay short honest
+/// projections.
 pub const ARTIFACT_RECENT_LIMIT : Int = 6
 
 ///|

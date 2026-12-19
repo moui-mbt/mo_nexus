@@ -3876,16 +3876,27 @@ async fn handle_artifact_list(
 
 ///|
 /// Latest saved document output per Task, newest first, capped at
-/// `ARTIFACT_RECENT_LIMIT` (Today's recent outputs rail).
+/// `ARTIFACT_RECENT_LIMIT` (Today's recent outputs rail). An optional `bot_id`
+/// scopes the projection to Tasks assigned to that Bot for its home rail.
 async fn handle_artifact_recent(
   state : HostState,
   sink : Sink,
   request : @contracts.RpcRequest,
   client_request_id : String,
 ) -> Unit {
+  let bot_id = @contracts.string_field_or(request.params, "bot_id", "")
+    .trim()
+    .to_owned()
   state.mutex.acquire()
-  let artifacts = match
-    state.store.list_recent_task_artifacts(@contracts.ARTIFACT_RECENT_LIMIT) {
+  let listed = if bot_id == "" {
+    state.store.list_recent_task_artifacts(@contracts.ARTIFACT_RECENT_LIMIT)
+  } else {
+    state.store.list_recent_bot_artifacts(
+      bot_id,
+      @contracts.ARTIFACT_RECENT_LIMIT,
+    )
+  }
+  let artifacts = match listed {
     Ok(value) => value
     Err(message) => {
       state.mutex.release()

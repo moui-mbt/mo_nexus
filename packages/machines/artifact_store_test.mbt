@@ -193,3 +193,114 @@ test "recent document outputs keep the latest version per Task, newest first" {
   assert_eq(empty.length(), 0)
   store.close()
 }
+
+///|
+fn recent_scoped_task(
+  id : String,
+  assignee_bot_id : String,
+) -> @contracts.TaskRecord {
+  @contracts.TaskRecord::new(
+    id~,
+    title="Scoped task",
+    goal="",
+    parent_id="",
+    project_id="",
+    agent_id="",
+    workspace_id="",
+    verify=[],
+    created_at="2026-12-13T00:00:00Z",
+    status=@contracts.TASK_STATUS_READY,
+    assignee_bot_id~,
+  )
+}
+
+///|
+fn recent_scoped_task_event(
+  seq : Int64,
+  record : @contracts.TaskRecord,
+) -> @contracts.EventEnvelope {
+  @contracts.EventEnvelope::new(
+    id="evt-" + seq.to_string(),
+    org_id=@contracts.ORG_LOCAL,
+    event_type=@contracts.EVENT_TASK_CREATED,
+    ts="2026-12-13T00:00:00Z",
+    subject="task/" + record.id,
+    seq~,
+    payload=record.to_json(),
+    idempotency_key="task/" + record.id,
+  )
+}
+
+///|
+test "recent document outputs can be scoped to one Bot's Tasks" {
+  let store = match MachineStore::open(":memory:") {
+    Ok(value) => value
+    Err(message) => fail("cannot open in-memory store: " + message)
+  }
+  let tasks = [
+    recent_scoped_task("tsk_scoped_a", "bot_scoped_a"),
+    recent_scoped_task("tsk_scoped_b", "bot_scoped_b"),
+    recent_scoped_task("tsk_scoped_c", "bot_scoped_a"),
+  ]
+  let mut seq = 1L
+  for task in tasks {
+    match
+      store.record_task_event(recent_scoped_task_event(seq, task), task) {
+      Ok(_) => ()
+      Err(message) => fail("recording task failed: " + message)
+    }
+    seq = seq + 1L
+  }
+  let records = [
+    recent_doc_record(
+      "art_scoped_a_v1", "tsk_scoped_a", 1, "2026-12-13T00:00:01Z",
+    ),
+    recent_doc_record(
+      "art_scoped_a_v2", "tsk_scoped_a", 2, "2026-12-13T00:00:02Z",
+    ),
+    recent_doc_record(
+      "art_scoped_b_v1", "tsk_scoped_b", 1, "2026-12-13T00:05:00Z",
+    ),
+    recent_doc_record(
+      "art_scoped_c_v1", "tsk_scoped_c", 1, "2026-12-13T00:03:00Z",
+    ),
+  ]
+  for record in records {
+    match store.record_artifact_event(artifact_event(seq, record), record) {
+      Ok(_) => ()
+      Err(message) => fail("recording artifact failed: " + message)
+    }
+    seq = seq + 1L
+  }
+  let for_a = match store.list_recent_bot_artifacts("bot_scoped_a", 6) {
+    Ok(value) => value
+    Err(message) => fail("bot recent outputs failed: " + message)
+  }
+  assert_eq(for_a.length(), 2)
+  assert_eq(for_a[0].id, "art_scoped_c_v1")
+  assert_eq(for_a[1].id, "art_scoped_a_v2")
+  assert_eq(for_a[1].version, 2)
+  let for_b = match store.list_recent_bot_artifacts("bot_scoped_b", 6) {
+    Ok(value) => value
+    Err(message) => fail("bot recent outputs failed: " + message)
+  }
+  assert_eq(for_b.length(), 1)
+  assert_eq(for_b[0].id, "art_scoped_b_v1")
+  let limited = match store.list_recent_bot_artifacts("bot_scoped_a", 1) {
+    Ok(value) => value
+    Err(message) => fail("limited bot recent outputs failed: " + message)
+  }
+  assert_eq(limited.length(), 1)
+  assert_eq(limited[0].id, "art_scoped_c_v1")
+  let unknown = match store.list_recent_bot_artifacts("bot_missing", 6) {
+    Ok(value) => value
+    Err(message) => fail("unknown bot recent outputs failed: " + message)
+  }
+  assert_eq(unknown.length(), 0)
+  let blank = match store.list_recent_bot_artifacts("", 6) {
+    Ok(value) => value
+    Err(message) => fail("blank bot recent outputs failed: " + message)
+  }
+  assert_eq(blank.length(), 0)
+  store.close()
+}

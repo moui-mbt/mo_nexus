@@ -10,7 +10,8 @@
 # the assistant message, the changes loop (review -> running -> next reply ->
 # waiting_approval -> accept), the Bot reply as the Task's result_summary,
 # a Task's document output (artifact.save v1/v2, artifact.list/read/recent, a
-# stale base_version refused), and the records surviving a host restart.
+# global and bot_id-scoped recent projection, a stale base_version refused),
+# and the records surviving a host restart.
 #
 # Usage:
 #   bash scripts/chat_task_smoke.sh
@@ -258,6 +259,16 @@ RECENT1="$(rpc artifact.recent '{}')"
 check "artifact.recent returns the newest version per Task" \
   '(.artifacts | length) == 1 and .artifacts[0].version == 2 and
    .artifacts[0].id == "'"$ART2_ID"'"' "$RECENT1"
+RECENT_BOT="$(rpc artifact.recent "$(jq -cn --arg bot "$BOT_ID" \
+  '{bot_id:$bot}')")"
+check "artifact.recent with bot_id returns that Bot's newest output" \
+  '(.artifacts | length) == 1 and .artifacts[0].version == 2 and
+   .artifacts[0].id == "'"$ART2_ID"'"' "$RECENT_BOT"
+OTHER_BOT_ID="bot_01J00000000000000000000099"
+RECENT_OTHER="$(rpc artifact.recent "$(jq -cn --arg bot "$OTHER_BOT_ID" \
+  '{bot_id:$bot}')")"
+check "artifact.recent for another Bot leaves its Tasks out" \
+  '(.artifacts | length) == 0' "$RECENT_OTHER"
 STALE="$(rpc artifact.save "$(jq -cn --arg id "$TASK_ID" \
   '{task_id:$id,base_version:0,body:"stale write"}')")"
 if printf '%s' "$STALE" | grep -q 'changed to version 2'; then
@@ -297,6 +308,11 @@ RECENT2="$(rpc artifact.recent '{}')"
 check "the recent output projection survives a host restart" \
   '(.artifacts | length) == 1 and .artifacts[0].version == 2 and
    .artifacts[0].id == "'"$ART2_ID"'"' "$RECENT2"
+RECENT_BOT2="$(rpc artifact.recent "$(jq -cn --arg bot "$BOT_ID" \
+  '{bot_id:$bot}')")"
+check "the Bot-scoped recent projection survives a host restart" \
+  '(.artifacts | length) == 1 and .artifacts[0].version == 2 and
+   .artifacts[0].id == "'"$ART2_ID"'"' "$RECENT_BOT2"
 
 printf '\nSUMMARY  passed=%d failed=%d\n' "$PASSED" "$FAILED"
 [ "$FAILED" -eq 0 ]

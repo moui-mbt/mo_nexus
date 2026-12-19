@@ -1057,7 +1057,8 @@ pub const METHOD_ARTIFACT_LIST : String = "artifact.list"
 ///|
 /// Latest saved document output per Task, newest first, capped at
 /// `ARTIFACT_RECENT_LIMIT`. Feeds Today's recent outputs rail without one RPC
-/// per Task.
+/// per Task. Optional `bot_id` scopes the projection to Tasks assigned to
+/// that Bot for its home rail.
 pub const METHOD_ARTIFACT_RECENT : String = "artifact.recent"
 
 ///|
