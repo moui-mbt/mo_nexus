@@ -218,6 +218,14 @@ V1 的 Chat 写入守卫：
 
 项目成员移除导致某个项目范围 Chat 的 Bot 失去访问时，host 必须结束该 Chat 的 active AgentSession（`end_reason=project_access_revoked`），拒绝新 turn/Run，并在 Inbox 创建可读 Decision 让 owner 选择重新授权、添加其他有权限参与者或归档 Chat。不能继续用旧 session 的权限偷偷执行。
 
+##### 实现增补（2026-12-20）
+
+- 契约与 store：`project.membership.remove` 移除 active membership 时，在同一权威提交中写 `project.member.removed`；遍历该 Project 的 active Chat，对属于被移除 Bot 的 participant 或非 terminal AgentSession 的 Chat 结束 active AgentSession（先 `chat.agent_session.updated` 进入 `ending`，再 `chat.agent_session.ended`，`end_reason=project_access_revoked`），并为每个受影响 Chat 写一条 `decision.requested`（`kind=project_access_revoked`）pending owner Decision。detail 可读地列出 Project/Bot/Chat、结束的 AgentSession 与原因、后续 turn/Run 被拒绝、历史保留且旧 session 权限不复用，以及三个 owner 选项。`chat.agent_session.updated/ended` 和 Decision 事件共享 `correlation_id` 与幂等键。
+- runtime 与拒绝：提交后 host 停止受影响 session 的 live runtime；若 runtime stop 失败则回收 session（cancelled）以免旧权限继续执行。撤销收敛后，`chat.send`、`task.create`、`run.create`、`chat.agent_session.start` 对该 Chat 返回 `conflict`；旧权限快照与已结束 session 不复用，Chat transcript 完整保留。响应缓存命中时，同一 `client_request_id` 的重试返回既有移除结果；缓存失效或 host 重启后，以及不同请求再次移除已不是 active 的 membership，返回 `conflict`（`is not active`），不新增事件或 Decision。移除写 `project.membership.remove` audit（`revoked` 或 `revoked_with_runtime_stop_error`）。
+- owner 选项：`decision.respond` 选 `regrant` 同时恢复 Project membership（`project.membership.regrant` audit），此后 Chat 可启动新的 AgentSession，旧 ended session 仍保留；`archive_chat` 归档 Chat 为只读（`chat.archive` audit）；V1 的 `add_participant` 仅在 answered Decision 与 audit 记录 owner 意图（`project.access.add_participant.requested`），不自动路由 Chat。重复/陈旧回答仍按 Decision 规则拒绝。
+- 桌面：Workroom 与浮动 Agent 面板用 `end_reason` 区分撤销/归档；撤销时 composer 禁用并显示 owner Decision。membership 投影恢复后（`selected_chat_access_restored`）解锁回复与 **Start Agent session**，发送或启动会创建新 AgentSession 并清除陈旧 end_reason，旧 session 留在历史且不复活。归档 Chat 标题与状态统一显示 `Ended · Chat archived`；Decision sheet 完整展示 detail、三个选项、自由文本与提示，detail 行长缩短可读，sheet 高度 680；pending 列表刷新后若记录已不在列表则自动收起 sheet。
+- 验证（2026-12-20）：`moon check --target native $(bash scripts/native_packages.sh)` warning-free；全量 `moon test --target native` 1089/1089（backend contracts/machines/host 338/338，desktop 401/401）；`bash scripts/chat_task_smoke.sh` 158/158；真实桌面 + 隔离临时 host（debug binaries、临时 state/HOME/workspace，不触碰 owner `~/.monexus`）走查通过：移除 membership → Today Needs you 1 / Workroom revoked + Decision → Regrant → 恢复提示与 fresh session（旧历史保留） → 再次撤销 → Archive Chat 自动关 sheet 并保留 transcript；双语 1280×800 场景截图（`MONEXUS_SCENE_CHAT=demo` + `MONEXUS_SCENE_CHAT_REVOCATION=revoked|archived`，`MONEXUS_SCENE_DECISION=dec_scene_revoke`）通过，Decision detail 不再在右侧截断。
+
 ### 4. 权限、审批与 Agent 创建策略
 
 #### 4.1 权限继承：Bot 是上限

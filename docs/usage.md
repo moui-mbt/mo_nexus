@@ -164,10 +164,37 @@ monexus host rpc --method project.membership.remove \
 ```
 
 `project.membership.list` with no `project_id` returns every active membership.
-Adding an existing active member is idempotent. Removal fails with `conflict`
-while that Bot has a non-terminal AgentSession in the Project; stop the session
-first. M1 access is always empty, and permissions stay bounded by the Bot
-ceiling plus the existing permission snapshot.
+Adding an existing active member is idempotent. Removing an active membership
+converges project-scoped Chat access (ADR-0017 §3.6): every active AgentSession
+of a Chat whose Bot loses access through that Project ends with
+`end_reason=project_access_revoked`, its live runtime is stopped, and later
+turns/Runs/session starts are refused as `conflict`. The host files one
+readable pending owner Decision per affected active Chat
+(`kind=project_access_revoked`, options `regrant`, `add_participant` and
+`archive_chat`). The desktop shows it under **Today** and the Bot home
+**Needs you**; opening the row shows the full Decision sheet (detail, three
+options, free text, Open Chat).
+
+```bash
+monexus host rpc --method decision.list --params '{"status":"pending"}'
+monexus host rpc --method decision.respond \
+  --params '{"decision_id":"dec_...","option_id":"regrant"}'
+```
+
+In the Workroom and floating Agent pane the revoked Chat keeps its transcript
+but disables the composer and shows `Ended · Project access revoked`.
+`regrant` restores Project membership: the ended AgentSession stays in history
+and the Chat accepts a reply or **Start Agent session**, which starts a fresh
+AgentSession instead of reviving the old one. `archive_chat` archives the Chat
+read-only and relabels it `Ended · Chat archived`; the Decision sheet closes
+once the refreshed pending list no longer contains it. In V1
+`add_participant` records the owner's intent in the answered Decision and
+audit without routing the Chat automatically. While the response cache holds
+it, retrying removal with the same `client_request_id` returns the cached
+removed result; after cache loss or a host restart, and for any distinct
+request, a non-active membership returns `conflict` (`is not active`) with no
+extra events or a second Decision. M1 access is always empty, and permissions stay bounded by
+the Bot ceiling plus the existing permission snapshot.
 
 ## 4. Agent sessions
 
@@ -501,9 +528,13 @@ Decision kinds and answers:
 | `readiness` | agent probe failure | acknowledge/deny-style options |
 | `skill` | write-mode skill invocation (A4) | `approve`, `deny` |
 | `environment_approval` | environment create/start plan (A2) | `approve`, `deny` |
+| `project_access_revoked` | Project membership removal ended a Chat AgentSession | `regrant`, `add_participant`, `archive_chat` |
 
 A duplicate answer is rejected as a conflict (`decision is already
-answered`). The answer, actor, option and target are audited.
+answered`). The answer, actor, option and target are audited. For
+`project_access_revoked`, `regrant` restores Project membership and
+`archive_chat` archives the Chat read-only; `add_participant` records intent
+only in V1.
 
 ## 7. Events, search and audit
 
@@ -1692,7 +1723,7 @@ no orphan can ever exist.
 | `MONEXUS_RECOVERY_POLL_MS` | durable Run poll interval |
 | `MONEXUS_RECOVERY_UNVERIFIABLE_MS` | transport-error window before `unverifiable` |
 | `MONEXUS_LINK_TRACE=1` | desktop stdout trace of link connecting/online/offline |
-| `MONEXUS_SCENE_PAGE`, `MONEXUS_SCENE_HOST`, `MONEXUS_SCENE_MACHINES`, `MONEXUS_SCENE_FLOAT`, `MONEXUS_SCENE_TERMINAL`, `MONEXUS_SCENE_DECISION`, `MONEXUS_SCENE_WORK`, `MONEXUS_SCENE_BOTS`, `MONEXUS_SCENE_BOT_TAB`, `MONEXUS_SCENE_CHAT`, `MONEXUS_SCENE_CHAT_SWITCH` | deterministic `moui screenshot` scenes (tests); `MONEXUS_SCENE_TERMINAL=running` injects a live PTY transcript for focused or floating terminal captures; `MONEXUS_SCENE_DECISION=<decision id>` opens the Decision detail sheet over the page in the demo work scene; `MONEXUS_SCENE_WORK=demo` seeds the Bot home work feed, recent output and shared memory, and `MONEXUS_SCENE_BOT_TAB=memory` opens the Bot Memory tab editor on that seeded memory; `MONEXUS_SCENE_CHAT=demo` seeds a live Chat with two switchable Agents, and `MONEXUS_SCENE_CHAT_SWITCH=switching|handoff` paints the in-flight switch or the settled handoff boundary |
+| `MONEXUS_SCENE_PAGE`, `MONEXUS_SCENE_HOST`, `MONEXUS_SCENE_MACHINES`, `MONEXUS_SCENE_FLOAT`, `MONEXUS_SCENE_TERMINAL`, `MONEXUS_SCENE_DECISION`, `MONEXUS_SCENE_WORK`, `MONEXUS_SCENE_BOTS`, `MONEXUS_SCENE_BOT_TAB`, `MONEXUS_SCENE_CHAT`, `MONEXUS_SCENE_CHAT_SWITCH`, `MONEXUS_SCENE_CHAT_REVOCATION` | deterministic `moui screenshot` scenes (tests); `MONEXUS_SCENE_TERMINAL=running` injects a live PTY transcript for focused or floating terminal captures; `MONEXUS_SCENE_DECISION=<decision id>` opens the Decision detail sheet over the page in the demo work scene; `MONEXUS_SCENE_WORK=demo` seeds the Bot home work feed, recent output and shared memory, and `MONEXUS_SCENE_BOT_TAB=memory` opens the Bot Memory tab editor on that seeded memory; `MONEXUS_SCENE_CHAT=demo` seeds a live Chat with two switchable Agents, `MONEXUS_SCENE_CHAT_SWITCH=switching|handoff` paints the in-flight switch or the settled handoff boundary, and `MONEXUS_SCENE_CHAT_REVOCATION=revoked|archived` paints the membership-revoked Chat with its owner Decision or the archived Chat (combine with `MONEXUS_SCENE_CHAT=demo`; `MONEXUS_SCENE_DECISION=dec_scene_revoke` opens the revocation Decision sheet over **Today**) |
 | `TMUX_TMPDIR` | isolate the tmux server used by tests |
 | `ACCEPTANCE_SKIP_PACKAGE=1` | acceptance uses repo binaries instead of a tarball |
 | `M7_REAL_ACP=1` | acceptance also probes a real ACP adapter |

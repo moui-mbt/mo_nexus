@@ -359,6 +359,7 @@ MoSpace `services/remote` 已验证的模式（Apache-2.0，可复用并注明�
 - **隔离**：同一 Workspace 上并发 Agent 必须各自使用 Git Worktree（`git worktree add ../<branch>`），Workspace 租约由 host 管理。
 - **会话所有权**：Adapter 拥有进程；host 拥有元数据、心跳、取消与恢复请求；桌面端只是观察者。
 - **同 Chat 切换 Agent**：`chat.agent.switch` 先准备目标 runtime，再在同一事务中结束旧 AgentSession、写 `chat.agent.switched` 与 system 交接边界、开始新 AgentSession；五条事件共享 `correlation_id`，提交前重新评估权限快照。准备/提交失败丢弃新 runtime 并保留旧 session；同 `client_request_id` 重试返回既有交接（ADR-0017 §3.5，2026-12-19）。
+- **项目成员撤销收敛**：`project.membership.remove` 移除 active membership 时结束受影响 Project Chat 的 active AgentSession（`end_reason=project_access_revoked`）、停止 live runtime、拒绝后续 turn/Run/session start，并生成可读 owner Decision（`regrant` / `add_participant` / `archive_chat`）；历史保留、旧 session 与权限不复用；同一 `client_request_id` 在响应缓存内重试返回既有结果，缓存失效或重复移除返回 conflict 且不新增事件或 Decision（ADR-0017 §3.6，2026-12-20）。
 
 ### 9.1 机管 Agent（`ops`，V0.1 种子角色）
 
