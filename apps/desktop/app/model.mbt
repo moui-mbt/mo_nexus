@@ -908,6 +908,11 @@ pub struct Model {
   /// Agent chosen for this Chat's next session; "" means the bound Agent.
   chat_agent_choice : String
   composer_agent_picker_open : Bool
+  /// Chat and target Agent of an in-flight `chat.agent.switch`. Non-empty
+  /// while the host prepares the new runtime and commits the handoff; cleared
+  /// on the result or failure so the composer unlocks only after one outcome.
+  chat_agent_switching_chat : String
+  chat_agent_switching_agent : String
   composing_new_chat : Bool
   bot_work_open : String
   bot_show_all : Bool
@@ -1425,6 +1430,8 @@ pub fn Model::new_with_preferences(
     composer_bot_picker_open: false,
     chat_agent_choice: "",
     composer_agent_picker_open: false,
+    chat_agent_switching_chat: "",
+    chat_agent_switching_agent: "",
     composing_new_chat: false,
     bot_work_open: "",
     bot_show_all: false,
@@ -1477,6 +1484,10 @@ pub fn Model::new_with_preferences(
   }
   let model = match @env.get_env_var("MONEXUS_SCENE_CHAT") {
     Some(value) if value.to_lower() == "demo" => scene_chat_model(model)
+    _ => model
+  }
+  let model = match @env.get_env_var("MONEXUS_SCENE_CHAT_SWITCH") {
+    Some(value) => scene_chat_switch_model(model, value.to_lower())
     _ => model
   }
   match @env.get_env_var("MONEXUS_SCENE_WORK") {
@@ -1742,6 +1753,117 @@ fn scene_chat_model(model : Model) -> Model {
 }
 
 ///|
+/// Deterministic in-flight switch or handoff-boundary state for
+/// `MONEXUS_SCENE_CHAT_SWITCH=switching|handoff` screenshots. It only applies
+/// to the live `MONEXUS_SCENE_CHAT=demo` Chat and never writes to a host.
+fn scene_chat_switch_model(model : Model, kind : String) -> Model {
+  if model.selected_chat != "cht_scene_chat" {
+    return model
+  }
+  match kind {
+    "switching" => {
+      let (switching, _) = update_full(model, ComposerAgent("agn_scene_second"))
+      switching
+    }
+    "handoff" => scene_chat_handoff_fixture(model)
+    _ => model
+  }
+}
+
+///|
+/// A settled `chat.agent.switch` result for the live Chat scene: the bound
+/// Agent becomes Research · reviewer, a new active AgentSession replaces the
+/// old one, and the host handoff boundary is appended to the visible thread.
+fn scene_chat_handoff_fixture(model : Model) -> Model {
+  let chat_id = model.selected_chat
+  let detail = match chat_detail_by_id(model.chat_details, chat_id) {
+    Some(value) => value
+    None => return model
+  }
+  let old_session = match detail.active_agent_session {
+    Some(value) => value
+    None => return model
+  }
+  let old_agent = match detail.agent {
+    Some(value) => value
+    None => return model
+  }
+  let target = match agent_record_by_id(model.bot_agents, "agn_scene_second") {
+    Some(value) => value
+    None => return model
+  }
+  let from_session = {
+    ..old_session,
+    runtime_session_id: "rt_scene_first",
+    state: @contracts.AGENT_SESSION_STATE_ENDED,
+    ended_at: "2026-01-02T00:02:00Z",
+    end_reason: @contracts.AGENT_SESSION_END_REASON_AGENT_SWITCH,
+  }
+  let to_session = @contracts.AgentSession::new(
+    id="asn_scene_chat_next",
+    chat_id~,
+    agent_id=target.id,
+    runtime_session_id="rt_scene_second",
+    workspace_id=old_session.workspace_id,
+    workspace_root=old_session.workspace_root,
+    permission_snapshot_hash="sha256:review",
+    state=@contracts.AGENT_SESSION_STATE_ACTIVE,
+    handoff_from_session_id=old_session.id,
+    started_at="2026-01-02T00:02:00Z",
+  )
+  let switched_detail = @contracts.ChatDetail::new(
+    chat={ ..detail.chat, updated_at: "2026-01-02T00:02:00Z" },
+    participants=detail.participants,
+    active_agent_session=Some(to_session),
+    agent=Some(target),
+  )
+  let boundary_id = "hnd_scene_chat"
+  let result = @contracts.ChatAgentSwitchResult::new(
+    chat=switched_detail,
+    from_session~,
+    to_session~,
+    agent=target,
+    boundary_id~,
+    old_permission_snapshot_hash=old_session.permission_snapshot_hash,
+    new_permission_snapshot_hash=to_session.permission_snapshot_hash,
+  )
+  let (switched, _) = update_full(model, ChatAgentSwitched(result))
+  let body = @contracts.chat_agent_switch_boundary_body(
+    old_agent.name,
+    old_agent.id,
+    old_session.id,
+    target.name,
+    target.id,
+    to_session.id,
+    old_session.permission_snapshot_hash,
+    to_session.permission_snapshot_hash,
+  )
+  let boundary = @contracts.ChatMessage::new(
+    id="msg_scene_handoff",
+    chat_id~,
+    role=@contracts.CHAT_MESSAGE_ROLE_SYSTEM,
+    body_ref=boundary_id,
+    body=body,
+    digest=@contracts.chat_message_digest(body, boundary_id),
+    agent_session_id="",
+    actor="host",
+    created_at="2026-01-02T00:02:00Z",
+  )
+  let messages = switched.chat_messages.copy()
+  messages.push(boundary)
+  {
+    ..switched,
+    chat_messages: messages,
+    chat_messages_chat: chat_id,
+    chat_messages_loaded: true,
+    chat_git_status_text: scene_git_status_text(),
+    chat_git_diff_text: scene_git_diff_text(),
+    chat_git_status_loading: false,
+    chat_git_diff_loading: false,
+  }
+}
+
+///|
 fn scene_machine(
   id : String,
   name : String,
@@ -1867,8 +1989,9 @@ pub(all) enum Msg {
   /// Select the Bot whose identity owns the next Chat from the composer.
   SelectComposerBot(String)
   ComposerBotPicker(Bool)
-  /// Choose the Agent for this Chat's next session. Switching mid-turn is
-  /// rejected by the host; once the session is terminal this starts a new one.
+  /// Choose an Agent. With an inactive session this selects the Agent for the
+  /// next session; with a live ACTIVE or WAITING session it dispatches the
+  /// atomic `chat.agent.switch` handoff instead of changing the binding.
   ComposerAgent(String)
   ComposerAgentPicker(Bool)
   /// Open a known Chat. The current Agent session remains the fallback when no
@@ -1907,6 +2030,8 @@ pub(all) enum Msg {
   ChatSent(@contracts.ChatMessage, @contracts.AgentSession)
   ChatStopped(@contracts.AgentSession, Bool)
   ChatAgentSessionStarted(@contracts.AgentSession)
+  ChatAgentSwitched(@contracts.ChatAgentSwitchResult)
+  ChatAgentSwitchFailed(String, String)
   /// Dispatched by the transcript poll loop after a layout published the new
   /// content height. It lands a following viewport on the bottom or corrects
   /// a prepend offset exactly; it is never dispatched for an empty poll.
@@ -2329,6 +2454,7 @@ pub(all) enum MachineCommand {
     Bool,
   )
   ChatAgentSessionStart(String, String, String, String)
+  ChatAgentSwitch(String, String, String, String)
   ChatGitStatus(String, String)
   ChatGitDiff(String, String, String)
   ChatSend(String, String)
@@ -3494,6 +3620,34 @@ fn chat_session_active(state : String) -> Bool {
   state == @contracts.AGENT_SESSION_STATE_ACTIVE ||
   state == @contracts.AGENT_SESSION_STATE_WAITING ||
   state == @contracts.AGENT_SESSION_STATE_ENDING
+}
+
+///|
+/// True while any `chat.agent.switch` request is in flight. The command queue
+/// serializes RPCs, so only one handoff owns the composer busy state at a time.
+fn chat_switch_in_flight(model : Model) -> Bool {
+  model.chat_agent_switching_chat != ""
+}
+
+///|
+/// True when the selected Chat is waiting for its Agent handoff to commit.
+fn chat_agent_switching(model : Model) -> Bool {
+  model.selected_chat != "" &&
+  model.chat_agent_switching_chat == model.selected_chat
+}
+
+///|
+/// Target Agent display label shown while a handoff is in flight.
+fn chat_switching_agent_label(model : Model) -> String {
+  match agent_record_by_id(model.bot_agents, model.chat_agent_switching_agent) {
+    Some(agent) => agent.name
+    None =>
+      if model.chat_agent_switching_agent != "" {
+        model.chat_agent_switching_agent
+      } else {
+        tr(model.lang, "Agent", "智能体")
+      }
+  }
 }
 
 ///|
@@ -4713,58 +4867,173 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
     OpenBotDetail(bot_id) => open_bot_page(model, bot_id, BotHome)
     OpenBotAgents(bot_id) => open_bot_page(model, bot_id, BotAgents)
     SelectComposerBot(bot_id) =>
-      (
-        {
-          ..model,
-          selected_bot: bot_id,
-          composer_bot_picker_open: false,
-          // A new Bot owns a different Agent catalog; never start the old Bot's
-          // Agent on this Chat.
-          chat_agent_choice: if bot_id == model.selected_bot {
-            model.chat_agent_choice
-          } else {
-            ""
+      if chat_agent_switching(model) {
+        (
+          {
+            ..model,
+            composer_bot_picker_open: false,
           },
-        },
-        bot_agent_list_commands(model, bot_id),
-      )
-    ComposerBotPicker(open) =>
-      ({ ..model, composer_bot_picker_open: open, }, none)
-    ComposerAgent(agent_id) => {
-      let bound = if model.selected_chat == "" {
-        ""
+          none,
+        )
       } else {
-        chat_agent_id_for(model, model.selected_chat)
+        (
+          {
+            ..model,
+            selected_bot: bot_id,
+            composer_bot_picker_open: false,
+            // A new Bot owns a different Agent catalog; never start the old
+            // Bot's Agent on this Chat.
+            chat_agent_choice: if bot_id == model.selected_bot {
+              model.chat_agent_choice
+            } else {
+              ""
+            },
+          },
+          bot_agent_list_commands(model, bot_id),
+        )
       }
-      let switching = bound != "" && bound != agent_id
-      let running = chat_session_active(model.chat_session_state)
+    ComposerBotPicker(open) =>
       (
         {
           ..model,
-          chat_agent_choice: agent_id,
-          composer_agent_picker_open: false,
-          chat_error: "",
-          chat_notice: if switching && running {
-            tr(
-              model.lang,
-              "Stop the current Agent session before switching to another Agent.",
-              "切换到其他智能体前请先停止当前会话。",
-            )
-          } else if switching {
-            tr(
-              model.lang,
-              "Agent chosen for the next session. Start it to run this Agent.",
-              "已为下一个会话选择智能体。启动会话即可运行。",
-            )
+          composer_bot_picker_open: if open && chat_agent_switching(model) {
+            false
           } else {
-            model.chat_notice
+            open
           },
         },
         none,
       )
+    ComposerAgent(agent_id) => {
+      let selected_chat = model.selected_chat
+      let bound = if selected_chat == "" {
+        ""
+      } else {
+        chat_agent_id_for(model, selected_chat)
+      }
+      let switching_to_other = bound != "" && bound != agent_id
+      let chat_exists = selected_chat != "" &&
+        chat_by_id(model.chats, selected_chat) is Some(_)
+      let live_switchable = model.chat_session_state ==
+        @contracts.AGENT_SESSION_STATE_ACTIVE ||
+        model.chat_session_state ==
+        @contracts.AGENT_SESSION_STATE_WAITING
+      if chat_switch_in_flight(model) && switching_to_other && chat_exists {
+        (
+          {
+            ..model,
+            composer_agent_picker_open: false,
+            chat_notice: if chat_agent_switching(model) {
+              model.chat_notice
+            } else {
+              tr(
+                model.lang,
+                "Another Agent switch is already in progress.",
+                "已有另一项智能体切换正在进行。",
+              )
+            },
+          },
+          none,
+        )
+      } else if switching_to_other && chat_exists && live_switchable {
+        match agent_record_by_id(model.bot_agents, agent_id) {
+          Some(target) =>
+            if model.chat_workspace_id == "" {
+              (
+                {
+                  ..model,
+                  composer_agent_picker_open: false,
+                  chat_error: tr(
+                    model.lang,
+                    "Choose an open workspace before switching this Agent session.",
+                    "切换此智能体会话前请选择已打开的工作区。",
+                  ),
+                },
+                none,
+              )
+            } else {
+              let target_name = if target.name != "" {
+                target.name
+              } else {
+                target.id
+              }
+              (
+                {
+                  ..model,
+                  chat_agent_choice: "",
+                  composer_agent_picker_open: false,
+                  chat_agent_switching_chat: selected_chat,
+                  chat_agent_switching_agent: agent_id,
+                  chat_error: "",
+                  chat_notice: tr(
+                    model.lang,
+                    "Switching Agent to " + target_name + "...",
+                    "正在切换到智能体 " + target_name + "...",
+                  ),
+                },
+                [
+                  ChatAgentSwitch(
+                    selected_chat,
+                    agent_id,
+                    model.chat_workspace_id,
+                    model.chat_worktree_id,
+                  ),
+                ],
+              )
+            }
+          None => ({ ..model, composer_agent_picker_open: false, }, none)
+        }
+      } else if switching_to_other &&
+        chat_exists &&
+        chat_session_active(model.chat_session_state) {
+        // STARTING or ENDING cannot be handed off mid-transition. Keep the
+        // bound Agent and tell the owner to wait for the state to settle.
+        (
+          {
+            ..model,
+            composer_agent_picker_open: false,
+            chat_error: "",
+            chat_notice: tr(
+              model.lang,
+              "Wait for the current Agent session transition to finish before switching.",
+              "请等待当前智能体会话的状态变化完成后再切换。",
+            ),
+          },
+          none,
+        )
+      } else {
+        (
+          {
+            ..model,
+            chat_agent_choice: agent_id,
+            composer_agent_picker_open: false,
+            chat_error: "",
+            chat_notice: if switching_to_other {
+              tr(
+                model.lang,
+                "Agent chosen for the next session. Start it to run this Agent.",
+                "已为下一个会话选择智能体。启动会话即可运行。",
+              )
+            } else {
+              model.chat_notice
+            },
+          },
+          none,
+        )
+      }
     }
     ComposerAgentPicker(open) =>
-      ({ ..model, composer_agent_picker_open: open, }, none)
+      (
+        {
+          ..model,
+          composer_agent_picker_open: if open && chat_agent_switching(model) {
+            false
+          } else {
+            open
+          },
+        },
+        none,
+      )
     SelectChat(chat_id) =>
       match chat_by_id(model.chats, chat_id) {
         Some(chat) => {
@@ -5496,8 +5765,10 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
               route_target: RouteChat(chat.id),
               route_note: "",
               // A metadata refresh must not cancel an in-flight session start
-              // just because chat.get raced ahead of the new session.
-              chat_session_state: if chat.agent_state == "" &&
+              // or Agent switch just because chat.get raced ahead of it.
+              chat_session_state: if model.chat_agent_switching_chat == chat.id {
+                model.chat_session_state
+              } else if chat.agent_state == "" &&
                 model.chat_session_state ==
                 @contracts.AGENT_SESSION_STATE_STARTING {
                 model.chat_session_state
@@ -5746,6 +6017,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
       }
     ChatReadLoaded(chat_id, read) =>
       if chat_id != model.chat_messages_chat ||
+        chat_id == model.chat_agent_switching_chat ||
         (
           model.page == Workroom &&
           model.selected_chat != "" &&
@@ -6120,6 +6392,245 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
         commands,
       )
     }
+    ChatAgentSwitched(result) => {
+      let chat_id = result.chat.chat.id
+      let chats = chats_with_detail(model.chats, result.chat)
+      let details = details_with(model.chat_details, result.chat)
+      let chat = chat_projection_from_detail(result.chat)
+      let selected = model.selected_chat == chat_id
+      let owns_switch = model.chat_agent_switching_chat == chat_id
+      let workspace_id = if result.to_session.workspace_id == "" {
+        chat_default_workspace_id(model)
+      } else {
+        result.to_session.workspace_id
+      }
+      let agent_name = if result.agent.name != "" {
+        result.agent.name
+      } else if result.to_session.agent_id != "" {
+        result.to_session.agent_id
+      } else {
+        tr(model.lang, "Agent", "智能体")
+      }
+      let commands : Array[MachineCommand] = []
+      if selected {
+        commands.push(ChatRead(chat_id, 0L, false))
+        // The handoff boundary lives in `chat.messages`; drain it forward
+        // without replaying the transcript or moving the reader's viewport.
+        commands.push(
+          ChatMessages(
+            chat_id,
+            last_chat_message_id(model.chat_messages),
+            "",
+            false,
+            50,
+          ),
+        )
+        if workspace_id != "" {
+          commands.push(ProjectListWorktrees(workspace_id))
+          commands.push(
+            ChatGitStatus(workspace_id, result.to_session.worktree_id),
+          )
+          commands.push(
+            ChatGitDiff(workspace_id, "", result.to_session.worktree_id),
+          )
+        }
+      }
+      (
+        {
+          ..model,
+          chats,
+          chat_details: details,
+          selected_bot: if selected && chat.bot_id != "" {
+            chat.bot_id
+          } else {
+            model.selected_bot
+          },
+          chat_agent_switching_chat: if owns_switch {
+            ""
+          } else {
+            model.chat_agent_switching_chat
+          },
+          chat_agent_switching_agent: if owns_switch {
+            ""
+          } else {
+            model.chat_agent_switching_agent
+          },
+          chat_session_state: if selected {
+            result.to_session.state
+          } else {
+            model.chat_session_state
+          },
+          chat_workspace_id: if selected {
+            workspace_id
+          } else {
+            model.chat_workspace_id
+          },
+          chat_worktree_id: if selected {
+            result.to_session.worktree_id
+          } else {
+            model.chat_worktree_id
+          },
+          chat_git_status_text: if selected {
+            ""
+          } else {
+            model.chat_git_status_text
+          },
+          chat_git_diff_text: if selected {
+            ""
+          } else {
+            model.chat_git_diff_text
+          },
+          chat_git_status_loading: if selected {
+            workspace_id != ""
+          } else {
+            model.chat_git_status_loading
+          },
+          chat_git_diff_loading: if selected {
+            workspace_id != ""
+          } else {
+            model.chat_git_diff_loading
+          },
+          chat_git_review_workspace: if selected {
+            workspace_id
+          } else {
+            model.chat_git_review_workspace
+          },
+          chat_git_review_worktree: if selected {
+            result.to_session.worktree_id
+          } else {
+            model.chat_git_review_worktree
+          },
+          chat_read_cursor: if selected { 0L } else { model.chat_read_cursor },
+          chat_live_text: if selected {
+            ""
+          } else {
+            model.chat_live_text
+          },
+          chat_live_thinking: if selected {
+            ""
+          } else {
+            model.chat_live_thinking
+          },
+          chat_live_answer: if selected {
+            ""
+          } else {
+            model.chat_live_answer
+          },
+          chat_thinking_open: if selected {
+            false
+          } else {
+            model.chat_thinking_open
+          },
+          chat_thinking_phase: if selected {
+            "done"
+          } else {
+            model.chat_thinking_phase
+          },
+          chat_reveal_key: if selected {
+            ""
+          } else {
+            model.chat_reveal_key
+          },
+          chat_reveal_count: if selected {
+            0
+          } else {
+            model.chat_reveal_count
+          },
+          chat_thinking_reveal_count: if selected {
+            0
+          } else {
+            model.chat_thinking_reveal_count
+          },
+          chat_pending_decision: if selected {
+            ""
+          } else {
+            model.chat_pending_decision
+          },
+          chat_pending_prompt: if selected {
+            ""
+          } else {
+            model.chat_pending_prompt
+          },
+          chat_agent_choice: if selected {
+            ""
+          } else {
+            model.chat_agent_choice
+          },
+          composer_agent_picker_open: if selected {
+            false
+          } else {
+            model.composer_agent_picker_open
+          },
+          chat_loading_older: if selected {
+            false
+          } else {
+            model.chat_loading_older
+          },
+          chat_follow_latest: if selected {
+            true
+          } else {
+            model.chat_follow_latest
+          },
+          chat_get_chat: if selected { "" } else { model.chat_get_chat },
+          chat_error: if selected { "" } else { model.chat_error },
+          chat_notice: if selected {
+            tr(
+              model.lang,
+              "Switched Agent to " + agent_name +
+              "; handoff boundary recorded.",
+              "已切换到智能体 " + agent_name + "，交接边界已记录。",
+            )
+          } else {
+            model.chat_notice
+          },
+        },
+        commands,
+      )
+    }
+    ChatAgentSwitchFailed(chat_id, message) => {
+      let owns_switch = model.chat_agent_switching_chat == chat_id
+      let selected = chat_id == model.selected_chat || chat_id == ""
+      let hint = tr(
+        model.lang,
+        "Agent switch failed; the previous Agent session remains active.",
+        "智能体切换失败；原智能体会话仍在运行。",
+      )
+      let error_text = hint + " (" + message + ")"
+      let commands : Array[MachineCommand] = []
+      let mut chat_get_chat = model.chat_get_chat
+      if selected {
+        // Re-read the authoritative Chat projection so the bound Agent and
+        // session state never drift from the host after a failed handoff.
+        commands.push(ChatGet(chat_id))
+        chat_get_chat = chat_id
+      }
+      (
+        {
+          ..model,
+          chat_agent_switching_chat: if owns_switch {
+            ""
+          } else {
+            model.chat_agent_switching_chat
+          },
+          chat_agent_switching_agent: if owns_switch {
+            ""
+          } else {
+            model.chat_agent_switching_agent
+          },
+          chat_error: if selected { error_text } else { model.chat_error },
+          // Routine `chat.read` polls clear `chat_error` on the active session;
+          // keeping the notice makes the failure readable after that poll.
+          chat_notice: if selected { error_text } else { model.chat_notice },
+          composer_agent_picker_open: if selected {
+            false
+          } else {
+            model.composer_agent_picker_open
+          },
+          chat_get_chat,
+        },
+        commands,
+      )
+    }
     ChatRevealTick => {
       let thought_revealed = advance_chat_thinking_reveal(model)
       let thought_advanced = thought_revealed.chat_thinking_reveal_count !=
@@ -6246,6 +6757,22 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
               "Open a Chat before starting a session.",
               "启动会话前请先打开一个对话。",
             ),
+          },
+          none,
+        )
+      } else if chat_agent_switching(model) {
+        (
+          {
+            ..model,
+            chat_notice: if model.chat_notice != "" {
+              model.chat_notice
+            } else {
+              tr(
+                model.lang,
+                "Switching the Agent...",
+                "正在切换智能体...",
+              )
+            },
           },
           none,
         )
@@ -8974,28 +9501,48 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
         none,
       )
     AgentWorkspaceSelect(value) =>
+      if chat_agent_switching(model) {
+        (
+          {
+            ..model,
+            agent: { ..model.agent, workspace_picker_open: false, },
+          },
+          none,
+        )
+      } else {
+        (
+          {
+            ..model,
+            agent: {
+              ..model.agent,
+              workspace_id: value,
+              workspace_picker_open: false,
+            },
+            chat_workspace_id: if model.selected_chat != "" &&
+              !chat_session_active(model.chat_session_state) {
+              value
+            } else {
+              model.chat_workspace_id
+            },
+          },
+          none,
+        )
+      }
+    AgentPicker(open) =>
+      ({ ..model, agent: { ..model.agent, agent_picker_open: open, }, }, none)
+    AgentWorkspacePicker(open) =>
       (
         {
           ..model,
           agent: {
             ..model.agent,
-            workspace_id: value,
-            workspace_picker_open: false,
-          },
-          chat_workspace_id: if model.selected_chat != "" &&
-            !chat_session_active(model.chat_session_state) {
-            value
-          } else {
-            model.chat_workspace_id
+            workspace_picker_open: if open && chat_agent_switching(model) {
+              false
+            } else {
+              open
+            },
           },
         },
-        none,
-      )
-    AgentPicker(open) =>
-      ({ ..model, agent: { ..model.agent, agent_picker_open: open, }, }, none)
-    AgentWorkspacePicker(open) =>
-      (
-        { ..model, agent: { ..model.agent, workspace_picker_open: open, }, },
         none,
       )
     AgentSessionPicker(open) =>
@@ -9245,6 +9792,24 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
         chat_by_id(model.chats, model.selected_chat) is Some(_) {
         if prompt == "" {
           (model, none)
+        } else if chat_agent_switching(model) {
+          // Keep the draft intact. Sending while a handoff is in flight would
+          // target whichever runtime happens to be active at that instant.
+          (
+            {
+              ..model,
+              chat_notice: if model.chat_notice != "" {
+                model.chat_notice
+              } else {
+                tr(
+                  model.lang,
+                  "Switching the Agent...",
+                  "正在切换智能体...",
+                )
+              },
+            },
+            none,
+          )
         } else if model.chat_session_state ==
           @contracts.AGENT_SESSION_STATE_STARTING {
           // A start is already in flight; keep the draft and the queued prompt
@@ -9417,6 +9982,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
       if model.selected_chat == "" ||
         chat_by_id(model.chats, model.selected_chat) is None ||
         prompt == "" ||
+        chat_agent_switching(model) ||
         !chat_session_active(model.chat_session_state) {
         (model, none)
       } else {
@@ -9443,6 +10009,10 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
     }
     AgentStopSession =>
       if model.selected_chat != "" &&
+        chat_by_id(model.chats, model.selected_chat) is Some(_) &&
+        chat_agent_switching(model) {
+        (model, none)
+      } else if model.selected_chat != "" &&
         chat_by_id(model.chats, model.selected_chat) is Some(_) {
         (
           {

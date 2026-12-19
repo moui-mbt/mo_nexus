@@ -16,6 +16,7 @@ fn scene_fixture_env_off() -> Unit {
     "MONEXUS_SCENE_BOTS",
     "MONEXUS_SCENE_TEAM",
     "MONEXUS_SCENE_CHAT",
+    "MONEXUS_SCENE_CHAT_SWITCH",
     "MONEXUS_SCENE_WORK",
     "MONEXUS_SCENE_BOT_TAB",
     "MONEXUS_SCENE_DESK",
@@ -128,6 +129,38 @@ test "the chat scene settles its project and Git review projections" {
   assert_false(scene_fixture_has_loading_placeholder(harness))
   assert_true(harness.has_text("Ship the 0.1.0 desktop build"))
   assert_true(harness.has_text("branch main"))
+}
+
+///|
+test "the chat switch scene settles the in-flight and handoff states" {
+  scene_fixture_env_off()
+  @env.set_env_var("MONEXUS_SCENE_CHAT", "demo")
+  @env.set_env_var("MONEXUS_SCENE_CHAT_SWITCH", "handoff")
+  @env.set_env_var("MONEXUS_SCENE_PAGE", "Workroom")
+  defer @env.unset_env_var("MONEXUS_SCENE_CHAT")
+  defer @env.unset_env_var("MONEXUS_SCENE_CHAT_SWITCH")
+  defer @env.unset_env_var("MONEXUS_SCENE_PAGE")
+  let model = Model::new()
+  assert_eq(model.selected_chat, "cht_scene_chat")
+  assert_eq(model.chat_agent_switching_chat, "")
+  assert_true(
+    model.chat_messages.any(fn(message) { chat_message_is_handoff(message) }),
+  )
+  match chat_detail_by_id(model.chat_details, model.selected_chat) {
+    Some(detail) =>
+      match detail.agent {
+        Some(agent) => assert_eq(agent.id, "agn_scene_second")
+        None => fail("switch scene lost the target Agent")
+      }
+    None => fail("switch scene lost the Chat detail")
+  }
+  let harness = work_test_harness(model)
+  assert_false(scene_fixture_has_loading_placeholder(harness))
+  let base = scene_chat_model(update(Model::new(), SelectPage(Workroom)))
+  let switching = scene_chat_switch_model(base, "switching")
+  assert_eq(switching.chat_agent_switching_chat, "cht_scene_chat")
+  assert_eq(switching.chat_agent_switching_agent, "agn_scene_second")
+  assert_true(switching.chat_notice.contains("agn_scene_second") || switching.chat_notice.contains("Research · reviewer") || switching.chat_notice != "")
 }
 
 ///|

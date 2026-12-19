@@ -52,6 +52,7 @@ fn machine_notice(command : MachineCommand, detail : String) -> String {
     ChatRead(_, _, _) => "chat read"
     ChatCreate(_, title, _, _, _, _, _, _, _) => "chat created: " + title
     ChatAgentSessionStart(_, _, _, _) => "chat agent session started"
+    ChatAgentSwitch(_, _, _, _) => "chat agent switched"
     ChatGitStatus(_, _) => "chat git status updated"
     ChatGitDiff(_, _, _) => "chat diff updated"
     ChatSend(_, _) => "chat message sent"
@@ -372,6 +373,43 @@ async fn dispatch_chat_session_start(
       }
     Err(message) =>
       dispatch(ChatError(chat_id, "chat.agent_session.start: " + message))
+  }
+}
+
+///|
+async fn dispatch_chat_agent_switch(
+  client : @client.RpcClient,
+  chat_id : String,
+  agent_id : String,
+  workspace_id : String,
+  worktree_id : String,
+) -> Unit {
+  let id = request_id("cmd")
+  match
+    client.call_json(
+      id,
+      @contracts.METHOD_CHAT_AGENT_SWITCH,
+      @contracts.chat_agent_switch_params(
+        id,
+        chat_id,
+        agent_id,
+        workspace_id,
+        "",
+        worktree_id~,
+      ),
+    ) {
+    Ok(json) =>
+      match @contracts.chat_agent_switch_from_result(json) {
+        Ok(result) => dispatch(ChatAgentSwitched(result))
+        Err(message) =>
+          dispatch(
+            ChatAgentSwitchFailed(chat_id, "chat.agent.switch: " + message),
+          )
+      }
+    Err(message) =>
+      dispatch(
+        ChatAgentSwitchFailed(chat_id, "chat.agent.switch: " + message),
+      )
   }
 }
 
@@ -1444,6 +1482,14 @@ async fn execute_machine_command(
     }
     ChatAgentSessionStart(chat_id, agent_id, workspace_id, worktree_id) =>
       dispatch_chat_session_start(
+        client,
+        chat_id,
+        agent_id,
+        workspace_id,
+        worktree_id,
+      )
+    ChatAgentSwitch(chat_id, agent_id, workspace_id, worktree_id) =>
+      dispatch_chat_agent_switch(
         client,
         chat_id,
         agent_id,

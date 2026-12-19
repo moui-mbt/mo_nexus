@@ -859,6 +859,15 @@ fn chat_has_restart_boundary(messages : Array[@contracts.ChatMessage]) -> Bool {
 }
 
 ///|
+/// A host-written Agent handoff boundary. `body_ref` carries the handoff id
+/// (`hnd_...`); the switch boundary leaves `agent_session_id` empty so it can
+/// never be mistaken for an interrupted-session restart footer.
+fn chat_message_is_handoff(message : @contracts.ChatMessage) -> Bool {
+  message.role == @contracts.CHAT_MESSAGE_ROLE_SYSTEM &&
+  message.body_ref.has_prefix("hnd_")
+}
+
+///|
 fn workroom_chat_message_entry(
   model : Model,
   message : @contracts.ChatMessage,
@@ -887,16 +896,26 @@ fn workroom_chat_message_entry(
       complete~,
     )
   } else {
-    @views.column(
+    let handoff = chat_message_is_handoff(message)
+    let label = if handoff {
+      tr(model.lang, "Agent handoff", "智能体交接")
+    } else {
+      tr(model.lang, "System", "系统")
+    }
+    let label_tone = if handoff { ui_accent() } else { ui_dim() }
+    let body_tone = if handoff { ui_text_color() } else { ui_muted() }
+    let inner_width = if handoff {
+      (workroom_inner_width() - 24.0).max(0.0)
+    } else {
+      workroom_inner_width()
+    }
+    let content = @views.column(
       [
         @views.row(
           [
-            @views.text(
-              tr(model.lang, "System", "系统"),
-              align=@core.TextAlign::TextStart,
-            )
+            @views.text(label, align=@core.TextAlign::TextStart)
             .font(ui_font(9.5, 570))
-            .foreground(ui_dim()),
+            .foreground(label_tone),
             @views.spacer(weight=1.0),
             if when == "" {
               ui_meta("")
@@ -906,19 +925,31 @@ fn workroom_chat_message_entry(
           ],
           spacing=7.0,
           align=@style.CrossAlign::Center,
-        ).frame(width=workroom_inner_width()),
+        ).frame(width=inner_width),
         @views.text(
           message.body,
-          width=workroom_inner_width(),
+          width=inner_width,
           align=@core.TextAlign::TextStart,
           wrap=true,
         )
-        .font(ui_font(10.0, 400))
-        .foreground(ui_muted()),
+        .font(ui_font(10.0, if handoff { 500 } else { 400 }))
+        .foreground(body_tone),
       ],
       spacing=5.0,
       align=@style.CrossAlign::Start,
-    ).frame(width=workroom_inner_width())
+    ).frame(width=inner_width)
+    if handoff {
+      @views.container(
+        @views.padding_xy(content, horizontal=12.0, vertical=9.0),
+        width=workroom_inner_width(),
+        background=ui_accent_soft(),
+        corner_radius=6.0,
+        border=Some(ui_edge(ui_accent().multiply_alpha(0.28))),
+        padding=0.0,
+      )
+    } else {
+      content
+    }
   }
 }
 
@@ -1791,17 +1822,27 @@ fn workroom_tool(icon : String, msg : Msg) -> @moui.View[Msg] {
 }
 
 ///|
-fn workroom_send_button() -> @moui.View[Msg] {
-  @views.container(
-    @views.lucide_icon("send", size=12.0, color=ui_on_ink(), stroke_width=2.0),
+fn workroom_send_button(disabled~ : Bool = false) -> @moui.View[Msg] {
+  let view = @views.container(
+    @views.lucide_icon(
+      "send",
+      size=12.0,
+      color=if disabled { ui_surface() } else { ui_on_ink() },
+      stroke_width=2.0,
+    ),
     width=22.0,
     height=22.0,
-    background=ui_ink(),
+    background=if disabled { ui_border_soft() } else { ui_ink() },
     corner_radius=3.0,
     padding=0.0,
   )
-  .on_tap(ComposerSend)
-  .cursor(@core.CursorStyle::Icon(@core.CursorIcon::CursorPointer))
+  if disabled {
+    view
+  } else {
+    view
+    .on_tap(ComposerSend)
+    .cursor(@core.CursorStyle::Icon(@core.CursorIcon::CursorPointer))
+  }
 }
 
 ///|
@@ -1810,6 +1851,7 @@ fn workroom_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
     return desk_composer(model, bot)
   }
   let bot_items = workroom_bot_items(model)
+  let switching = chat_agent_switching(model)
   // Three context pickers share the row evenly so long Bot/Agent names keep
   // readable labels. The 16pt gutter keeps Reply and Agent visibly apart.
   let meta_gap = 16.0
@@ -1824,6 +1866,7 @@ fn workroom_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
       fn(open) { ComposerBotPicker(open) },
       tr(model.lang, "Select a Bot", "选择 Bot"),
       meta_field_width,
+      disabled=switching,
     ),
     ui_select_field(
       tr(model.lang, "Agent", "智能体"),
@@ -1845,6 +1888,7 @@ fn workroom_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
         tr(model.lang, "Select an Agent", "选择智能体")
       },
       meta_field_width,
+      disabled=switching,
     ),
     ui_select_field(
       tr(model.lang, "Project", "项目"),
@@ -1854,6 +1898,7 @@ fn workroom_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
       fn(open) { AgentWorkspacePicker(open) },
       tr(model.lang, "Select a workspace", "选择工作区"),
       meta_field_width,
+      disabled=switching,
     ),
   ]
   let tools : Array[@moui.View[Msg]] = [
@@ -1862,7 +1907,9 @@ fn workroom_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
     workroom_tool("list", SelectPage(Tasks)),
     @views.spacer(weight=1.0),
   ]
-  if model.selected_chat != "" && !chat_session_active(model.chat_session_state) {
+  if model.selected_chat != "" &&
+    !chat_session_active(model.chat_session_state) &&
+    !switching {
     tools.push(
       ui_ghost_small(
         tr(model.lang, "Start session", "启动会话"),
@@ -1884,7 +1931,7 @@ fn workroom_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
       .on_tap(AgentStopSession)
       .cursor(@core.CursorStyle::Icon(@core.CursorIcon::CursorPointer)),
     )
-  } else if chat_session_active(model.chat_session_state) {
+  } else if chat_session_active(model.chat_session_state) && !switching {
     tools.push(
       @views.container(
         @views.lucide_icon("square", size=10.0, color=ui_danger()),
@@ -1903,13 +1950,23 @@ fn workroom_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
   // settled by the reply, and a draft because the handoff is the message.
   if model.selected_chat != "" &&
     chat_session_active(model.chat_session_state) &&
-    model.agent.input.trim() != "" {
+    model.agent.input.trim() != "" &&
+    !switching {
     tools.push(
       ui_ghost_small(tr(model.lang, "Hand off", "交活"), ComposerHandoff),
     )
   }
-  tools.push(ui_mono(tr(model.lang, "↵ send", "↵ 发送"), 8.5))
-  tools.push(workroom_send_button())
+  if switching {
+    tools.push(
+      ui_state_pill(
+        tr(model.lang, "Switching Agent", "正在切换智能体"),
+        ui_accent(),
+      ),
+    )
+  } else {
+    tools.push(ui_mono(tr(model.lang, "↵ send", "↵ 发送"), 8.5))
+  }
+  tools.push(workroom_send_button(disabled=switching))
   let feedback : Array[@moui.View[Msg]] = []
   if model.chat_error != "" {
     feedback.push(
@@ -1921,6 +1978,26 @@ fn workroom_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
       )
       .font(ui_font(9.5, 400))
       .foreground(ui_danger()),
+    )
+  } else if switching {
+    let switching_text = if model.chat_notice != "" {
+      model.chat_notice
+    } else {
+      tr(
+        model.lang,
+        "Switching Agent to " + chat_switching_agent_label(model) + "...",
+        "正在切换到智能体 " + chat_switching_agent_label(model) + "...",
+      )
+    }
+    feedback.push(
+      @views.text(
+        ui_truncate(switching_text, workroom_inner_width(), 9.5),
+        width=workroom_inner_width(),
+        align=@core.TextAlign::TextStart,
+        wrap=false,
+      )
+      .font(ui_font(9.5, 500))
+      .foreground(ui_accent()),
     )
   } else if model.chat_notice != "" {
     feedback.push(ui_meta(model.chat_notice))

@@ -49,6 +49,28 @@ fn p1_agent(
 }
 
 ///|
+fn p1_review_agent(bot_id : String) -> @contracts.AgentRecord {
+  {
+    ..p1_agent(
+      "agent_2",
+      bot_id,
+      "Ada · review",
+      "claude-code",
+      @contracts.AGENT_LIFECYCLE_ACTIVE,
+    ),
+    runtime_binding: @contracts.RuntimeBinding::new(
+      software_id="claude-code",
+      adapter_id="acp",
+      launch_kind=@contracts.RUNTIME_LAUNCH_ACP,
+      command="",
+      args=[],
+      model_profile="review",
+      hash="sha256:agent_2_review",
+    ),
+  }
+}
+
+///|
 fn p1_workspace(
   id : String,
   name : String,
@@ -174,6 +196,52 @@ fn p1_message(
     digest="",
     created_at="2026-01-02T00:00:00Z",
     body~,
+  )
+}
+
+///|
+/// A host-shaped `chat.agent.switch` result for a desktop projection test.
+fn p1_switch_result(
+  detail : @contracts.ChatDetail,
+  to_agent : @contracts.AgentRecord,
+) -> @contracts.ChatAgentSwitchResult raise {
+  let old_session = match detail.active_agent_session {
+    Some(record) => record
+    None => fail("fixture needs an active AgentSession")
+  }
+  let from_session = {
+    ..old_session,
+    runtime_session_id: "rt_old",
+    state: @contracts.AGENT_SESSION_STATE_ENDED,
+    ended_at: "2026-01-02T00:05:00Z",
+    end_reason: @contracts.AGENT_SESSION_END_REASON_AGENT_SWITCH,
+  }
+  let to_session = @contracts.AgentSession::new(
+    id="asn_" + detail.chat.id + "_next",
+    chat_id=detail.chat.id,
+    agent_id=to_agent.id,
+    runtime_session_id="rt_new",
+    workspace_id="ws_1",
+    workspace_root="/tmp/demo",
+    permission_snapshot_hash="sha256:new",
+    state=@contracts.AGENT_SESSION_STATE_ACTIVE,
+    handoff_from_session_id=old_session.id,
+    started_at="2026-01-02T00:05:00Z",
+  )
+  let switched = @contracts.ChatDetail::new(
+    chat={ ..detail.chat, updated_at: "2026-01-02T00:05:00Z" },
+    participants=detail.participants,
+    active_agent_session=Some(to_session),
+    agent=Some(to_agent),
+  )
+  @contracts.ChatAgentSwitchResult::new(
+    chat=switched,
+    from_session~,
+    to_session~,
+    agent=to_agent,
+    boundary_id="hnd_desktop_test",
+    old_permission_snapshot_hash=old_session.permission_snapshot_hash,
+    new_permission_snapshot_hash=to_session.permission_snapshot_hash,
   )
 }
 
@@ -1206,6 +1274,535 @@ test "the composer Agent choice starts the session with the chosen Agent" {
     ChatAgentSessionStart(_, agent_id, _, _) => assert_eq(agent_id, "agent_2")
     _ => fail("expected chat.agent_session.start with the chosen Agent")
   }
+}
+
+///|
+test "choosing another Agent on a live Chat dispatches the handoff and locks actions" {
+  let bot = p1_bot("bot_a", "Ada", ["claude-code"])
+  let first = p1_agent(
+    "agent_1",
+    "bot_a",
+    "Ada · coding",
+    "claude-code",
+    @contracts.AGENT_LIFECYCLE_ACTIVE,
+  )
+  let second = p1_review_agent("bot_a")
+  let detail = p1_chat_detail(
+    "chat_a",
+    "bot_a",
+    "Plan the release",
+    "",
+    "agent_1",
+    @contracts.AGENT_SESSION_STATE_ACTIVE,
+  )
+  let model = update(
+    update(chat_window_model(), BotsLoaded([bot])),
+    ChatsLoaded([detail]),
+  )
+  let opened = update(model, ChatOpened(detail))
+  let model = update(opened, BotAgentsLoaded("bot_a", [first, second]))
+  let drafted = update(model, AgentInputDraft("ship it"))
+  let (switching, commands) = update_full(drafted, ComposerAgent("agent_2"))
+  assert_eq(switching.chat_agent_switching_chat, "chat_a")
+  assert_eq(switching.chat_agent_switching_agent, "agent_2")
+  assert_eq(switching.chat_agent_choice, "")
+  assert_eq(
+    switching.chat_session_state,
+    @contracts.AGENT_SESSION_STATE_ACTIVE,
+  )
+  assert_eq(switching.agent.input, "ship it")
+  assert_true(switching.chat_notice.contains("Ada · review"))
+  assert_eq(commands.length(), 1)
+  match commands[0] {
+    ChatAgentSwitch(chat_id, agent_id, workspace_id, worktree_id) => {
+      assert_eq(chat_id, "chat_a")
+      assert_eq(agent_id, "agent_2")
+      assert_eq(workspace_id, "ws_1")
+      assert_eq(worktree_id, "")
+    }
+    _ => fail("expected chat.agent.switch for the live Chat")
+  }
+  // A repeated selection keeps the first handoff and does not emit a second.
+  let (repeated, repeated_commands) = update_full(
+    switching,
+    ComposerAgent("agent_2"),
+  )
+  assert_eq(repeated.chat_agent_switching_chat, "chat_a")
+  assert_eq(repeated.chat_agent_switching_agent, "agent_2")
+  assert_eq(repeated_commands.length(), 0)
+  // The picker and every action that would race the handoff stay locked.
+  let picker = update(switching, ComposerAgentPicker(true))
+  assert_false(picker.composer_agent_picker_open)
+  let (sent, send_commands) = update_full(switching, ComposerSend)
+  assert_eq(send_commands.length(), 0)
+  assert_eq(sent.agent.input, "ship it")
+  assert_eq(sent.chat_agent_switching_chat, "chat_a")
+  let (started, start_commands) = update_full(switching, ChatStartSession)
+  assert_eq(start_commands.length(), 0)
+  assert_eq(started.chat_agent_switching_chat, "chat_a")
+  assert_eq(started.chat_session_state, @contracts.AGENT_SESSION_STATE_ACTIVE)
+  let (handed, handoff_commands) = update_full(switching, ComposerHandoff)
+  assert_eq(handoff_commands.length(), 0)
+  assert_eq(handed.chat_agent_switching_chat, "chat_a")
+  let (stopped, stop_commands) = update_full(switching, AgentStopSession)
+  assert_eq(stop_commands.length(), 0)
+  assert_eq(stopped.chat_session_state, @contracts.AGENT_SESSION_STATE_ACTIVE)
+  assert_eq(stopped.chat_agent_switching_chat, "chat_a")
+  let workspace_picker = update(switching, AgentWorkspacePicker(true))
+  assert_false(workspace_picker.agent.workspace_picker_open)
+  let workspace = update(switching, AgentWorkspaceSelect("ws_2"))
+  assert_eq(workspace.chat_workspace_id, "ws_1")
+  assert_eq(workspace.agent.workspace_id, switching.agent.workspace_id)
+  assert_false(workspace.agent.workspace_picker_open)
+}
+
+///|
+test "a WAITING Chat can hand off while STARTING and ENDING wait" {
+  let bot = p1_bot("bot_a", "Ada", ["claude-code"])
+  let first = p1_agent(
+    "agent_1",
+    "bot_a",
+    "Ada · coding",
+    "claude-code",
+    @contracts.AGENT_LIFECYCLE_ACTIVE,
+  )
+  let second = p1_review_agent("bot_a")
+  let load_model = fn(state : String) -> Model {
+    let detail = p1_chat_detail("chat_a", "bot_a", "Plan the release", "", "agent_1", state)
+    let model = update(
+      update(chat_window_model(), BotsLoaded([bot])),
+      ChatsLoaded([detail]),
+    )
+    let opened = update(model, ChatOpened(detail))
+    update(opened, BotAgentsLoaded("bot_a", [first, second]))
+  }
+  let waiting = load_model(@contracts.AGENT_SESSION_STATE_WAITING)
+  let (moving, commands) = update_full(waiting, ComposerAgent("agent_2"))
+  assert_eq(commands.length(), 1)
+  assert_eq(moving.chat_agent_switching_chat, "chat_a")
+  assert_eq(moving.chat_agent_switching_agent, "agent_2")
+  for state in [
+    @contracts.AGENT_SESSION_STATE_STARTING,
+    @contracts.AGENT_SESSION_STATE_ENDING,
+  ] {
+    let model = load_model(state)
+    let (waited, transition_commands) = update_full(
+      model,
+      ComposerAgent("agent_2"),
+    )
+    assert_eq(transition_commands.length(), 0)
+    assert_eq(waited.chat_agent_switching_chat, "")
+    assert_eq(waited.chat_agent_switching_agent, "")
+    assert_eq(waited.chat_agent_choice, "")
+    assert_true(waited.chat_notice.contains("session transition"))
+  }
+}
+
+///|
+test "ChatAgentSwitched projects the new Agent session and drains the boundary" {
+  let bot = p1_bot("bot_a", "Ada", ["claude-code"])
+  let first = p1_agent(
+    "agent_1",
+    "bot_a",
+    "Ada · coding",
+    "claude-code",
+    @contracts.AGENT_LIFECYCLE_ACTIVE,
+  )
+  let second = p1_review_agent("bot_a")
+  let detail = p1_chat_detail(
+    "chat_a",
+    "bot_a",
+    "Plan the release",
+    "",
+    "agent_1",
+    @contracts.AGENT_SESSION_STATE_ACTIVE,
+  )
+  let model = update(
+    update(chat_window_model(), BotsLoaded([bot])),
+    ChatsLoaded([detail]),
+  )
+  let opened = update(model, ChatOpened(detail))
+  let model = update(opened, BotAgentsLoaded("bot_a", [first, second]))
+  let history = p1_message(
+    "msg_1",
+    "chat_a",
+    @contracts.CHAT_MESSAGE_ROLE_ASSISTANT,
+    "previous reply",
+  )
+  let prompt = p1_message(
+    "msg_2",
+    "chat_a",
+    @contracts.CHAT_MESSAGE_ROLE_USER,
+    "ship it",
+  )
+  let loaded = update(
+    model,
+    ChatMessagesLoaded("chat_a", [history, prompt], false, ChatPageLatest),
+  )
+  let read_one = @contracts.ChatReadResult::new(
+    session_id="asn_chat_a",
+    runtime_session_id="",
+    cursor=40L,
+    text="old ",
+    state=@contracts.AGENT_SESSION_STATE_ACTIVE,
+    thinking="old thinking",
+  )
+  let live = update(loaded, ChatReadLoaded("chat_a", read_one))
+  let read_two = @contracts.ChatReadResult::new(
+    session_id="asn_chat_a",
+    runtime_session_id="",
+    cursor=42L,
+    text="live",
+    state=@contracts.AGENT_SESSION_STATE_ACTIVE,
+    pending_decision="dec_allow",
+    thinking="old thinking",
+    answer="old answer",
+  )
+  let live = update(live, ChatReadLoaded("chat_a", read_two))
+  assert_eq(live.chat_live_text, "old live")
+  assert_eq(live.chat_live_answer, "old answer")
+  assert_eq(live.chat_read_cursor, 42L)
+  assert_true(live.chat_thinking_open)
+  assert_eq(live.chat_pending_decision, "dec_allow")
+  let drafted = update(live, AgentInputDraft("next prompt"))
+  let (switching, switch_commands) = update_full(
+    drafted,
+    ComposerAgent("agent_2"),
+  )
+  assert_eq(switch_commands.length(), 1)
+  assert_eq(switching.chat_agent_switching_chat, "chat_a")
+  // A stale read from the old runtime arriving mid-handoff is ignored.
+  let stale = @contracts.ChatReadResult::new(
+    session_id="asn_chat_a",
+    runtime_session_id="rt_old",
+    cursor=99L,
+    text=" stale",
+    state=@contracts.AGENT_SESSION_STATE_WAITING,
+    pending_decision="dec_stale",
+    thinking="stale thinking",
+    answer="stale answer",
+  )
+  let (held, stale_commands) = update_full(
+    switching,
+    ChatReadLoaded("chat_a", stale),
+  )
+  assert_eq(stale_commands.length(), 0)
+  assert_eq(held.chat_live_text, "old live")
+  assert_eq(held.chat_live_answer, "old answer")
+  assert_eq(held.chat_live_thinking, "old thinking")
+  assert_eq(held.chat_read_cursor, 42L)
+  assert_eq(held.chat_pending_decision, "dec_allow")
+  assert_eq(
+    held.chat_session_state,
+    @contracts.AGENT_SESSION_STATE_ACTIVE,
+  )
+  let result = p1_switch_result(detail, second)
+  let (switched, commands) = update_full(held, ChatAgentSwitched(result))
+  assert_eq(switched.chat_agent_switching_chat, "")
+  assert_eq(switched.chat_agent_switching_agent, "")
+  assert_eq(switched.chat_agent_choice, "")
+  assert_false(switched.composer_agent_picker_open)
+  assert_eq(
+    switched.chat_session_state,
+    @contracts.AGENT_SESSION_STATE_ACTIVE,
+  )
+  assert_eq(switched.chat_workspace_id, "ws_1")
+  assert_eq(switched.chat_worktree_id, "")
+  assert_eq(switched.agent.input, "next prompt")
+  assert_eq(switched.chat_read_cursor, 0L)
+  assert_eq(switched.chat_live_text, "")
+  assert_eq(switched.chat_live_thinking, "")
+  assert_eq(switched.chat_live_answer, "")
+  assert_false(switched.chat_thinking_open)
+  assert_eq(switched.chat_thinking_phase, "done")
+  assert_eq(switched.chat_reveal_key, "")
+  assert_eq(switched.chat_reveal_count, 0)
+  assert_eq(switched.chat_thinking_reveal_count, 0)
+  assert_eq(switched.chat_pending_decision, "")
+  assert_eq(switched.chat_pending_prompt, "")
+  assert_true(switched.chat_follow_latest)
+  assert_eq(switched.chat_error, "")
+  assert_true(switched.chat_notice.contains("Switched Agent to Ada · review"))
+  assert_true(switched.chat_notice.contains("handoff boundary recorded"))
+  assert_eq(switched.chat_messages.length(), 2)
+  assert_eq(switched.chat_messages[0].id, "msg_1")
+  assert_eq(switched.chat_messages[1].id, "msg_2")
+  assert_eq(switched.chat_messages_after, "msg_2")
+  assert_eq(switched.chat_details.length(), 1)
+  match switched.chat_details[0].agent {
+    Some(record) => assert_eq(record.id, "agent_2")
+    None => fail("ChatAgentSwitched lost the target Agent")
+  }
+  match switched.chat_details[0].active_agent_session {
+    Some(record) => {
+      assert_eq(record.id, "asn_chat_a_next")
+      assert_eq(record.agent_id, "agent_2")
+      assert_eq(record.handoff_from_session_id, "asn_chat_a")
+    }
+    None => fail("ChatAgentSwitched lost the new AgentSession")
+  }
+  assert_eq(switched.chats.length(), 1)
+  assert_eq(switched.chats[0].agent_name, "Ada · review")
+  assert_eq(switched.chats[0].agent_session_id, "asn_chat_a_next")
+  assert_eq(switched.chats[0].agent_state, @contracts.AGENT_SESSION_STATE_ACTIVE)
+  assert_eq(commands.length(), 5)
+  match commands[0] {
+    ChatRead(chat_id, cursor, false) => {
+      assert_eq(chat_id, "chat_a")
+      assert_eq(cursor, 0L)
+    }
+    _ => fail("expected chat.read from cursor 0 after the handoff")
+  }
+  match commands[1] {
+    ChatMessages(chat_id, after, "", false, 50) => {
+      assert_eq(chat_id, "chat_a")
+      assert_eq(after, "msg_2")
+    }
+    _ => fail("expected a forward chat.messages drain after the handoff")
+  }
+  match commands[2] {
+    ProjectListWorktrees("ws_1") => ()
+    _ => fail("expected worktree refresh for the new session workspace")
+  }
+  match commands[3] {
+    ChatGitStatus("ws_1", "") => ()
+    _ => fail("expected git status refresh for the new session")
+  }
+  match commands[4] {
+    ChatGitDiff("ws_1", "", "") => ()
+    _ => fail("expected git diff refresh for the new session")
+  }
+  let body = @contracts.chat_agent_switch_boundary_body(
+    "Ada · coding",
+    "agent_1",
+    "asn_chat_a",
+    "Ada · review",
+    "agent_2",
+    "asn_chat_a_next",
+    result.old_permission_snapshot_hash,
+    result.new_permission_snapshot_hash,
+  )
+  let boundary = @contracts.ChatMessage::new(
+    id="msg_boundary",
+    chat_id="chat_a",
+    role=@contracts.CHAT_MESSAGE_ROLE_SYSTEM,
+    body_ref=result.boundary_id,
+    body=body,
+    digest=@contracts.chat_message_digest(body, result.boundary_id),
+    agent_session_id="",
+    actor="host",
+    created_at="2026-01-02T00:05:00Z",
+  )
+  let (with_boundary, boundary_commands) = update_full(
+    switched,
+    ChatMessagesLoaded("chat_a", [boundary], false, ChatPageForward),
+  )
+  assert_eq(boundary_commands.length(), 0)
+  assert_eq(with_boundary.chat_messages.length(), 3)
+  assert_eq(with_boundary.chat_messages[2].id, "msg_boundary")
+  assert_eq(with_boundary.chat_messages[2].body_ref, "hnd_desktop_test")
+  assert_eq(with_boundary.chat_messages_after, "msg_boundary")
+  let harness = test_harness_for_model(with_boundary)
+  assert_true(harness.has_text("Agent handoff"))
+  assert_true(float_test_has_contains(harness, "智能体交接边界"))
+  assert_true(float_test_has_contains(harness, "权限已重新评估"))
+  assert_true(float_test_has_contains(harness, "不继承"))
+  // The switch boundary is not a host-restart boundary: an inactive Chat
+  // offers a fresh session instead of a continuation.
+  let ended_session = {
+    ..result.to_session,
+    state: @contracts.AGENT_SESSION_STATE_ENDED,
+    ended_at: "2026-01-02T00:06:00Z",
+    end_reason: @contracts.AGENT_SESSION_END_REASON_AGENT_SWITCH,
+  }
+  let ended_detail = @contracts.ChatDetail::new(
+    chat=result.chat.chat,
+    participants=result.chat.participants,
+    active_agent_session=Some(ended_session),
+    agent=result.chat.agent,
+  )
+  let (inactive, _) = update_full(with_boundary, ChatOpened(ended_detail))
+  assert_eq(inactive.chat_session_state, @contracts.AGENT_SESSION_STATE_ENDED)
+  assert_eq(inactive.chat_messages.length(), 3)
+  let inactive_harness = test_harness_for_model(inactive)
+  assert_true(inactive_harness.has_text("Start Agent session"))
+  assert_false(inactive_harness.has_text("Continue Agent session"))
+}
+
+///|
+test "ChatAgentSwitchFailed keeps the old session and preserves the reason" {
+  let bot = p1_bot("bot_a", "Ada", ["claude-code"])
+  let first = p1_agent(
+    "agent_1",
+    "bot_a",
+    "Ada · coding",
+    "claude-code",
+    @contracts.AGENT_LIFECYCLE_ACTIVE,
+  )
+  let second = p1_review_agent("bot_a")
+  let detail = p1_chat_detail(
+    "chat_a",
+    "bot_a",
+    "Plan the release",
+    "",
+    "agent_1",
+    @contracts.AGENT_SESSION_STATE_ACTIVE,
+  )
+  let model = update(
+    update(chat_window_model(), BotsLoaded([bot])),
+    ChatsLoaded([detail]),
+  )
+  let opened = update(model, ChatOpened(detail))
+  let model = update(opened, BotAgentsLoaded("bot_a", [first, second]))
+  let loaded = update(
+    model,
+    ChatMessagesLoaded(
+      "chat_a",
+      [
+        p1_message(
+          "msg_1",
+          "chat_a",
+          @contracts.CHAT_MESSAGE_ROLE_USER,
+          "ship it",
+        ),
+      ],
+      false,
+      ChatPageLatest,
+    ),
+  )
+  let drafted = update(loaded, AgentInputDraft("ship it"))
+  let (switching, _) = update_full(drafted, ComposerAgent("agent_2"))
+  assert_eq(switching.chat_agent_switching_chat, "chat_a")
+  let message = "chat.agent.switch: Conflict: target Agent runtime binding must differ from the active session."
+  let (failed, commands) = update_full(
+    switching,
+    ChatAgentSwitchFailed("chat_a", message),
+  )
+  assert_eq(failed.chat_agent_switching_chat, "")
+  assert_eq(failed.chat_agent_switching_agent, "")
+  assert_eq(failed.chat_agent_choice, "")
+  assert_eq(
+    failed.chat_session_state,
+    @contracts.AGENT_SESSION_STATE_ACTIVE,
+  )
+  assert_eq(failed.agent.input, "ship it")
+  assert_false(failed.composer_agent_picker_open)
+  assert_true(failed.chat_error.contains("Agent switch failed"))
+  assert_true(failed.chat_error.contains(message))
+  assert_true(failed.chat_notice.contains("Agent switch failed"))
+  assert_true(failed.chat_notice.contains(message))
+  assert_eq(failed.chat_get_chat, "chat_a")
+  assert_eq(commands.length(), 1)
+  match commands[0] {
+    ChatGet("chat_a") => ()
+    _ => fail("expected chat.get to re-read the authoritative Chat")
+  }
+  match failed.chat_details[0].agent {
+    Some(record) => assert_eq(record.id, "agent_1")
+    None => fail("failed switch dropped the bound Agent")
+  }
+  // The refresh from chat.get keeps the old session and the failure notice.
+  let (refreshed, _) = update_full(failed, ChatOpened(detail))
+  assert_eq(refreshed.chat_get_chat, "")
+  assert_eq(
+    refreshed.chat_session_state,
+    @contracts.AGENT_SESSION_STATE_ACTIVE,
+  )
+  assert_true(refreshed.chat_error.contains(message))
+  assert_true(refreshed.chat_notice.contains(message))
+  match refreshed.chat_details[0].agent {
+    Some(record) => assert_eq(record.id, "agent_1")
+    None => fail("chat.get refresh dropped the bound Agent")
+  }
+  // Routine chat.read polls clear chat_error but the notice keeps the failure
+  // readable until the owner acts again.
+  let read = @contracts.ChatReadResult::new(
+    session_id="asn_chat_a",
+    runtime_session_id="",
+    cursor=12L,
+    text="",
+    state=@contracts.AGENT_SESSION_STATE_ACTIVE,
+  )
+  let (polled, _) = update_full(refreshed, ChatReadLoaded("chat_a", read))
+  assert_eq(polled.chat_error, "")
+  assert_true(polled.chat_notice.contains(message))
+}
+
+///|
+test "an Agent switch updates its Chat while another Chat stays selected" {
+  let bot = p1_bot("bot_a", "Ada", ["claude-code"])
+  let first = p1_agent(
+    "agent_1",
+    "bot_a",
+    "Ada · coding",
+    "claude-code",
+    @contracts.AGENT_LIFECYCLE_ACTIVE,
+  )
+  let second = p1_review_agent("bot_a")
+  let detail_a = p1_chat_detail(
+    "chat_a",
+    "bot_a",
+    "Plan the release",
+    "",
+    "agent_1",
+    @contracts.AGENT_SESSION_STATE_ACTIVE,
+  )
+  let detail_b = p1_chat_detail(
+    "chat_b",
+    "bot_a",
+    "Review the plan",
+    "",
+    "agent_1",
+    @contracts.AGENT_SESSION_STATE_WAITING,
+  )
+  let model = update(
+    update(chat_window_model(), BotsLoaded([bot])),
+    ChatsLoaded([detail_a, detail_b]),
+  )
+  let opened = update(model, ChatOpened(detail_a))
+  let model = update(opened, BotAgentsLoaded("bot_a", [first, second]))
+  let (switching, _) = update_full(model, ComposerAgent("agent_2"))
+  assert_eq(switching.chat_agent_switching_chat, "chat_a")
+  let elsewhere = update(switching, SelectChat("chat_b"))
+  assert_eq(elsewhere.selected_chat, "chat_b")
+  assert_eq(elsewhere.chat_agent_switching_chat, "chat_a")
+  // Another Chat cannot start a competing switch while the first is in flight.
+  let (blocked, blocked_commands) = update_full(
+    elsewhere,
+    ComposerAgent("agent_2"),
+  )
+  assert_eq(blocked_commands.length(), 0)
+  assert_eq(blocked.chat_agent_switching_chat, "chat_a")
+  assert_true(blocked.chat_notice.contains("Another Agent switch"))
+  let result = p1_switch_result(detail_a, second)
+  let (updated, commands) = update_full(blocked, ChatAgentSwitched(result))
+  assert_eq(commands.length(), 0)
+  assert_eq(updated.chat_agent_switching_chat, "")
+  assert_eq(updated.chat_agent_switching_agent, "")
+  assert_eq(updated.selected_chat, "chat_b")
+  assert_eq(
+    updated.chat_session_state,
+    @contracts.AGENT_SESSION_STATE_WAITING,
+  )
+  assert_eq(updated.chat_details.length(), 2)
+  let mut details_agent = ""
+  for record in updated.chat_details {
+    if record.chat.id == "chat_a" {
+      match record.agent {
+        Some(agent) => details_agent = agent.id
+        None => ()
+      }
+    }
+  }
+  assert_eq(details_agent, "agent_2")
+  assert_eq(updated.chats.length(), 2)
+  let mut projected_name = ""
+  for record in updated.chats {
+    if record.id == "chat_a" {
+      projected_name = record.agent_name
+    }
+  }
+  assert_eq(projected_name, "Ada · review")
 }
 
 ///|

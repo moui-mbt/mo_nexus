@@ -493,13 +493,18 @@ fn ui_stat_card(
 
 ///|
 /// Filled primary action: ink fill, paper label.
-fn ui_primary(label : String, msg : Msg) -> @moui.View[Msg] {
+fn ui_primary(
+  label : String,
+  msg : Msg,
+  disabled~ : Bool = false,
+) -> @moui.View[Msg] {
   @views.button(
     label,
     on_click=msg,
     style=primary_button_style(ui_ink()),
     height=30.0,
   )
+  .disabled(disabled=disabled)
 }
 
 ///|
@@ -602,6 +607,7 @@ fn ui_select_field(
   on_expanded_change : (Bool) -> Msg,
   placeholder : String,
   width : Double,
+  disabled~ : Bool = false,
 ) -> @moui.View[Msg] {
   let mut selected_label = placeholder
   for item in items {
@@ -621,6 +627,7 @@ fn ui_select_field(
     height=32.0,
     label_align=@core.TextAlign::TextStart,
   )
+    .disabled(disabled=disabled)
     .semantics_expanded(expanded~)
     .accessibility_label(label + ": " + selected_label)
   let rows : Array[@moui.View[Msg]] = []
@@ -675,7 +682,7 @@ fn ui_select_field(
       message=Some(on_expanded_change(false)),
     ),
     transition=@presentation.PresentationTransition::Fade,
-    presented=expanded,
+    presented=expanded && !disabled,
     match_anchor_width=false,
   )
   let picker = @presentation.popup_host(trigger, [popup])

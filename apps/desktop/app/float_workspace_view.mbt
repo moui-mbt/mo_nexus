@@ -1434,6 +1434,7 @@ fn float_agent_message_entry(
   width : Double,
 ) -> @moui.View[Msg] {
   let when = workroom_clock(message.created_at)
+  let handoff = chat_message_is_handoff(message)
   let (label, role, tone, body_tone) = if message.role ==
     @contracts.CHAT_MESSAGE_ROLE_USER {
     (
@@ -1449,9 +1450,17 @@ fn float_agent_message_entry(
       ui_text_color(),
       ui_text_color(),
     )
+  } else if handoff {
+    (
+      tr(model.lang, "Agent handoff", "智能体交接"),
+      tr(model.lang, "session boundary", "会话边界"),
+      ui_accent(),
+      ui_text_color(),
+    )
   } else {
     (tr(model.lang, "System", "系统"), "", ui_muted(), ui_muted())
   }
+  let content_width = if handoff { (width - 24.0).max(0.0) } else { width }
   let body = if message.role == @contracts.CHAT_MESSAGE_ROLE_ASSISTANT {
     chat_visible_body(model, message.id, message.body)
   } else {
@@ -1460,10 +1469,10 @@ fn float_agent_message_entry(
   let body_complete = message.role == @contracts.CHAT_MESSAGE_ROLE_ASSISTANT &&
     (message.id != model.chat_reveal_key ||
       model.chat_reveal_count >= message.body.char_length())
-  let body_view = if body_complete && body != "" {
+  let body_present = if body_complete && body != "" {
     @richtext.markdown_viewer(
       source=body,
-      size=@core.Size::new(width=width, height=0.0),
+      size=@core.Size::new(width=content_width, height=0.0),
       font=ui_font(13.0, 400),
       foreground=body_tone,
       key=Some("float-chat-body:" + message.id),
@@ -1471,14 +1480,14 @@ fn float_agent_message_entry(
   } else {
     @views.text(
       body,
-      width~,
+      width=content_width,
       align=@core.TextAlign::TextStart,
       wrap=true,
     )
-    .font(ui_font(13.0, 400))
+    .font(ui_font(13.0, if handoff { 500 } else { 400 }))
     .foreground(body_tone)
   }
-  @views.column(
+  let content = @views.column(
     [
       @views.row(
         [
@@ -1499,12 +1508,24 @@ fn float_agent_message_entry(
         ],
         spacing=6.0,
         align=@style.CrossAlign::Center,
-      ).frame(width~),
-      body_view,
+      ).frame(width=content_width),
+      body_present,
     ],
     spacing=4.0,
     align=@style.CrossAlign::Start,
-  ).frame(width~)
+  ).frame(width=content_width)
+  if handoff {
+    @views.container(
+      @views.padding_xy(content, horizontal=12.0, vertical=9.0),
+      width~,
+      background=ui_accent_soft(),
+      corner_radius=6.0,
+      border=Some(ui_edge(ui_accent().multiply_alpha(0.28))),
+      padding=0.0,
+    )
+  } else {
+    content
+  }
 }
 
 ///|
@@ -1515,7 +1536,12 @@ fn float_agent_pane(
 ) -> @moui.View[Msg] {
   let chat = float_agent_chat(model)
   let bot = active_bot_identity(model)
-  let (status, status_tone) = float_agent_status(model)
+  let switching = chat_agent_switching(model)
+  let (status, status_tone) = if switching {
+    (tr(model.lang, "switching", "切换中"), ui_accent())
+  } else {
+    float_agent_status(model)
+  }
   let session_label = float_agent_session_label(model)
   let title = match chat {
     Some(record) => record.title
@@ -1548,13 +1574,38 @@ fn float_agent_pane(
     spacing=8.0,
     align=@style.CrossAlign::Center,
   ).frame(width~, height=28.0)
-  let session_active = float_agent_session_active(model)
-  let needs_session = !session_active
+  let session_active = float_agent_session_active(model) && !switching
+  let needs_session = !float_agent_session_active(model)
   let notice_height = if needs_session { 58.0 } else { 0.0 }
+  let feedback_text = if model.chat_error != "" {
+    model.chat_error
+  } else if switching {
+    if model.chat_notice != "" {
+      model.chat_notice
+    } else {
+      tr(
+        model.lang,
+        "Switching Agent to " + chat_switching_agent_label(model) + "...",
+        "正在切换到智能体 " + chat_switching_agent_label(model) + "...",
+      )
+    }
+  } else {
+    model.chat_notice
+  }
+  let feedback_tone = if model.chat_error != "" {
+    ui_danger()
+  } else if switching {
+    ui_accent()
+  } else {
+    ui_muted()
+  }
+  let has_feedback = feedback_text != ""
   // Reserve the header, two hairlines, the composer and action row, the
-  // optional empty-session notice, and every 8pt column gap. Reserving only
-  // the controls themselves lets the action row spill past the overlay edge.
-  let fixed_height = if needs_session { 216.0 } else { 150.0 }
+  // optional empty-session notice, feedback, and every 8pt column gap.
+  // Reserving only the controls themselves lets the action row spill past the
+  // overlay edge.
+  let fixed_height = (if needs_session { 216.0 } else { 150.0 }) +
+    (if has_feedback { 24.0 } else { 0.0 })
   let transcript_height = (height - fixed_height).max(36.0)
   let transcript_children : Array[@moui.View[Msg]] = []
   match chat {
@@ -1818,21 +1869,34 @@ fn float_agent_pane(
     line_height=18.0,
   ).accessibility_label(tr(model.lang, "Agent reply", "Agent 回复"))
   let composer_actions : Array[@moui.View[Msg]] = [
-    ui_primary(tr(model.lang, "Send", "发送"), ComposerSend),
+    ui_primary(
+      tr(model.lang, "Send", "发送"),
+      ComposerSend,
+      disabled=switching,
+    ),
   ]
   if session_active {
     composer_actions.push(
       ui_danger_ghost(tr(model.lang, "Stop", "停止"), AgentStopSession),
     )
   }
-  composer_actions.push(
-    @views.text(
-      tr(model.lang, "↵ send · same session", "↵ 发送 · 同一会话"),
-      align=@core.TextAlign::TextStart,
+  if switching {
+    composer_actions.push(
+      ui_state_pill(
+        tr(model.lang, "Switching Agent", "正在切换智能体"),
+        ui_accent(),
+      ),
     )
-    .font(ui_font(12.0, 400))
-    .foreground(ui_muted()),
-  )
+  } else {
+    composer_actions.push(
+      @views.text(
+        tr(model.lang, "↵ send · same session", "↵ 发送 · 同一会话"),
+        align=@core.TextAlign::TextStart,
+      )
+      .font(ui_font(12.0, 400))
+      .foreground(ui_muted()),
+    )
+  }
   composer_actions.push(@views.spacer(weight=1.0))
   let children : Array[@moui.View[Msg]] = [header, ui_divider_soft()]
   if needs_session {
@@ -1891,6 +1955,20 @@ fn float_agent_pane(
   children.push(transcript_view)
   children.push(ui_divider_soft())
   children.push(composer)
+  if has_feedback {
+    children.push(
+      @views.text(
+        ui_truncate(feedback_text, width, 12.0),
+        width~,
+        align=@core.TextAlign::TextStart,
+        wrap=false,
+        ellipsis=true,
+      )
+      .font(ui_font(12.0, if model.chat_error != "" { 400 } else { 500 }))
+      .foreground(feedback_tone)
+      .key("agent-feedback"),
+    )
+  }
   children.push(
     @views.row(composer_actions, spacing=8.0, align=@style.CrossAlign::Center).frame(
       width~,

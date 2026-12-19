@@ -484,8 +484,9 @@ fn desk_composer_height(model : Model) -> Double {
 ///|
 fn desk_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
   let inner = workroom_inner_width()
+  let switching = chat_agent_switching(model)
   let tools : Array[@moui.View[Msg]] = []
-  if chat_session_active(model.chat_session_state) {
+  if chat_session_active(model.chat_session_state) && !switching {
     tools.push(
       @views.container(
         @views.lucide_icon("square", size=10.0, color=ui_danger()),
@@ -502,14 +503,24 @@ fn desk_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
   }
   if model.selected_chat != "" &&
     chat_session_active(model.chat_session_state) &&
-    model.agent.input.trim() != "" {
+    model.agent.input.trim() != "" &&
+    !switching {
     tools.push(
       ui_ghost_small(tr(model.lang, "Hand off", "交活"), ComposerHandoff),
     )
   }
   tools.push(@views.spacer(weight=1.0))
-  tools.push(ui_mono(tr(model.lang, "↵ send", "↵ 发送"), 8.5))
-  tools.push(workroom_send_button())
+  if switching {
+    tools.push(
+      ui_state_pill(
+        tr(model.lang, "Switching Agent", "正在切换智能体"),
+        ui_accent(),
+      ),
+    )
+  } else {
+    tools.push(ui_mono(tr(model.lang, "↵ send", "↵ 发送"), 8.5))
+  }
+  tools.push(workroom_send_button(disabled=switching))
   let feedback : Array[@moui.View[Msg]] = []
   if model.chat_error != "" {
     feedback.push(
@@ -521,6 +532,26 @@ fn desk_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
       )
       .font(ui_font(9.5, 400))
       .foreground(ui_danger()),
+    )
+  } else if switching {
+    let switching_text = if model.chat_notice != "" {
+      model.chat_notice
+    } else {
+      tr(
+        model.lang,
+        "Switching Agent to " + chat_switching_agent_label(model) + "...",
+        "正在切换到智能体 " + chat_switching_agent_label(model) + "...",
+      )
+    }
+    feedback.push(
+      @views.text(
+        ui_truncate(switching_text, inner, 9.5),
+        width=inner,
+        align=@core.TextAlign::TextStart,
+        wrap=false,
+      )
+      .font(ui_font(9.5, 500))
+      .foreground(ui_accent()),
     )
   } else if model.chat_notice != "" {
     feedback.push(ui_meta(model.chat_notice))
