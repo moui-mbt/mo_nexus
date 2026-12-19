@@ -229,6 +229,33 @@ Real ACP adapter:
   the canonical Chat session id, but `chat.read` never replays that cache as
   visible text after a restart.
 
+### Bot shared memory
+
+Desktop: the Bot home rail's **记忆** block lists the Bot's shared memory entry
+count, up to three remembered lines and `+N` overflow; **View and edit** opens
+the **记忆** tab, a Markdown editor with **刷新** and **保存记忆**. A background
+`bot.memory.read` refresh keeps a dirty draft and warns when host memory changed;
+**刷新** reloads and discards the draft. Saving sends the loaded digest, settles
+on redacted persisted content, refuses stale bases, and preserves edits typed
+while the request was running.
+
+```bash
+monexus host rpc --method bot.memory.read --params '{"bot_id":"bot_..."}'
+monexus host rpc --method bot.memory.write --params '{
+  "bot_id":"bot_...","content":"# Memory\n- keeps pricing decisions\n",
+  "base_digest":"<digest from bot.memory.read>","actor":"owner"}'
+```
+
+Each Bot has one `<state_dir>/bots/<bot_id>/MEMORY.md` shared by every Agent of
+that Bot, injected as a bounded summary when the session starts (a Chat
+AgentSession delays the memory context block to the first sent message). Legacy
+Agent identities keep their private `<state_dir>/agents/<agent_id>/MEMORY.md`.
+Writes go through the host: a stale `base_digest` returns Conflict and appends
+`bot.memory.write.denied`; secret-shaped text is redacted before disk, events and
+digest; the body cap is 262144 bytes; identical content is a no-op; a change
+writes `bot.memory.write.requested` and `bot.memory.write.committed` plus an
+immutable snapshot-diff Artifact under `<state_dir>/bots/<bot_id>/artifacts/`.
+
 ### Chat continuation and restart recovery
 
 - The Chat timeline is built from `ChatMessage` and is the only user-visible
@@ -1628,7 +1655,7 @@ no orphan can ever exist.
 | `MONEXUS_RECOVERY_POLL_MS` | durable Run poll interval |
 | `MONEXUS_RECOVERY_UNVERIFIABLE_MS` | transport-error window before `unverifiable` |
 | `MONEXUS_LINK_TRACE=1` | desktop stdout trace of link connecting/online/offline |
-| `MONEXUS_SCENE_PAGE`, `MONEXUS_SCENE_HOST`, `MONEXUS_SCENE_MACHINES`, `MONEXUS_SCENE_FLOAT`, `MONEXUS_SCENE_TERMINAL`, `MONEXUS_SCENE_DECISION` | deterministic `moui screenshot` scenes (tests); `MONEXUS_SCENE_TERMINAL=running` injects a live PTY transcript for focused or floating terminal captures; `MONEXUS_SCENE_DECISION=<decision id>` opens the Decision detail sheet over the page in the demo work scene |
+| `MONEXUS_SCENE_PAGE`, `MONEXUS_SCENE_HOST`, `MONEXUS_SCENE_MACHINES`, `MONEXUS_SCENE_FLOAT`, `MONEXUS_SCENE_TERMINAL`, `MONEXUS_SCENE_DECISION`, `MONEXUS_SCENE_WORK`, `MONEXUS_SCENE_BOTS`, `MONEXUS_SCENE_BOT_TAB` | deterministic `moui screenshot` scenes (tests); `MONEXUS_SCENE_TERMINAL=running` injects a live PTY transcript for focused or floating terminal captures; `MONEXUS_SCENE_DECISION=<decision id>` opens the Decision detail sheet over the page in the demo work scene; `MONEXUS_SCENE_WORK=demo` seeds the Bot home work feed, recent output and shared memory, and `MONEXUS_SCENE_BOT_TAB=memory` opens the Bot Memory tab editor on that seeded memory |
 | `TMUX_TMPDIR` | isolate the tmux server used by tests |
 | `ACCEPTANCE_SKIP_PACKAGE=1` | acceptance uses repo binaries instead of a tarball |
 | `M7_REAL_ACP=1` | acceptance also probes a real ACP adapter |

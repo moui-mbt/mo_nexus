@@ -275,6 +275,15 @@ host 仍是唯一策略判定点；节点只执行由主控签发的策略快照
 - 记忆不是权限来源，也不会因为写在记忆里就获得工具、项目或审批权。记忆内容视为不可信用户内容，不能伪装系统指令。
 - 独立长期人格必须建新 Bot。不能通过给两个 Agent 不同的记忆副本制造两个长期身份；也不能合并两个 Bot 的记忆来创造新人格。
 
+##### 实现增补（2026-12-19）
+
+- 存储：每个 Bot 一份 `<state_dir>/bots/<bot_id>/MEMORY.md`（目录 0700、文件 0644）；legacy Agent 仍用私有 `<state_dir>/agents/<agent_id>/MEMORY.md`。Bot-owned Agent 的 `agent.memory.read/write` 指向 Bot 共享文件，会话启动不创建私有 `MEMORY.md`。
+- RPC：`bot.memory.read {bot_id}` → `{bot_id, content, bytes, digest}`；`bot.memory.write {bot_id, content, base_digest?, actor?, agent_id?, agent_session_id?}` → `{ok, bot_id, content, bytes, digest, artifact_id, redacted}`。digest 用固定种子的确定性哈希，重启后不变。
+- 写规则：`base_digest` 不匹配当前文件即 Conflict，并记录 `bot.memory.write.denied`；内容先脱敏再检查 262144 字节上限，落盘、事件与 digest 都不含秘密原文；内容未变化为 no-op（`artifact_id=""`，不写假审计事件）；变更写入先落不可变快照 diff `<state_dir>/bots/<bot_id>/artifacts/<artifact_id>.diff` 再写 MEMORY.md，并记录 `bot.memory.write.requested` 与 `bot.memory.write.committed`（owner 路径 `decision_id=""`）。
+- 注入：Bot-owned Agent 的会话注入有界 `AGENTS.md` + Bot 共享记忆；Chat 的 AgentSession 把记忆上下文块推迟到首条 `agent.send` 时注入，避免启动前消耗上下文。
+- 桌面：Bot 主页右栏「记忆」显示条目数、最多三条与 `+N`，进入 Memory tab；Memory tab 用受控 Markdown 编辑器，Refresh 重载并丢弃草稿，Save memory 带已载入 digest 调 `bot.memory.write`，保存结果直接采用 host 已脱敏内容；后台刷新遇到脏草稿时保留草稿与旧 base 并警告，保存冲突给出双语提示，保存期间继续输入不会被回答覆盖，迟到回答按当前 Bot 丢弃；legacy fallback 如实说明没有共享记忆文件。
+- 验证：`moon check --target native $(bash scripts/native_packages.sh)` 无警告；contracts 119、host 128、desktop 377、全量 1050 个测试全绿；`scripts/chat_task_smoke.sh` 在真实 host 上 45 项全绿（含重启后共享记忆与 diff Artifact 仍在、第二版 diff 不可变、Chat 注入）；`scripts/agent_smoke.sh` legacy 路径 80 项通过、1 项跳过；双语 1280×800 Bot 主页与 Memory tab 场景截图已走查。
+
 #### 5.2 Agent 工作上下文与交接
 
 - Agent 的长期可复用部分只有配置：固定 runtime binding、工具/技能声明、权限子集和 Bot 分配。Agent 的对话/工作上下文属于 AgentSession，默认随 session 结束而终止。

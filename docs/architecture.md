@@ -368,8 +368,8 @@ MoSpace `services/remote` 已验证的模式（Apache-2.0，可复用并注明�
 
 ### 9.2 Agent 身份与记忆
 
-- **身份长期、会话短期**：Agent（`agt_`）跨 Run 存在；每台机器上分配 `home`（`~/.monexus/agents/<agent>/`），放 `AGENTS.md`（约定/边界）与 `MEMORY.md`（摘要索引）。
-- **注入有上限**：会话启动时 host 把两份文件的摘要（按体积上限截断）注入会话上下文；完整文件留在磁盘，Agent 可用工具读取。`AGENTS.md` 对会话只读；`MEMORY.md` 的写入走 host 工具并留审计。V0.1 不自动整理记忆。
+- **身份长期、会话短期**：legacy Agent（`agt_`）跨 Run 存在；每台机器上分配 `home`（`~/.monexus/agents/<agent>/`），放 `AGENTS.md`（约定/边界）与私有 `MEMORY.md`（摘要索引）。Bot-owned Agent 的长期记忆归 Bot：同一 Bot 的所有 Agent 共享 `<state_dir>/bots/<bot_id>/MEMORY.md`（ADR-0017 §5.1，2026-12-19）。
+- **注入有上限**：会话启动时 host 把两份文件的摘要（按体积上限截断）注入会话上下文；Bot-owned Agent 注入 Bot 共享记忆，Chat 的 AgentSession 把记忆上下文推迟到首条消息发送时注入。完整文件留在磁盘，Agent 可用工具读取。`AGENTS.md` 对会话只读；`MEMORY.md` 的写入走 host 工具并留审计。V0.1 不自动整理记忆。
 - **可审计**：每次 Run 结束时 host 对 `home` 里的记忆文件做快照（diff 落 Artifact），避免「记忆被悄悄改掉」无法回溯。
 - **就绪检查**：启动前 `probe(agent)` 校验可执行文件、版本、登录状态；失败写 `agent.readiness.failed` 并生成 Decision，而不是反复重试。
 - **技能（V0.2）**：按需加载的技能包（渐进披露），与 Orca skills 的思路一致；V0.1 只有 AGENTS.md 约定。
@@ -414,7 +414,7 @@ MoSpace `services/remote` 已验证的模式（Apache-2.0，可复用并注明�
 3. 执行端二次校验：本地执行前由 host 校验；远端 SSH 只执行 host 生成的受限 argv，命令面由机器策略表控制。
 4. 每次判定写审计事件（谁、什么、为何、结果）；Decision 的回答人、时间与选项一并入库。
 5. 密钥只进系统 keychain / 0600 文件；不写日志、不进事件 payload。V0.1 的模型/CLI 凭据由机器上已登录的 Agent 账户提供，host 不把密钥复制进 Workspace；账户托管与代理在 V0.2。
-6. Agent 记忆（§9.2）按 Agent 隔离，快照进 Artifact；策略与 `AGENTS.md` 对会话只读，`MEMORY.md` 写入走审计/审批。
+6. 记忆（§9.2）：legacy Agent 按 Agent 隔离，Bot-owned Agent 共享 Bot 记忆；写入走 host 审计并落不可变快照 diff Artifact；策略与 `AGENTS.md` 对会话只读。
 
 ### 11.3 威胁与对策
 

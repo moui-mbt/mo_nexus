@@ -14,7 +14,7 @@ shell spec that implements it.
 | Primary navigation | 今日 · Bots · 自动化 · 团队, with Settings at the bottom | 今日, 自动化 and 团队 are sidebar rows above Chats; the Bot list follows Chats; Tasks, Manage, Search and the floating workspace stay under 工具. 团队 opens the top-level Team directory and cockpit; Manage holds Projects, Bots and Machines. Inbox has no sidebar or top-bar entry: Decisions live in 需要你 and open the full Decision detail sheet |
 | First screen | 今日: needs you, in progress, recent outputs | Shipped on `wzzc-dev/bot-first-workbench` (W3): 需要你 → 进行中 → 已计划 → 已关闭 across every Bot; the rail lists each Bot's state and each Task's latest saved output (`artifact.recent`); tapping an output routes to its Chat and opens the creation desk. No date (no local clock), and this week's numbers wait until the host projects them |
 | Chat | The Bot's side of a job's progress view | The full transcript and composer, now reached from a 今日 row or the sidebar; W4 (ADR-0022) adds 交活 in the composer and a tracked-Task bar with 通过 / 要改 / 驳回; W5 adds 产出 on that bar, which opens the creation desk (336pt conversation + host-backed Markdown output); committed Bot replies render as Markdown blocks in the transcript and floating Agent pane, while streaming replies stay plain until the reveal finishes (2026-12-19) |
-| Bot home | What this Bot is doing, what it is for, and its work ledger | Shipped (W2, reworked): identity header, tabs 主页 / 聊天 / Agents / 文件, work column and a 现在 / 职责 / 最近的产出 / 高级 rail |
+| Bot home | What this Bot is doing, what it is for, and its work ledger | Shipped (W2, reworked): identity header, tabs 主页 / 聊天 / 记忆 / Agents / 文件, work column and a 现在 / 职责 / 记忆 / 最近的产出 / 高级 rail. 记忆 reads the Bot's host-backed shared MEMORY.md (`bot.memory.read`), and the Memory tab edits it through `bot.memory.write` (2026-12-19) |
 | Create a Bot | Three steps: template → name and a one-line purpose → running; the first Chat opens with the first job sent | Shipped on `wzzc-dev/bot-first-workbench` (W2): the sidebar's `New Bot` button opens the wizard (see Creating a Bot) |
 | Engineering detail | Behind Advanced | The wizard folds the launch command under Advanced and shows a host's reason without the RPC method; Bot rows and the Bot summary no longer show the home folder. Machines, ids and workspace paths still sit in primary surfaces elsewhere |
 
@@ -238,7 +238,7 @@ sheet over Today, a Bot home, the Workroom or a Team cockpit.
 | 今日 | Three sections in the 739pt work column (需要你, 进行中, 已计划; 已关闭 appears once it has rows); 292pt rail with each Bot's state and the latest saved output per Task | Built (W3) from [`wireframes/today.html`](wireframes/today.html); the header shows a live summary because there is no local clock for a date. The rail's 最近的产出 reads host `artifact.recent` (newest saved document version per Task, newest first, capped at 6; file name, Bot and time; tap routes to the Chat and opens the creation desk) with honest loading, empty and failure states. Unbound Decisions, including Team Plan approvals, join 需要你 (2026-12-19): Team rows open their cockpit; owner-level Decisions and Review actions open the 700pt Decision detail sheet |
 | 自动化 | Top-level host trigger list: title, honest host summary, rows with title, state pill, Disable on active or Enable on disabled, cadence · hint, project/workspace context, and notes for expired or un-reenableable triggers | Built: reads host `trigger.list`; Disable and Enable are RPC-backed and never optimistic. Loading, host-off, failure, empty and per-row busy/action-failure states are stated honestly |
 | 团队 | Top-level Team directory (state pill, goal, project, Workers, Lead, Open) and cockpit (Plan / Work & Review, Budget header, Handoff block, Review sheet) | Built: reads host `team.list`, `team.get` and the Plan/Handoff/Review/budget projections; Refresh reloads the directory and selected cockpit. Deep links from Tasks, Bot and Workroom open this page instead of Manage |
-| Bot home | Identity header (38px ink avatar, 21pt name, one-line purpose); tabs 主页 / 聊天 / Agents / 文件; work column 需要你 → 进行中 → 已计划 → 已关闭; rail 现在, 职责, 最近的产出, 高级 (runs-on and Bot id) | Built (W2) from [`wireframes/bot-home.html`](wireframes/bot-home.html); the draft's 记忆 section waits for its projection, while 产出 now reads host `artifact.recent` scoped with `bot_id` (the newest saved document version per Task assigned to the Bot, newest first, capped at 6; file name and save time; tap routes to the Chat and opens the creation desk) with honest loading, empty and failure states, and 主页 automations read host `trigger.list` through the Bot's own Agents. Lifecycle actions live on the top-level 自动化 page; a Team-scoped Decision without a Chat appears in the lead Bot's 需要你 |
+| Bot home | Identity header (38px ink avatar, 21pt name, one-line purpose); tabs 主页 / 聊天 / 记忆 / Agents / 文件; work column 需要你 → 进行中 → 已计划 → 已关闭; rail 现在, 职责, 记忆, 最近的产出, 高级 (runs-on and Bot id) | Built (W2) from [`wireframes/bot-home.html`](wireframes/bot-home.html); 记忆 reads host `bot.memory.read` (the Bot's one shared MEMORY.md: entry count, up to three remembered lines, `+N more`, and a View and edit link into the Memory tab; loading, empty, failure and legacy-fallback states are honest), and the Memory tab edits that same file in a controlled Markdown editor with Refresh and Save memory through `bot.memory.write` using the loaded digest as `base_digest`: stale saves are refused, secret-shaped text is redacted, edits typed during a save survive the answer, and a background refresh keeps a dirty draft with a warning instead of overwriting it (2026-12-19). 产出 reads host `artifact.recent` scoped with `bot_id` (the newest saved document version per Task assigned to the Bot, newest first, capped at 6; file name and save time; tap routes to the Chat and opens the creation desk) with honest loading, empty and failure states, and 主页 automations read host `trigger.list` through the Bot's own Agents. Lifecycle actions live on the top-level 自动化 page; a Team-scoped Decision without a Chat appears in the lead Bot's 需要你 |
 | 一件活的进行视图 | 336pt conversation on the left; the output on the right with a header (file, saved, version, 源码 / 编辑) and an acceptance bar (人工验收: 驳回 / 要改 / 通过); the job's steps in the top bar | Built (W5, ADR-0023) from [`wireframes/work-view.html`](wireframes/work-view.html): the tracked-Task bar's 产出 opens 336pt conversation + Markdown output; header shows the file, saved/version, 编辑/预览, 存为产出 and 关闭; the acceptance bar sits in the output footer. The top-bar lifecycle step strip (Handoff / Working / Review) is shipped; Run detail evidence cards keep command output and artifact rows collapsed behind Show/Hide output (2026-12-19) |
 | 创建 Bot | + → template → name and a one-line purpose → 开始; model, agent and machine folded under Advanced | Built (W2) rather than drawn: see Creating a Bot |
 | 审阅与验收 | Output preview at 60%; acceptance points, the Bot's own summary and evidence (command results collapsed); 通过 / 要改 / 驳回, the last two need a reason | 聊天验收条与 Task 详情（W4，ADR-0022），以及创作台产出预览 + 页脚验收条（W5，ADR-0023）已实现；通过 / 要改 / 驳回，后两者要求理由。Bot 自述（2026-12-19）：聊天 Task 结算时 host 把脱敏、限长的 Bot 回复写入 `result_summary`，Task 详情以 Markdown 渲染，创作台页脚给一行纯文本预览。证据折叠（2026-12-19）：Run 详情每张证据卡片默认收起命令输出与产物行，逐项 Show/Hide output 展开 |
@@ -382,9 +382,18 @@ home (see Key screens): 需要你 comes first, the tabs become
 - Identity header: 38px ink avatar, 21pt name, status tag, short context and
   Chat count. Actions: new Chat, plus `打开当前 Chat` only when a Chat is
   actually projected for this Bot.
-- Quiet tabs under the header: `主页 / 聊天 / Agents / 文件` with counts where
-  data exists; a shared-memory summary note is metadata only. No invented
+- Quiet tabs under the header: `主页 / 聊天 / 记忆 / Agents / 文件` with counts
+  where data exists (记忆 shows the shared-memory entry count). No invented
   connector tab.
+- 记忆 rail and tab: the rail paints the Bot's shared MEMORY.md entry count,
+  up to three remembered lines and `+N` overflow, linking to the Memory tab.
+  The tab is a controlled Markdown editor for that one file, with Refresh and
+  Save memory; saving writes through host `bot.memory.write` with the loaded
+  digest, settles on the redacted persisted content, reports stale conflicts
+  and keeps newer edits typed during the save. A background refresh with a
+  dirty draft keeps the draft and warns that host memory changed; an explicit
+  Refresh reloads and discards the draft. Legacy fallback identities state
+  that they have no shared memory file instead of pretending to load one.
 - 主页: work items grouped by `进行中 / Waiting / 已计划 / 已关闭` with counts;
   rows show `#ID` (mono, secondary), title, elapsed/updated time, and
   expand/collapse. `再显示 N 项` expands the list. Automations follow with
@@ -658,14 +667,16 @@ cockpit, or `MONEXUS_SCENE_TEAM=off` with `MONEXUS_SCENE_WORK=demo` for the
 empty directory. The Decision detail sheet scene uses
 `MONEXUS_SCENE_WORK=demo`, `MONEXUS_SCENE_PAGE=today` and
 `MONEXUS_SCENE_DECISION=dec_scene_sites`. The work scene seeds one saved output
-(`Pricing snapshot.md`, Task `tsk_scene_snapshot`), so the Today rail and the
-`bot_scene_research` Bot home rail paint the loaded recent-outputs row instead
-of a loading placeholder; the standalone Bot scene settles its rail as an
-honest empty list.
+(`Pricing snapshot.md`, Task `tsk_scene_snapshot`) and the `bot_scene_research`
+shared memory with the wireframe's three facts, so the Today rail finds its
+recent output, the Bot home rail paints Memory 3, and adding
+`MONEXUS_SCENE_PAGE=bot` with `MONEXUS_SCENE_BOT_TAB=memory` opens the loaded
+Memory tab editor instead of the Home rail; the standalone Bot scene settles
+its rail as honest empty outputs and empty shared memory.
 
 Scene review renders the real desktop scenes at 1280×800 in both modes for the
 workroom, legacy Inbox, Manage (Projects/Bots/Machines), Teams, Tasks and
-Settings, plus the Bot page and the Decision detail sheet over Today. Live review also covers the owner's 1248×823 window in
+Settings, plus the Bot page (with its seeded 记忆 rail and the Memory tab), and the Decision detail sheet over Today. Live review also covers the owner's 1248×823 window in
 Chinese with the same seeded state, for the workroom and Bot page in both
 modes. The screenshots
 are review artifacts, not committed assets; the exact paths from the run are
