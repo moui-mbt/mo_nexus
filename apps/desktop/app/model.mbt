@@ -1080,6 +1080,8 @@ pub fn Model::new_with_preferences(
           workspace: Some(workspace),
           workspaces: [workspace],
           workspaces_loaded: true,
+          projects: [],
+          projects_loaded: true,
           terminal_id: "sess_scene",
           terminal_text: transcript,
           terminal_cursor: 0L,
@@ -1110,6 +1112,8 @@ pub fn Model::new_with_preferences(
           workspace: Some(workspace),
           workspaces: [workspace],
           workspaces_loaded: true,
+          projects: [],
+          projects_loaded: true,
           entries: [
             {
               name: "apps",
@@ -1254,6 +1258,12 @@ pub fn Model::new_with_preferences(
           ),
         ]
         bots_loaded = true
+        if !project.projects_loaded {
+          project = { ..project, projects: [], projects_loaded: true, }
+        }
+        if !project.workspaces_loaded {
+          project = { ..project, workspaces: [], workspaces_loaded: true, }
+        }
       }
     None => ()
   }
@@ -1284,7 +1294,9 @@ pub fn Model::new_with_preferences(
     bots,
     chats: [],
     project_memberships: [],
-    project_memberships_loaded: false,
+    project_memberships_loaded: bots_loaded ||
+      project.projects_loaded ||
+      project.workspaces_loaded,
     project_membership_message: "",
     chat_details: [],
     bots_loaded,
@@ -1365,7 +1377,12 @@ pub fn Model::new_with_preferences(
     team: match @env.get_env_var("MONEXUS_SCENE_TEAM") {
       Some(value) if value.trim() != "" && value.to_lower() != "off" =>
         scene_team_state(value.to_lower())
-      _ => TeamState::new()
+      _ =>
+        if bots_loaded {
+          { ..TeamState::new(), teams_loaded: true }
+        } else {
+          TeamState::new()
+        }
     },
     search: SearchState::new(),
     bot_setup: bot_setup_initial(language.language),
@@ -1448,7 +1465,7 @@ fn scene_chat_summary(
     org_id=@contracts.ORG_LOCAL,
     title~,
     created_at="2026-01-01T00:00:00Z",
-    project_id="",
+    project_id="prj_scene",
   )
   let agent = scene_agent("agn_" + id, bot_id, agent_name)
   @contracts.ChatDetail::new(
@@ -1492,7 +1509,7 @@ fn scene_chat_model(model : Model) -> Model {
     org_id=@contracts.ORG_LOCAL,
     title="Ship the 0.1.0 desktop build",
     created_at="2026-01-01T00:00:00Z",
-    project_id="",
+    project_id="prj_scene",
   )
   let session = @contracts.AgentSession::new(
     id="asn_scene_chat",
@@ -1599,17 +1616,48 @@ fn scene_chat_model(model : Model) -> Model {
     ),
     updated_at: "2026-01-02T00:01:30Z",
   }
+  let model = update(model, ProjectCatalogLoaded([scene_team_project()]))
   let model = update(model, ProjectWorkspaces([workspace]))
+  let model = update(
+    model,
+    ProjectMembershipsLoaded([
+      @contracts.ProjectMembership::new(
+        project_id="prj_scene",
+        bot_id=bot.id,
+        added_at="2026-01-01T00:00:00Z",
+      ),
+    ]),
+  )
   let model = update(model, BotsLoaded([bot]))
   let model = update(model, BotAgentsLoaded(bot.id, [first, second]))
   let model = update(model, ChatsLoaded(details))
   let model = update(model, ChatOpened(detail))
   let model = update(model, TasksLoaded([review_task]))
   let model = update(model, AgentWorkspaceSelect(workspace.id))
-  update(
+  let review_workspace = model.chat_git_review_workspace
+  let review_worktree = model.chat_git_review_worktree
+  let model = update(
+    model,
+    ChatGitStatusLoaded(review_workspace, review_worktree, scene_git_status_text()),
+  )
+  let model = update(
+    model,
+    ChatGitDiffLoaded(
+      review_workspace,
+      review_worktree,
+      "",
+      scene_git_diff_text(),
+    ),
+  )
+  let model = update(
     model,
     ChatMessagesLoaded(chat.id, [user, assistant], false, ChatPageLatest),
   )
+  {
+    ..model,
+    project: { ..model.project, workspace: Some(workspace), root: workspace.root },
+    team: { ..model.team, teams_loaded: true, teams_error: "" },
+  }
 }
 
 ///|

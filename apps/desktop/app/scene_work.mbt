@@ -4,6 +4,18 @@
 /// and three Tasks. Deterministic, and never written to the host.
 
 ///|
+/// Plain Git review text seeded into scene models so a screenshot shows the
+/// loaded review surface instead of a loading spinner that can never settle.
+fn scene_git_status_text() -> String {
+  "branch main\nM apps/desktop/app/workroom_view.mbt\n?? apps/desktop/app/desk_view.mbt"
+}
+
+///|
+fn scene_git_diff_text() -> String {
+  "@@ -12,3 +12,4 @@\n-  let draft = load()\n+  let draft = saved_version()\n+  verify()\n"
+}
+
+///|
 fn scene_work_agent(
   id : String,
   bot_id : String,
@@ -46,7 +58,7 @@ fn scene_work_chat(
     org_id=@contracts.ORG_LOCAL,
     title~,
     created_at="2026-12-01T00:00:00Z",
-    project_id="",
+    project_id="prj_scene",
   )
   let session = if state == "" {
     None
@@ -94,7 +106,7 @@ fn scene_work_task(
       title~,
       goal~,
       parent_id="",
-      project_id="",
+      project_id="prj_scene",
       agent_id=agent.id,
       workspace_id="wsp_scene",
       verify=[],
@@ -263,6 +275,23 @@ fn scene_work_model(model : Model) -> Model {
   )
   let model = update(model, BotsLoaded([research, writer]))
   let model = update(model, BotAgentsLoaded(research.id, [planner, reviewer]))
+  let model = update(model, ProjectCatalogLoaded([scene_team_project()]))
+  let model = update(model, ProjectWorkspaces([scene_team_workspace()]))
+  let model = update(
+    model,
+    ProjectMembershipsLoaded([
+      @contracts.ProjectMembership::new(
+        project_id="prj_scene",
+        bot_id=research.id,
+        added_at="2026-01-01T00:00:00Z",
+      ),
+      @contracts.ProjectMembership::new(
+        project_id="prj_scene",
+        bot_id=writer.id,
+        added_at="2026-01-01T00:00:00Z",
+      ),
+    ]),
+  )
   let model = update(model, ChatsLoaded(chats))
   let model = update(model, TasksLoaded(tasks))
   let model = update(model, OpenBotDetail(research.id))
@@ -280,15 +309,47 @@ fn scene_work_model(model : Model) -> Model {
     }
     _ => model
   }
+  // A Workroom scene opens its selected Chat, then settles the Git review it
+  // would ask the host for: a screenshot fixture has no host to answer.
+  let model = if model.page == Workroom && model.selected_chat != "" {
+    match chat_detail_by_id(model.chat_details, model.selected_chat) {
+      Some(detail) => {
+        let opened = update(model, ChatOpened(detail))
+        let workspace_id = opened.chat_git_review_workspace
+        let worktree_id = opened.chat_git_review_worktree
+        let status_loaded = update(
+          opened,
+          ChatGitStatusLoaded(workspace_id, worktree_id, scene_git_status_text()),
+        )
+        update(
+          status_loaded,
+          ChatGitDiffLoaded(workspace_id, worktree_id, "", scene_git_diff_text()),
+        )
+      }
+      None => model
+    }
+  } else {
+    model
+  }
   let model = { ..model, chat_messages: [compare_reply], chat_messages_chat: "cht_scene_compare", chat_messages_loaded: true }
-  // W5 screenshot route: open the creation desk on one chat Task.
+  // W5 screenshot route: open the creation desk on one chat Task and settle
+  // its (empty) saved output list, so the header reads "Not saved yet".
   let model = match @env.get_env_var("MONEXUS_SCENE_DESK") {
-    Some(value) if value.trim() != "" => update(model, DeskOpen(value.trim().to_owned()))
+    Some(value) if value.trim() != "" => {
+      let task_id = value.trim().to_owned()
+      let opened = update(model, DeskOpen(task_id))
+      let (loaded, _) = update_full(opened, DeskArtifactsLoaded(task_id, []))
+      loaded
+    }
     _ => model
   }
   let model = match @env.get_env_var("MONEXUS_SCENE_DESK_EDIT") {
     Some(value) if value != "" && value != "0" => update(model, DeskEdit(true))
     _ => model
   }
-  { ..model, inbox: { ..model.inbox, decisions: [decision] } }
+  {
+    ..model,
+    team: { ..model.team, teams_loaded: true, teams_error: "" },
+    inbox: { ..model.inbox, decisions: [decision] },
+  }
 }

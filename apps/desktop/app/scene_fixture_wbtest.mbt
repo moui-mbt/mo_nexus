@@ -1,0 +1,119 @@
+///|
+/// Screenshot scene fixtures are complete models, not half-loaded windows.
+/// A scene has no host to answer its pending loads, so every projection a
+/// scene paints must already be loaded or honestly empty.
+
+///|
+fn scene_fixture_env_off() -> Unit {
+  let names : Array[String] = [
+    "MONEXUS_ROUTE",
+    "MONEXUS_SCENE_PAGE",
+    "MONEXUS_SCENE_HOST",
+    "MONEXUS_SCENE_MACHINES",
+    "MONEXUS_SCENE_FLOAT",
+    "MONEXUS_SCENE_TERMINAL",
+    "MONEXUS_SCENE_FILES",
+    "MONEXUS_SCENE_BOTS",
+    "MONEXUS_SCENE_TEAM",
+    "MONEXUS_SCENE_CHAT",
+    "MONEXUS_SCENE_WORK",
+    "MONEXUS_SCENE_DESK",
+    "MONEXUS_SCENE_DESK_EDIT",
+  ]
+  for name in names {
+    @env.unset_env_var(name)
+  }
+}
+
+///|
+fn scene_fixture_has_loading_placeholder(
+  harness : @test_support.WidgetHarness,
+) -> Bool {
+  harness.has_text("Loading Teams...") ||
+  harness.has_text("正在加载协作组...") ||
+  harness.has_text("Loading Git status...") ||
+  harness.has_text("正在加载 Git 状态...") ||
+  harness.has_text("Loading diff...") ||
+  harness.has_text("正在加载差异...") ||
+  harness.has_text("Loading output…") ||
+  harness.has_text("正在加载产出…") ||
+  harness.has_text("Loading projects...") ||
+  harness.has_text("正在加载项目...")
+}
+
+///|
+test "the work scene is loaded and paints no loading placeholders" {
+  scene_fixture_env_off()
+  @env.set_env_var("MONEXUS_SCENE_PAGE", "chat")
+  defer @env.unset_env_var("MONEXUS_SCENE_PAGE")
+  let model = scene_work_model(Model::new())
+  assert_true(model.project.projects_loaded)
+  assert_true(model.project.workspaces_loaded)
+  assert_true(model.project_memberships_loaded)
+  assert_true(model.team.teams_loaded)
+  assert_eq(model.chat_workspace_id, "wsp_scene")
+  assert_eq(model.chat_git_review_workspace, "wsp_scene")
+  assert_false(model.chat_git_status_loading)
+  assert_false(model.chat_git_diff_loading)
+  assert_eq(model.chat_git_status_text, scene_git_status_text())
+  assert_eq(model.chat_git_diff_text, scene_git_diff_text())
+  let harness = work_test_harness(model)
+  assert_false(scene_fixture_has_loading_placeholder(harness))
+  assert_true(harness.has_text("branch main"))
+  assert_eq(model.project.selected_project, "prj_scene")
+  assert_eq(model.project.projects.length(), 1)
+}
+
+///|
+test "the desk scene settles its empty saved output list" {
+  scene_fixture_env_off()
+  @env.set_env_var("MONEXUS_SCENE_PAGE", "chat")
+  @env.set_env_var("MONEXUS_SCENE_DESK", "tsk_scene_handoff")
+  defer @env.unset_env_var("MONEXUS_SCENE_PAGE")
+  defer @env.unset_env_var("MONEXUS_SCENE_DESK")
+  let model = scene_work_model(Model::new())
+  assert_eq(model.desk.task_id, "tsk_scene_handoff")
+  assert_false(model.desk.loading)
+  assert_eq(model.desk.base_version, 0)
+  let harness = work_test_harness(model)
+  assert_false(scene_fixture_has_loading_placeholder(harness))
+  assert_true(harness.has_text("Not saved yet") || harness.has_text("未保存"))
+}
+
+///|
+test "the chat scene settles its project and Git review projections" {
+  scene_fixture_env_off()
+  let base = update(Model::new(), SelectPage(Workroom))
+  let model = scene_chat_model(base)
+  assert_true(model.project.projects_loaded)
+  assert_true(model.project.workspaces_loaded)
+  assert_true(model.project_memberships_loaded)
+  assert_true(model.team.teams_loaded)
+  assert_eq(model.chat_workspace_id, "wsp_scene_terminal")
+  assert_eq(model.chat_git_review_workspace, "wsp_scene_terminal")
+  assert_false(model.chat_git_status_loading)
+  assert_false(model.chat_git_diff_loading)
+  assert_eq(model.chat_git_status_text, scene_git_status_text())
+  assert_eq(model.chat_git_diff_text, scene_git_diff_text())
+  let harness = work_test_harness(model)
+  assert_false(scene_fixture_has_loading_placeholder(harness))
+  assert_true(harness.has_text("Ship the 0.1.0 desktop build"))
+  assert_true(harness.has_text("branch main"))
+}
+
+///|
+test "the standalone Bot scene settles its project, membership and Teams loads" {
+  scene_fixture_env_off()
+  @env.set_env_var("MONEXUS_SCENE_BOTS", "demo")
+  @env.set_env_var("MONEXUS_SCENE_PAGE", "bot")
+  defer @env.unset_env_var("MONEXUS_SCENE_BOTS")
+  defer @env.unset_env_var("MONEXUS_SCENE_PAGE")
+  let model = Model::new()
+  assert_true(model.bots_loaded)
+  assert_true(model.project.projects_loaded)
+  assert_true(model.project.workspaces_loaded)
+  assert_true(model.project_memberships_loaded)
+  assert_true(model.team.teams_loaded)
+  let harness = work_test_harness(model)
+  assert_false(scene_fixture_has_loading_placeholder(harness))
+}
