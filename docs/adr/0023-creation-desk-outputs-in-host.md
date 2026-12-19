@@ -46,7 +46,7 @@ V1 每件 Task 最多一条产出链；`artifact.save` 总是沿用链上最新�
 | 方法 | 参数 | 结果 |
 |---|---|---|
 | `artifact.list` | `task_id` | `{artifacts: [...]}`，该 Task 的产出，按 `version` 升序 |
-| `artifact.recent` | 无 | `{artifacts: [...]}`，每个 Task 最新保存的文档版本，按时间新到旧，最多 6 条；旧 Run/记忆 Artifact 永不出现 |
+| `artifact.recent` | `bot_id?`（可选；缺省或空串为全局） | `{artifacts: [...]}`，每个 Task 最新保存的文档版本，按时间新到旧，最多 6 条；旧 Run/记忆 Artifact 永不出现；带 `bot_id` 时只回 `task.assignee_bot_id` 匹配该 Bot 的 Task |
 | `artifact.save` | `task_id`、`body`、`base_version`、`media_type?` | `{artifact: {...}}` |
 | `artifact.read` | `artifact_id` | 现有 `{artifact, text, truncated}` |
 
@@ -69,6 +69,7 @@ V1 每件 Task 最多一条产出链；`artifact.save` 总是沿用链上最新�
 - 保存成功后刷新版本号与预览；`base_version` 冲突时显示「其他窗口已保存，先刷新」，不覆盖。
 - 聊天侧仍可交活、回复；交活与验收的语义完全复用 ADR-0022。产出不是验收的替代品。
 - 「今日」右栏「最近的产出」读 `artifact.recent`：文件图标、文件名，第二行 Bot 名与保存时间；连接、刷新今日和 `artifact.created` 后重读，rail 不另存本地副本。点一行先切到该 Task 的 Chat 再打开创作台。
+- Bot 主页右栏「最近的产出」读带 `bot_id` 的 `artifact.recent`：只列分配（`assignee_bot_id`）给该 Bot 的 Task 的最新保存版本，文件名与保存时间；打开 Bot、切回主页、切换 Bot 和 `artifact.created` 事件后重读，切走 Bot 的迟到回答不落到新 Bot；加载、空、失败三态如实显示，点一行同样先切到该 Task 的 Chat 再打开创作台。
 
 ### 5. 不做与回滚
 
@@ -85,3 +86,4 @@ V1 每件 Task 最多一条产出链；`artifact.save` 总是沿用链上最新�
 - 真实 host（临时 state/HOME，mock ACP）：`scripts/chat_task_smoke.sh` 25 项全绿——交活与验收之后，`artifact.save` 写 v1、`artifact.list/read` 读回、第二版递增、陈旧 `base_version` 被拒，重启后产出链与正文仍可读。
 - 全量：桌面 273 个、全量 934 个测试全绿；`moon check` 与 production warnings 均为零。
 - 增补（2026-12-19）`artifact.recent`：contracts 命名与 6 条上限；machines 同一 Task 只回最新版本、跨 Task 新到旧、旧 Artifact 排除；host `artifact.recent` 返回每 Task 最新保存版本；desktop 今日 rail 的加载、空、失败三态与点行切 Chat 并开创作台均有测试，场景 fixture 无加载占位。
+- 增补（2026-12-19）Bot 主页 recent outputs rail：`artifact.recent` 可选 `bot_id` 过滤，machines 按 `tasks.assignee_bot_id` 只回该 Bot 的 Task 且仍每 Task 取最新版本，host 空串走全局投影；desktop Bot 主页 rail 的加载、空、失败、点行切 Chat 开创作台、切 Bot 丢旧行与迟到回答忽略均有测试；work 场景 fixture 为 `bot_scene_research` 播 `Pricing snapshot.md`，独立 Bot 场景收空列表且无加载占位；桌面 363 个、全量 1033 个测试全绿，`moon check` 无警告；`scripts/chat_task_smoke.sh` 在真实 host 上 32 项全绿（含 `bot_id` 过滤与重启后 scoped 投影仍在）。
