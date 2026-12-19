@@ -1059,6 +1059,17 @@ async fn handle_workspace_git_diff(
         )
         return
       }
+      if !record.is_git {
+        let result = @contracts.git_diff_result({
+          path,
+          cached,
+          range,
+          text: "",
+          truncated: false,
+        })
+        send_machine_result(state, sink, request, client_request_id, result)
+        return
+      }
       let diff = match
         environment_git_diff(state, environment, path, cached, range) {
         Ok(value) => value

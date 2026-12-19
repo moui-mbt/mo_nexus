@@ -1799,7 +1799,7 @@ pub(all) enum Msg {
   ChatDraftPickerExpanded(ChatPicker, Bool)
   ChatGitStatusLoaded(String, String, String)
   ChatGitDiffLoaded(String, String, String, String)
-  ChatGitReviewFailed(String, String, String)
+  ChatGitReviewFailed(String, String, String, String)
   ChatTerminal
   BotAgentsLoaded(String, Array[@contracts.AgentRecord])
   AgentDraftName(String)
@@ -6062,17 +6062,24 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           none,
         )
       }
-    ChatGitReviewFailed(workspace_id, worktree_id, message) =>
+    ChatGitReviewFailed(workspace_id, worktree_id, scope, message) =>
       if workspace_id != model.chat_git_review_workspace ||
         worktree_id != model.chat_git_review_worktree {
         (model, none)
-      } else {
+      } else if scope == "status" {
         (
           {
             ..model,
             chat_git_status_text: message,
-            chat_git_diff_text: message,
             chat_git_status_loading: false,
+          },
+          none,
+        )
+      } else {
+        (
+          {
+            ..model,
+            chat_git_diff_text: message,
             chat_git_diff_loading: false,
           },
           none,

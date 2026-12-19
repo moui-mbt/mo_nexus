@@ -1991,7 +1991,7 @@ test "Chat right rail reviews only the selected worktree" {
   )
   let model = update(
     model,
-    ChatGitReviewFailed("ws_1", "", "stale root review failed"),
+    ChatGitReviewFailed("ws_1", "", "diff", "stale root review failed"),
   )
   assert_false(model.chat_git_diff_text.contains("stale root review failed"))
   // A stale main-checkout response must not replace the worktree review.

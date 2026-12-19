@@ -2378,14 +2378,14 @@ fn workroom_detail_rail(
   } else if model.chat_git_status_text == "" {
     tr(model.lang, "(not loaded)", "（未加载）")
   } else {
-    model.chat_git_status_text
+    git_status_label_in(model.chat_git_status_text, model.lang)
   }
   let git_diff_body = if model.chat_git_diff_loading {
     tr(model.lang, "Loading diff...", "正在加载差异...")
   } else if model.chat_git_diff_text == "" {
     tr(model.lang, "(no diff loaded)", "（未加载差异）")
   } else {
-    model.chat_git_diff_text
+    git_diff_label_in(model.chat_git_diff_text, model.lang)
   }
   let git_section : Array[@moui.View[Msg]] = [
     detail_label(tr(model.lang, "Git review", "Git 审阅")),

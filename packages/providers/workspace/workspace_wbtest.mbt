@@ -146,6 +146,33 @@ async test "local terminal resize reaches the PTY" {
 }
 
 ///|
+/// A non-git workspace must not invoke git for status or diff: git would fail
+/// with "not a git repository" and turn an honest empty state into an error.
+async test "non-git workspace returns empty status and no diff" {
+  let dir = @fs.tmpdir(prefix="monexus-workspace-non-git-")
+  defer @fs.rmdir(dir, recursive=true)
+  let provider = Local({ root: dir, git_root: "", is_git: false })
+  let status = match provider.git_status() {
+    Ok(value) => value
+    Err(_) => fail("non-git workspace status should succeed")
+  }
+  assert_false(status.is_git)
+  assert_eq(status.branch, "")
+  assert_true(status.changes.is_empty())
+  let diff = match provider.git_diff("file.txt", false, "") {
+    Ok(value) => value
+    Err(_) => fail("non-git workspace diff should succeed")
+  }
+  assert_eq(diff.path, "file.txt")
+  assert_eq(diff.text, "")
+  assert_false(diff.truncated)
+  match provider.git_diff("../escape", false, "") {
+    Err(_) => ()
+    Ok(_) => fail("a path escaping the workspace must still be rejected")
+  }
+}
+
+///|
 test "ssh PTY wrapper keeps -tt and preserves the ssh argv" {
   let target = @ssh.SshTarget::new(
     host="example.com",

@@ -2113,7 +2113,7 @@ fn project_detail(model : Model) -> Array[@moui.View[Msg]] {
           if project.status_text == "" {
             tr(model.lang, "(not loaded)", "（未加载）")
           } else {
-            project.status_text
+            git_status_label_in(project.status_text, model.lang)
           },
           960.0,
         ),
@@ -2122,7 +2122,7 @@ fn project_detail(model : Model) -> Array[@moui.View[Msg]] {
           if project.diff_text == "" {
             tr(model.lang, "(no diff loaded)", "（未加载差异）")
           } else {
-            project.diff_text
+            git_diff_label_in(project.diff_text, model.lang)
           },
           960.0,
         ),
@@ -3795,7 +3795,7 @@ fn run_detail_view(model : Model) -> @moui.View[Msg] {
             tr(
               model.lang,
               "(no diff / not a git worktree)",
-              "（无差异 / 不是 git 工作树）",
+              "（无差异 / 不是 Git 工作树）",
             ),
             900.0,
           ),

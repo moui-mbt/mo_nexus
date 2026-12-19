@@ -120,6 +120,26 @@ fn git_status_text(status : @contracts.GitStatus) -> String {
 }
 
 ///|
+/// Localize the non-git status sentinel while leaving real git output as is.
+fn git_status_label_in(text : String, lang : Lang) -> String {
+  if text == "not a git repository" {
+    tr(lang, "not a git repository", "不是 Git 仓库")
+  } else {
+    text
+  }
+}
+
+///|
+/// Localize the empty-diff sentinel while leaving real diff text as is.
+fn git_diff_label_in(text : String, lang : Lang) -> String {
+  if text == "(no diff)" {
+    tr(lang, "(no diff)", "（无差异）")
+  } else {
+    text
+  }
+}
+
+///|
 fn chat_worktree_short(chat_id : String) -> String {
   let length = chat_id.length()
   if length <= 8 {
@@ -299,7 +319,7 @@ async fn dispatch_project_diff(
           dispatch(
             ProjectDiff(
               if diff.text == "" {
-                "(no diff for " + path + ")"
+                "(no diff)"
               } else if diff.truncated {
                 diff.text + "\n(diff truncated)"
               } else {
@@ -1389,6 +1409,7 @@ async fn execute_machine_command(
                 ChatGitReviewFailed(
                   workspace_id,
                   worktree_id,
+                  "status",
                   "git status: " + message,
                 ),
               )
@@ -1398,6 +1419,7 @@ async fn execute_machine_command(
             ChatGitReviewFailed(
               workspace_id,
               worktree_id,
+              "status",
               "git status: " + message,
             ),
           )
@@ -1437,12 +1459,22 @@ async fn execute_machine_command(
               )
             Err(message) =>
               dispatch(
-                ChatGitReviewFailed(workspace_id, worktree_id, "diff: " + message),
+                ChatGitReviewFailed(
+                  workspace_id,
+                  worktree_id,
+                  "diff",
+                  "diff: " + message,
+                ),
               )
           }
         Err(message) =>
           dispatch(
-            ChatGitReviewFailed(workspace_id, worktree_id, "diff: " + message),
+            ChatGitReviewFailed(
+              workspace_id,
+              worktree_id,
+              "diff",
+              "diff: " + message,
+            ),
           )
       }
     }

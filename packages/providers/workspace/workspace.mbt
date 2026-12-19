@@ -999,14 +999,25 @@ pub async fn WorkspaceProvider::git_diff(
     Err(message) =>
       return Err(ws_error(@error.ProviderErrorKind::Internal, message))
   }
-  let args : Array[String] = ["--no-pager", "diff", "--no-color"]
-  if cached {
-    args.push("--cached")
-  }
   let safe_range = if range.trim() != "" && !range.has_prefix("-") {
     range.trim().to_owned()
   } else {
     ""
+  }
+  // A non-git workspace has no diff; returning the empty result here keeps
+  // callers from invoking git, which would fail with "not a git repository".
+  if !self.is_git() {
+    return Ok({
+      path: relative,
+      cached,
+      range: safe_range,
+      text: "",
+      truncated: false,
+    })
+  }
+  let args : Array[String] = ["--no-pager", "diff", "--no-color"]
+  if cached {
+    args.push("--cached")
   }
   if safe_range != "" {
     args.push(safe_range)

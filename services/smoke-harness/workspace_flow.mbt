@@ -547,6 +547,20 @@ async fn workspace_flow(
     Err(_) => ("", false)
   }
   report.eq("non-git workspace reports is_git false", "false", bool_text(plain_is_git))
+  match git_status(client, ws_plain) {
+    Ok(status) =>
+      report.eq(
+        "non-git workspace git status reports is_git false",
+        "false",
+        bool_text(status.is_git),
+      )
+    Err(message) => report.fail("non-git workspace git status succeeds", message)
+  }
+  match git_diff(client, ws_plain, "file.txt") {
+    Ok(diff) =>
+      report.eq("non-git workspace git diff is empty", "", diff.text)
+    Err(message) => report.fail("non-git workspace git diff succeeds", message)
+  }
   let lease3_id = match
     acquire_lease(client, "workspace", ws_plain, "run-3") {
     Ok(record) => {
