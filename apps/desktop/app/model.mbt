@@ -146,13 +146,17 @@ pub(all) struct ChatProjection {
 }
 
 ///|
-/// Typed seam for Bot automations. No host projection exists yet, so the Bot
-/// page paints a single honest empty row while keeping the shape ready.
+/// Presentation of one host trigger (`trigger.list`) for the Bot page. The
+/// host projects real trigger records; `state` is derived from `enabled` and
+/// `expires_at`, and `agent_id` lets the Bot page keep only its own triggers.
 pub(all) struct BotAutomation {
   id : String
   title : String
   cadence : String
   hint : String
+  state : String
+  agent_id : String
+  kind : String
 }
 
 ///|
@@ -842,6 +846,13 @@ pub struct Model {
   /// Deep-link target held until the matching projection arrives.
   route_target : RouteTarget
   route_note : String
+  /// Host trigger projection (`trigger.list`) and its Bot-page presentation.
+  /// `automations` stays in sync with the active language so switching
+  /// languages never leaves stale cadence copy on screen.
+  triggers : Array[@contracts.TriggerRecord]
+  triggers_loaded : Bool
+  triggers_error : String
+  triggers_now_ms : Int64
   automations : Array[BotAutomation]
   selected_bot : String
   selected_chat : String
@@ -1350,6 +1361,10 @@ pub fn Model::new_with_preferences(
     bot_project_filter_open: false,
     route_target,
     route_note: "",
+    triggers: [],
+    triggers_loaded: bots_loaded,
+    triggers_error: "",
+    triggers_now_ms: 0L,
     automations: [],
     selected_bot: "",
     selected_chat: "",
@@ -1850,6 +1865,10 @@ pub(all) enum Msg {
   ChatGitReviewFailed(String, String, String, String)
   ChatTerminal
   BotAgentsLoaded(String, Array[@contracts.AgentRecord])
+  /// Host trigger projection (`trigger.list`) with the host clock used for the
+  /// derived active/disabled/expired state.
+  TriggersLoaded(Array[@contracts.TriggerRecord], Int64)
+  TriggersLoadError(String)
   AgentDraftName(String)
   AgentDraftSoftware(String)
   AgentDraftLaunch(String)
@@ -2194,6 +2213,8 @@ pub(all) enum MachineCommand {
   AgentRead(String)
   // Bots / Chats: real P0.3 RPC projections.
   BotList
+  /// Load the host trigger projection (`trigger.list`).
+  TriggerList
   BotCreate(@contracts.BotRecord)
   ChatList(String, String)
   ChatGet(String)
@@ -3634,6 +3655,7 @@ fn open_bot_page(
   ]
   if bot_projection_exists(model, target_bot) {
     commands.push(BotAgentList(target_bot))
+    commands.push(TriggerList)
   }
   (
     {
@@ -4335,6 +4357,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
               RefreshMachines,
               TaskRefresh(model.task.event_seq),
               TeamList,
+              TriggerList,
             ]
           Inbox => [DecisionList(""), TeamList]
           Tasks =>
@@ -4424,6 +4447,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           ]
           if bot_projection_exists(model, bot_id) {
             commands.push(BotAgentList(bot_id))
+            commands.push(TriggerList)
           }
           (
             {
@@ -4936,7 +4960,13 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           route_target,
           route_note,
         },
-        bot_agent_list_commands({ ..model, bots }, selected_bot),
+        {
+          let commands = bot_agent_list_commands({ ..model, bots }, selected_bot)
+          if bot_projection_exists({ ..model, bots }, selected_bot) {
+            commands.push(TriggerList)
+          }
+          commands
+        },
       )
     }
     BotDraftName(value) =>
@@ -6533,6 +6563,20 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
         )
       }
     }
+    TriggersLoaded(records, now_ms) =>
+      (
+        {
+          ..model,
+          triggers: records,
+          triggers_loaded: true,
+          triggers_error: "",
+          triggers_now_ms: now_ms,
+          automations: automations_from_triggers(model.lang, records, now_ms),
+        },
+        none,
+      )
+    TriggersLoadError(message) =>
+      ({ ..model, triggers_error: message, }, none)
     BotAgentsLoaded(bot_id, records) =>
       (
         {
@@ -7005,6 +7049,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           ]
           if bot_projection_exists(model, selected_bot) {
             commands.push(BotAgentList(selected_bot))
+            commands.push(TriggerList)
           }
           commands
         }
@@ -7055,7 +7100,19 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
         },
         none,
       )
-    SetLanguage(lang) => ({ ..model, lang, }, none)
+    SetLanguage(lang) =>
+      (
+        {
+          ..model,
+          lang,
+          automations: automations_from_triggers(
+            lang,
+            model.triggers,
+            model.triggers_now_ms,
+          ),
+        },
+        none,
+      )
     LanguageStored(status) =>
       (
         {

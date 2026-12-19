@@ -219,7 +219,7 @@ their screens land.
 | Screen | Spec | Draft |
 | --- | --- | --- |
 | 今日 | Three sections in the 739pt work column (需要你, 进行中, 已计划; 已关闭 appears once it has rows); 292pt rail with each Bot's state | Built (W3) from [`wireframes/today.html`](wireframes/today.html); the header shows a live summary because there is no local clock for a date |
-| Bot home | Identity header (38px ink avatar, 21pt name, one-line purpose); tabs 主页 / 聊天 / Agents / 文件; work column 需要你 → 进行中 → 已计划 → 已关闭; rail 现在, 职责, 高级 (runs-on and Bot id) | Built (W2) from [`wireframes/bot-home.html`](wireframes/bot-home.html); the draft's 记忆 / 自动化 / 产出 sections wait for their projections |
+| Bot home | Identity header (38px ink avatar, 21pt name, one-line purpose); tabs 主页 / 聊天 / Agents / 文件; work column 需要你 → 进行中 → 已计划 → 已关闭; rail 现在, 职责, 高级 (runs-on and Bot id) | Built (W2) from [`wireframes/bot-home.html`](wireframes/bot-home.html); the draft's 记忆 / 产出 sections wait for their projections, while 主页 automations read host `trigger.list` through the Bot's own Agents |
 | 一件活的进行视图 | 336pt conversation on the left; the output on the right with a header (file, saved, version, 源码 / 编辑) and an acceptance bar (人工验收: 驳回 / 要改 / 通过); the job's steps in the top bar | Built (W5, ADR-0023) from [`wireframes/work-view.html`](wireframes/work-view.html): the tracked-Task bar's 产出 opens 336pt conversation + Markdown output; header shows the file, saved/version, 编辑/预览, 存为产出 and 关闭; the acceptance bar sits in the output footer. The top-bar step strip and evidence folding are still open |
 | 创建 Bot | + → template → name and a one-line purpose → 开始; model, agent and machine folded under Advanced | Built (W2) rather than drawn: see Creating a Bot |
 | 审阅与验收 | Output preview at 60%; acceptance points, the Bot's own summary and evidence (command results collapsed); 通过 / 要改 / 驳回, the last two need a reason | 聊天验收条与 Task 详情（W4，ADR-0022），以及创作台产出预览 + 页脚验收条（W5，ADR-0023）已实现；通过 / 要改 / 驳回，后两者要求理由。Bot 自述总结与证据折叠仍待做 |
@@ -351,7 +351,10 @@ home (see Key screens): 需要你 comes first, the tabs become
 - 主页: work items grouped by `进行中 / Waiting / 已计划 / 已关闭` with counts;
   rows show `#ID` (mono, secondary), title, elapsed/updated time, and
   expand/collapse. `再显示 N 项` expands the list. Automations follow with
-  cadence and a quiet hint, or one honest empty row.
+  cadence, a quiet hint and a derived active/disabled/expired tag. They come
+  from host `trigger.list`; a trigger appears only when its target Agent
+  belongs to this Bot, and a host with triggers off says so instead of
+  inventing rows; loading and plain refresh failures are also stated honestly.
 - Selecting an item opens a right-side detail pane with a `主页` back link,
   title/status/item/chat/time metadata, 目标, 完成标准, 聊天 preview, activity
   timeline, and a comment composer with a character count. The composer is

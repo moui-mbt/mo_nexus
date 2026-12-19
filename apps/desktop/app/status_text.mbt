@@ -21,6 +21,7 @@ pub fn status_label_in(status : String, lang : Lang) -> String {
     "pending" => tr(lang, "Pending", "待处理")
     "answered" => tr(lang, "Answered", "已回答")
     "expired" => tr(lang, "Expired", "已过期")
+    "disabled" => tr(lang, "Disabled", "已停用")
     "active" => tr(lang, "Active", "活跃")
     "starting" => tr(lang, "Starting", "启动中")
     "idle" => tr(lang, "Idle", "空闲")

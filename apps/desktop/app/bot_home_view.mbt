@@ -285,32 +285,159 @@ fn bot_team_lines(
 }
 
 ///|
+fn bot_automation_row(
+  model : Model,
+  automation : BotAutomation,
+  width : Double,
+) -> @moui.View[Msg] {
+  let inner = (width - 32.0).max(80.0)
+  let title_width = (inner - 78.0).max(80.0)
+  let rows : Array[@moui.View[Msg]] = [
+    @views.row(
+      [
+        @views.text(
+          ui_truncate(automation.title, title_width - 8.0, 12.0),
+          width=title_width,
+          align=@core.TextAlign::TextStart,
+          wrap=false,
+        )
+        .font(ui_font(12.0, 500))
+        .foreground(ui_text_color()),
+        @views.spacer(weight=1.0),
+        ui_tag_toned(
+          status_label_in(automation.state, model.lang),
+          status_tone(automation.state),
+        ),
+      ],
+      spacing=8.0,
+      align=@style.CrossAlign::Center,
+    )
+    .frame(width=inner),
+  ]
+  let cadence = automation.cadence.trim().to_owned()
+  let hint = automation.hint.trim().to_owned()
+  let subtitle = if cadence == "" {
+    hint
+  } else if hint == "" {
+    cadence
+  } else {
+    cadence + " · " + hint
+  }
+  if subtitle != "" {
+    rows.push(work_line(subtitle, inner))
+  }
+  @views.padding_edges(
+    @views.column(rows, spacing=3.0, align=@style.CrossAlign::Start),
+    top=7.0,
+    right=16.0,
+    bottom=8.0,
+    left=16.0,
+  )
+}
+
+///|
 fn bot_automation_lines(
   model : Model,
+  bot : BotIdentity,
   width : Double,
 ) -> Array[@moui.View[Msg]] {
+  let lang = model.lang
   let lines : Array[@moui.View[Msg]] = []
-  if model.automations.is_empty() {
+  if bot.is_fallback || bot.id == "" {
+    if model.triggers_error != "" {
+      lines.push(
+        bot_context_note(
+          trigger_load_error_text(lang, model.triggers_error),
+          width,
+        ),
+      )
+    } else if model.triggers_loaded {
+      lines.push(
+        bot_context_note(
+          tr(
+            lang,
+            "Open a Bot to see its automations.",
+            "打开一个 Bot 查看它的自动化。",
+          ),
+          width,
+        ),
+      )
+    } else {
+      lines.push(
+        bot_context_note(
+          tr(
+            lang,
+            "No automation yet. One appears here once the host projects it.",
+            "还没有自动化。主机有了之后会显示在这里。",
+          ),
+          width,
+        ),
+      )
+    }
+    return lines
+  }
+  if !model.triggers_loaded {
+    lines.push(
+      bot_context_note(
+        if model.triggers_error != "" {
+          trigger_load_error_text(lang, model.triggers_error)
+        } else {
+          tr(
+            lang,
+            "Loading automations from the host...",
+            "正在从主机加载自动化...",
+          )
+        },
+        width,
+      ),
+    )
+    return lines
+  }
+  if model.triggers_error != "" {
+    lines.push(
+      bot_context_note(
+        trigger_load_error_text(lang, model.triggers_error),
+        width,
+      ),
+    )
+    if trigger_load_error_disabled(model.triggers_error) {
+      return lines
+    }
+  }
+  if model.triggers.is_empty() {
+    lines.push(
+      bot_context_note(
+        tr(lang, "No automation for this Bot yet.", "这个 Bot 还没有自动化。"),
+        width,
+      ),
+    )
+    return lines
+  }
+  if !bot_agents_loaded_for(model, bot.id) {
     lines.push(
       bot_context_note(
         tr(
-          model.lang,
-          "No automation yet. One appears here once the host projects it.",
-          "还没有自动化。主机有了之后会显示在这里。",
+          lang,
+          "Loading this Bot's Agents to match its automations...",
+          "正在加载这个 Bot 的智能体以匹配自动化...",
         ),
         width,
       ),
     )
     return lines
   }
-  for automation in model.automations {
-    let parts : Array[@moui.View[Msg]] = [
-      bot_context_text(automation.title, width, true),
-    ]
-    if automation.cadence.trim() != "" {
-      parts.push(bot_context_text(automation.cadence, width, false))
-    }
-    lines.push(bot_context_line(parts, None, width))
+  let automations = bot_automations_for(model, bot)
+  if automations.is_empty() {
+    lines.push(
+      bot_context_note(
+        tr(lang, "No automation for this Bot yet.", "这个 Bot 还没有自动化。"),
+        width,
+      ),
+    )
+    return lines
+  }
+  for automation in automations {
+    lines.push(bot_automation_row(model, automation, width))
   }
   lines
 }
@@ -326,7 +453,10 @@ fn bot_context_views(
   let sections = [
     (tr(model.lang, "Projects", "项目"), bot_project_lines(model, bot, width)),
     (tr(model.lang, "Teams", "协作组"), bot_team_lines(model, bot, width)),
-    (tr(model.lang, "Automations", "自动化"), bot_automation_lines(model, width)),
+    (
+      tr(model.lang, "Automations", "自动化"),
+      bot_automation_lines(model, bot, width),
+    ),
   ]
   for section in sections {
     let (label, lines) = section

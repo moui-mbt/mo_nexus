@@ -42,6 +42,7 @@ fn machine_notice(command : MachineCommand, detail : String) -> String {
     AgentResume(_) => "session resumed"
     AgentRead(session_id) => "transcript loaded: " + session_id
     BotList => "bots loaded"
+    TriggerList => "triggers loaded"
     BotCreate(record) => "bot created: " + record.name
     ChatList(_, _) => "chats loaded"
     ChatGet(_) => "chat loaded"
@@ -1139,6 +1140,23 @@ async fn execute_machine_command(
             Err(message) => dispatch(BotLoadError("bot.list: " + message))
           }
         Err(message) => dispatch(BotLoadError("bot.list: " + message))
+      }
+    }
+    TriggerList => {
+      let id = request_id("cmd")
+      match
+        client.call_json(
+          id,
+          @contracts.METHOD_TRIGGER_LIST,
+          rpc_params(id, Map([])),
+        ) {
+        Ok(json) =>
+          match @contracts.parse_trigger_list(json) {
+            Ok(records) => dispatch(TriggersLoaded(records, @async.now()))
+            Err(message) =>
+              dispatch(TriggersLoadError("trigger.list: " + message))
+          }
+        Err(message) => dispatch(TriggersLoadError(message))
       }
     }
     BotCreate(record) => {

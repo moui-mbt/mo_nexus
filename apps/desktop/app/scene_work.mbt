@@ -119,6 +119,34 @@ fn scene_work_task(
 }
 
 ///|
+fn scene_work_trigger(
+  id : String,
+  name : String,
+  kind : String,
+  target : @contracts.TriggerTarget,
+  source : @contracts.TriggerSource,
+  enabled : Bool,
+  resolved_tz : String,
+  expires_at : String,
+) -> @contracts.TriggerRecord {
+  @contracts.TriggerRecord::new(
+    id~,
+    org_id=@contracts.ORG_LOCAL,
+    name~,
+    kind~,
+    target~,
+    source~,
+    config_hash="sha256:scene",
+    created_by="owner",
+    created_at="2026-12-12T00:00:00Z",
+    active_from_seq=0L,
+    enabled~,
+    expires_at~,
+    resolved_tz~,
+  )
+}
+
+///|
 fn scene_work_model(model : Model) -> Model {
   let research = scene_bot(
     "bot_scene_research",
@@ -347,6 +375,93 @@ fn scene_work_model(model : Model) -> Model {
     Some(value) if value != "" && value != "0" => update(model, DeskEdit(true))
     _ => model
   }
+  let triggers : Array[@contracts.TriggerRecord] = match
+    @env.get_env_var("MONEXUS_SCENE_TRIGGERS") {
+    Some(value) if value.to_lower() == "demo" => [
+      scene_work_trigger(
+        "trig_scene_brief",
+        "Competitor morning brief",
+        @contracts.TRIGGER_TYPE_SCHEDULE,
+        @contracts.TriggerTarget::new(
+          title_template="Competitor morning brief",
+          agent_id=planner.id,
+          workspace_id="wsp_scene",
+          project_id="prj_scene",
+          start_run=true,
+        ),
+        @contracts.TriggerSource::new(
+          schedule_kind=@contracts.TRIGGER_SCHEDULE_KIND_DAILY,
+          at="08:00",
+          timezone="Asia/Shanghai",
+        ),
+        true,
+        "Asia/Shanghai",
+        "",
+      ),
+      scene_work_trigger(
+        "trig_scene_pricing",
+        "Pricing page watch",
+        @contracts.TRIGGER_TYPE_EVENT,
+        @contracts.TriggerTarget::new(
+          title_template="Pricing page changed",
+          agent_id=reviewer.id,
+          workspace_id="wsp_scene",
+          project_id="prj_scene",
+          start_run=false,
+        ),
+        @contracts.TriggerSource::new(
+          event_type="workspace.changed",
+          subject_prefix="pricing/",
+        ),
+        true,
+        "",
+        "",
+      ),
+      scene_work_trigger(
+        "trig_scene_legacy_poll",
+        "Legacy price poll",
+        @contracts.TRIGGER_TYPE_SCHEDULE,
+        @contracts.TriggerTarget::new(
+          title_template="Price poll",
+          agent_id=planner.id,
+          workspace_id="wsp_scene",
+          project_id="prj_scene",
+          start_run=false,
+        ),
+        @contracts.TriggerSource::new(
+          schedule_kind=@contracts.TRIGGER_SCHEDULE_KIND_EVERY,
+          interval_minutes=30,
+          timezone="UTC",
+        ),
+        false,
+        "",
+        "",
+      ),
+      scene_work_trigger(
+        "trig_scene_weekly",
+        "Weekly briefing draft",
+        @contracts.TRIGGER_TYPE_SCHEDULE,
+        @contracts.TriggerTarget::new(
+          title_template="Weekly briefing draft",
+          agent_id=drafter.id,
+          workspace_id="wsp_scene",
+          project_id="prj_scene",
+          start_run=true,
+        ),
+        @contracts.TriggerSource::new(
+          schedule_kind=@contracts.TRIGGER_SCHEDULE_KIND_WEEKLY,
+          weekday=2,
+          at="10:00",
+          timezone="Asia/Shanghai",
+        ),
+        true,
+        "Asia/Shanghai",
+        "",
+      ),
+    ]
+    _ => []
+  }
+  let model = update(model, TriggersLoaded(triggers, 1_797_069_600_000L))
   {
     ..model,
     team: { ..model.team, teams_loaded: true, teams_error: "" },

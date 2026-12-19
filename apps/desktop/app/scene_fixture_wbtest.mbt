@@ -19,6 +19,7 @@ fn scene_fixture_env_off() -> Unit {
     "MONEXUS_SCENE_WORK",
     "MONEXUS_SCENE_DESK",
     "MONEXUS_SCENE_DESK_EDIT",
+    "MONEXUS_SCENE_TRIGGERS",
   ]
   for name in names {
     @env.unset_env_var(name)
@@ -38,7 +39,11 @@ fn scene_fixture_has_loading_placeholder(
   harness.has_text("Loading output…") ||
   harness.has_text("正在加载产出…") ||
   harness.has_text("Loading projects...") ||
-  harness.has_text("正在加载项目...")
+  harness.has_text("正在加载项目...") ||
+  harness.has_text("Loading automations from the host...") ||
+  harness.has_text("正在从主机加载自动化...") ||
+  harness.has_text("Loading this Bot's Agents to match its automations...") ||
+  harness.has_text("正在加载这个 Bot 的智能体以匹配自动化...")
 }
 
 ///|
@@ -51,6 +56,8 @@ test "the work scene is loaded and paints no loading placeholders" {
   assert_true(model.project.workspaces_loaded)
   assert_true(model.project_memberships_loaded)
   assert_true(model.team.teams_loaded)
+  assert_true(model.triggers_loaded)
+  assert_eq(model.triggers.length(), 0)
   assert_eq(model.chat_workspace_id, "wsp_scene")
   assert_eq(model.chat_git_review_workspace, "wsp_scene")
   assert_false(model.chat_git_status_loading)
@@ -116,4 +123,26 @@ test "the standalone Bot scene settles its project, membership and Teams loads" 
   assert_true(model.team.teams_loaded)
   let harness = work_test_harness(model)
   assert_false(scene_fixture_has_loading_placeholder(harness))
+}
+
+///|
+test "the work scene paints demo automations for the selected Bot" {
+  scene_fixture_env_off()
+  @env.set_env_var("MONEXUS_SCENE_TRIGGERS", "demo")
+  defer @env.unset_env_var("MONEXUS_SCENE_TRIGGERS")
+  let model = scene_work_model(Model::new())
+  assert_true(model.triggers_loaded)
+  assert_eq(model.triggers.length(), 4)
+  assert_eq(model.automations.length(), 4)
+  let harness = work_test_harness(model)
+  assert_false(scene_fixture_has_loading_placeholder(harness))
+  assert_true(harness.has_text("Pricing page watch"))
+  assert_true(harness.has_text("Disabled"))
+  assert_true(
+    harness.has_text("Daily 08:00 (Asia/Shanghai) · Starts a Run"),
+  )
+  let zh = update(model, SetLanguage(Chinese))
+  let zh_harness = work_test_harness(zh)
+  assert_true(zh_harness.has_text("已停用"))
+  assert_true(zh_harness.has_text("每 30 分钟 · 创建「Price poll」"))
 }
