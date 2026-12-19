@@ -98,6 +98,32 @@ test "host status and events are reflected in the model" {
 }
 
 ///|
+test "the status bar reports the same host link as the sidebar" {
+  let connecting = test_harness_for_model(Model::new())
+  assert_true(connecting.has_text("connecting"))
+  assert_false(connecting.has_text("not connected"))
+  let zh = update(Model::new(), SetLanguage(Chinese))
+  let zh_harness = test_harness_for_model(zh)
+  assert_true(zh_harness.has_text("连接中"))
+  assert_false(zh_harness.has_text("未连接"))
+  let online = update(
+    Model::new(),
+    LinkOnline({
+      host_id: "host_test",
+      version: "0.1.0-m1",
+      ws_url: "ws://127.0.0.1:1234/ws",
+      token_status: "present (host.json, never displayed)",
+      state_dir: "/tmp/monexus-test",
+      event_seq: 0L,
+    }),
+  )
+  assert_true(test_harness_for_model(online).has_text("host_test"))
+  let offline = update(online, LinkOffline("connection closed"))
+  let offline_harness = test_harness_for_model(offline)
+  assert_true(offline_harness.has_text("host_test · offline"))
+}
+
+///|
 test "page selection is stable across link updates" {
   let model = update(Model::new(), SelectPage(Settings))
   let online = update(

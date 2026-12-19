@@ -1403,10 +1403,20 @@ fn top_bar(model : Model) -> @moui.View[Msg] {
 ///|
 fn status_bar(model : Model) -> @moui.View[Msg] {
   let host = model.host
-  let left = if host.host_id == "" {
-    tr(model.lang, "not connected", "未连接")
-  } else {
-    host.host_id
+  let left = match host.link {
+    Online =>
+      if host.host_id != "" {
+        host.host_id
+      } else {
+        host.link.label_in(model.lang)
+      }
+    Connecting => host.link.label_in(model.lang)
+    Offline =>
+      if host.host_id != "" {
+        host.host_id + tr(model.lang, " · offline", " · 离线")
+      } else {
+        host.link.label_in(model.lang)
+      }
   }
   let right = if model.clipboard_note != "" {
     model.clipboard_note
