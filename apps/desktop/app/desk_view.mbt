@@ -178,6 +178,31 @@ fn desk_open(
 }
 
 ///|
+/// Open a saved output from Today's rail. The rail lives outside the Chat, so
+/// the tap first routes to the Task's Chat (the same transition as any Chat
+/// row, including its `chat.get` load), then opens the creation desk there.
+fn open_output_update(
+  model : Model,
+  task_id : String,
+) -> (Model, Array[MachineCommand]) {
+  match task_by_id(model.task.tasks, task_id) {
+    Some(task) if task.chat_id != "" => {
+      let (selected, select_commands) = update_full(
+        model,
+        SelectChat(task.chat_id),
+      )
+      let (opened, desk_commands) = update_full(selected, DeskOpen(task_id))
+      let commands = select_commands.copy()
+      for command in desk_commands {
+        commands.push(command)
+      }
+      (opened, commands)
+    }
+    _ => desk_open(model, task_id)
+  }
+}
+
+///|
 fn desk_save(model : Model) -> (Model, Array[MachineCommand]) {
   let task_id = model.desk.task_id
   if task_id == "" {

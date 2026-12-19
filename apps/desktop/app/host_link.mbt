@@ -103,8 +103,10 @@ pub async fn host_link_loop(state_dir : String) -> Unit {
     enqueue_machine_command(ProjectCatalog)
     enqueue_machine_command(ProjectMembershipList)
     // Tasks board and Activity replay after a reconnect; EventsLoaded dedupes
-    // on seq so a stale cursor is safe.
+    // on seq so a stale cursor is safe. Today's rail reads the newest output
+    // per Task once per connect and again after each saved version event.
     enqueue_machine_command(TaskRefresh(0L))
+    enqueue_machine_command(RecentOutputs)
     enqueue_machine_command(TriggerList)
     let mut connected = true
     while connected {
@@ -125,6 +127,9 @@ pub async fn host_link_loop(state_dir : String) -> Unit {
             event.event_type == @contracts.EVENT_TRIGGER_FIRED ||
             event.event_type == @contracts.EVENT_TRIGGER_REJECTED {
             enqueue_machine_command(TriggerList)
+          }
+          if event.event_type == @contracts.EVENT_ARTIFACT_CREATED {
+            enqueue_machine_command(RecentOutputs)
           }
           match @contracts.machine_event_removed_id(event) {
             Some(machine_id) => dispatch(MachineRemoved(machine_id))

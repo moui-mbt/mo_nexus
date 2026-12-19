@@ -673,6 +673,12 @@ pub(all) struct TaskState {
   events : Array[@contracts.EventEnvelope]
   event_seq : Int64
   message : String
+  /// Today's rail: the latest saved document output of each Task, newest
+  /// first (`artifact.recent`). The host owns the projection; the window
+  /// paints only what it returned.
+  recent_outputs : Array[@contracts.ArtifactRecord]
+  recent_outputs_loaded : Bool
+  recent_outputs_error : String
   /// Reason typed into a human-acceptance bar (ADR-0022). `review_task`
   /// scopes it so switching tasks or Chats never reuses another bar's text.
   review_note : String
@@ -703,6 +709,9 @@ pub fn TaskState::new() -> TaskState {
     events: [],
     event_seq: 0L,
     message: "",
+    recent_outputs: [],
+    recent_outputs_loaded: false,
+    recent_outputs_error: "",
     review_note: "",
     review_task: "",
   }
@@ -2082,6 +2091,9 @@ pub(all) enum Msg {
   TaskCreateSubmit
   TasksRefresh
   TasksLoaded(Array[@contracts.TaskRecord])
+  /// Today's rail loads the latest saved output per Task from the host.
+  RecentOutputsLoaded(Array[@contracts.ArtifactRecord])
+  RecentOutputsError(String)
   TaskSelect(String)
   TaskTeamFilter(String)
   TaskCancelNow(String)
@@ -2090,6 +2102,8 @@ pub(all) enum Msg {
   TaskReviewSubmit(String, String)
   // Creation desk (ADR-0023): the Chat's Task output beside the transcript.
   DeskOpen(String)
+  /// Open one saved output from Today's rail: route to its Chat and the desk.
+  OpenOutput(String)
   DeskClose
   DeskEdit(Bool)
   DeskDraft(String)
@@ -2298,6 +2312,8 @@ pub(all) enum MachineCommand {
   DecisionRespond(String, String, String, String)
   // M5 Tasks board, Run detail and Activity event cursor.
   TaskRefresh(Int64)
+  /// `artifact.recent`: latest saved output per Task for Today's rail.
+  RecentOutputs
   TaskCreate(String, String, String, String)
   /// ADR-0022: create a chat Task from the composer text, then send it.
   ChatHandoff(String, String, String)
@@ -4415,6 +4431,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
               BotList,
               ChatList("", ""),
               TaskRefresh(model.task.event_seq),
+              RecentOutputs,
             ]
           Automations => [TriggerList, ProjectCatalog, ProjectList]
           Teams => {
@@ -9367,6 +9384,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
         BotList,
         ChatList("", ""),
         TaskRefresh(model.task.event_seq),
+        RecentOutputs,
       ],
     )
     InboxRefresh | InboxDecisions(_) | InboxText(_) | InboxAnswer(_, _) |
@@ -9526,6 +9544,31 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
         commands,
       )
     }
+    RecentOutputsLoaded(records) =>
+      (
+        {
+          ..model,
+          task: {
+            ..model.task,
+            recent_outputs: records,
+            recent_outputs_loaded: true,
+            recent_outputs_error: "",
+          },
+        },
+        none,
+      )
+    RecentOutputsError(message) =>
+      (
+        {
+          ..model,
+          task: {
+            ..model.task,
+            recent_outputs_loaded: true,
+            recent_outputs_error: message,
+          },
+        },
+        none,
+      )
     TaskSelect(task_id) =>
       (
         {
@@ -9579,6 +9622,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
     // ADR-0023 creation desk. Every desk message is scoped to the open Task
     // so a slow response for a closed desk can never rewrite the current one.
     DeskOpen(task_id) => desk_open(model, task_id)
+    OpenOutput(task_id) => open_output_update(model, task_id)
     DeskClose => ({ ..model, desk: DeskState::new() }, none)
     DeskEdit(open) =>
       if desk_is_open(model) {

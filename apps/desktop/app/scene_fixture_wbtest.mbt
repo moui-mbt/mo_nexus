@@ -46,7 +46,9 @@ fn scene_fixture_has_loading_placeholder(
   harness.has_text("Loading automations from the host...") ||
   harness.has_text("正在从主机加载自动化...") ||
   harness.has_text("Loading this Bot's Agents to match its automations...") ||
-  harness.has_text("正在加载这个 Bot 的智能体以匹配自动化...")
+  harness.has_text("正在加载这个 Bot 的智能体以匹配自动化...") ||
+  harness.has_text("Loading recent outputs...") ||
+  harness.has_text("正在加载最近的产出...")
 }
 
 ///|
@@ -59,6 +61,9 @@ test "the work scene is loaded and paints no loading placeholders" {
   assert_true(model.project.workspaces_loaded)
   assert_true(model.project_memberships_loaded)
   assert_true(model.team.teams_loaded)
+  assert_true(model.task.recent_outputs_loaded)
+  assert_eq(model.task.recent_outputs_error, "")
+  assert_eq(model.task.recent_outputs.length(), 1)
   assert_true(model.triggers_loaded)
   assert_eq(model.triggers.length(), 0)
   assert_eq(model.chat_workspace_id, "wsp_scene")

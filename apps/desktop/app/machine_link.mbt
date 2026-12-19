@@ -70,6 +70,7 @@ fn machine_notice(command : MachineCommand, detail : String) -> String {
     DecisionList(_) => detail
     DecisionRespond(_, _, _, _) => "decision answered"
     TaskRefresh(_) => detail
+    RecentOutputs => "recent outputs loaded"
     TaskCreate(title, _, _, _) => "task created: " + title
     ChatHandoff(_, title, _) => "chat task created: " + title
     TaskReviewRpc(_, outcome, _, _, _) => "task reviewed: " + outcome
@@ -1879,6 +1880,24 @@ async fn execute_machine_command(
       }
     }
     TaskRefresh(since) => dispatch_task_list(client, since)
+    RecentOutputs => {
+      let id = request_id("cmd")
+      match
+        client.call_json(
+          id,
+          @contracts.METHOD_ARTIFACT_RECENT,
+          rpc_params(id, Map([])),
+        ) {
+        Ok(json) =>
+          match @contracts.parse_artifact_list(json) {
+            Ok(records) => dispatch(RecentOutputsLoaded(records))
+            Err(message) =>
+              dispatch(RecentOutputsError("artifact.recent: " + message))
+          }
+        Err(message) =>
+          dispatch(RecentOutputsError("artifact.recent: " + message))
+      }
+    }
     TaskCreate(title, goal, workspace_id, verify_text) => {
       let id = request_id("cmd")
       match

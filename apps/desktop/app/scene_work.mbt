@@ -119,6 +119,30 @@ fn scene_work_task(
 }
 
 ///|
+/// One saved document output for Today's rail scene. The host owns the
+/// projection; this fixture just gives the rail one honest saved version.
+fn scene_work_output(
+  id : String,
+  task_id : String,
+  title : String,
+  created_at : String,
+) -> @contracts.ArtifactRecord {
+  @contracts.ArtifactRecord::new(
+    id~,
+    session_id="",
+    kind=@contracts.ARTIFACT_KIND_DOCUMENT,
+    uri="/state/tasks/" + task_id + "/outputs/" + id + ".md",
+    digest="sha256:scene",
+    size=420,
+    media_type=@contracts.ARTIFACT_MEDIA_MARKDOWN,
+    created_at~,
+    task_id~,
+    title~,
+    version=1,
+  )
+}
+
+///|
 fn scene_work_trigger(
   id : String,
   name : String,
@@ -277,15 +301,18 @@ fn scene_work_model(model : Model) -> Model {
       writer.id,
       day + "09:40:00Z",
     ),
-    scene_work_task(
-      "tsk_scene_snapshot",
-      "Pricing snapshot, 11 December",
-      "Save one table of all tracked prices.",
-      planner,
-      @contracts.TASK_STATUS_SUCCEEDED,
-      research.id,
-      "2026-12-11T18:00:00Z",
-    ),
+    {
+      ..scene_work_task(
+        "tsk_scene_snapshot",
+        "Pricing snapshot, 11 December",
+        "Save one table of all tracked prices.",
+        planner,
+        @contracts.TASK_STATUS_SUCCEEDED,
+        research.id,
+        "2026-12-11T18:00:00Z",
+      ),
+      chat_id: "cht_scene_morning",
+    },
     // ADR-0022: a chat handoff waiting for the owner. Tapping its row opens
     // the Chat, where the acceptance bar lives.
     {
@@ -324,6 +351,17 @@ fn scene_work_model(model : Model) -> Model {
   )
   let model = update(model, ChatsLoaded(chats))
   let model = update(model, TasksLoaded(tasks))
+  let model = update(
+    model,
+    RecentOutputsLoaded([
+      scene_work_output(
+        "art_scene_snapshot_v1",
+        "tsk_scene_snapshot",
+        "Pricing snapshot.md",
+        "2026-12-11T18:00:10Z",
+      ),
+    ]),
+  )
   let model = update(model, OpenBotDetail(research.id))
   // The Bot home is the fixture's default, but a page scene such as
   // `MONEXUS_SCENE_PAGE=today` keeps the page it asked for. A Tasks scene

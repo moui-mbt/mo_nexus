@@ -228,6 +228,58 @@ fn today_rail(model : Model) -> @moui.View[Msg] {
   for identity in bots {
     content.push(today_bot_row(model, identity, inner))
   }
+  let recent_header : Array[@moui.View[Msg]] = [
+    work_block_label(tr(lang, "Recent outputs", "最近的产出")),
+  ]
+  if model.task.recent_outputs_loaded && model.task.recent_outputs_error == "" {
+    recent_header.push(
+      @views.text(
+        model.task.recent_outputs.length().to_string(),
+        align=@core.TextAlign::TextStart,
+      )
+      .font(ui_font(12.0, 500))
+      .foreground(ui_dim()),
+    )
+  }
+  content.push(
+    @views.padding_edges(
+      @views.row(recent_header, spacing=8.0, align=@style.CrossAlign::Center),
+      top=18.0,
+      right=0.0,
+      bottom=8.0,
+      left=0.0,
+    ),
+  )
+  if model.task.recent_outputs_error != "" {
+    content.push(
+      @views.text(
+        ui_truncate(model.task.recent_outputs_error, inner, 11.0),
+        width=inner,
+        align=@core.TextAlign::TextStart,
+        wrap=true,
+      )
+      .font(ui_font(11.0, 400))
+      .foreground(ui_danger()),
+    )
+  } else if !model.task.recent_outputs_loaded {
+    content.push(
+      work_line(
+        tr(lang, "Loading recent outputs...", "正在加载最近的产出..."),
+        inner,
+      ),
+    )
+  } else if model.task.recent_outputs.is_empty() {
+    content.push(
+      work_line(
+        tr(lang, "No saved outputs yet.", "还没有保存的产出。"),
+        inner,
+      ),
+    )
+  } else {
+    for artifact in model.task.recent_outputs {
+      content.push(today_output_row(model, artifact, inner))
+    }
+  }
   @views.padding_edges(
     @views.scroll_view(
       @views.column(content, spacing=0.0, align=@style.CrossAlign::Start)
@@ -307,4 +359,94 @@ fn today_bot_row(
   .on_hover(fn(over) { HoverRow(hover_key, over) })
   .cursor(@core.CursorStyle::Icon(@core.CursorIcon::CursorPointer))
   .accessibility_label(identity.name)
+}
+
+///|
+/// Who made one saved output and when, for its rail row. A Bot name comes
+/// only from the loaded Bot list; when the Bot is not loaded the row names
+/// just the time rather than guessing a name.
+fn today_output_meta(model : Model, artifact : @contracts.ArtifactRecord) -> String {
+  let task = task_by_id(model.task.tasks, artifact.task_id)
+  let bot_id = match task {
+    Some(record) =>
+      match chat_by_id(model.chats, record.chat_id) {
+        Some(chat) => chat.bot_id
+        None => record.assignee_bot_id
+      }
+    None => ""
+  }
+  let parts : Array[String] = []
+  let bot = work_bot_name(model, bot_id)
+  if bot != "" {
+    parts.push(bot)
+  }
+  let when = compact_time(artifact.created_at)
+  if when != "" {
+    parts.push(when)
+  }
+  parts.join(" · ")
+}
+
+///|
+/// One saved output in the rail: its file name, its Bot and time. A click
+/// routes to the Chat that produced it and opens the creation desk on it.
+fn today_output_row(
+  model : Model,
+  artifact : @contracts.ArtifactRecord,
+  width : Double,
+) -> @moui.View[Msg] {
+  let hover_key = "today-output:" + artifact.id
+  let hovered = model.hover_row == hover_key
+  let title = if artifact.title == "" {
+    @contracts.artifact_title_from_task("")
+  } else {
+    artifact.title
+  }
+  let meta = today_output_meta(model, artifact)
+  let text_width = (width - 24.0).max(48.0)
+  @views.container(
+    @views.padding_edges(
+      @views.row(
+        [
+          @views.lucide_icon("file-text", size=12.0, color=ui_dim()),
+          @views.column(
+            [
+              @views.text(
+                ui_truncate(title, text_width - 8.0, 12.0),
+                width=text_width,
+                align=@core.TextAlign::TextStart,
+                wrap=false,
+              )
+              .font(ui_font(12.0, 500))
+              .foreground(ui_text_color()),
+              @views.text(
+                ui_truncate(meta, text_width - 8.0, 11.0),
+                width=text_width,
+                align=@core.TextAlign::TextStart,
+                wrap=false,
+              )
+              .font(ui_font(11.0, 400))
+              .foreground(ui_dim()),
+            ],
+            spacing=2.0,
+            align=@style.CrossAlign::Start,
+          ),
+          @views.spacer(weight=1.0),
+        ],
+        spacing=9.0,
+        align=@style.CrossAlign::Center,
+      ).frame(width=width),
+      top=7.0,
+      right=8.0,
+      bottom=7.0,
+      left=0.0,
+    ),
+    height=42.0,
+    background=if hovered { ui_hover() } else { clear_color() },
+    padding=0.0,
+  )
+  .on_tap(OpenOutput(artifact.task_id))
+  .on_hover(fn(over) { HoverRow(hover_key, over) })
+  .cursor(@core.CursorStyle::Icon(@core.CursorIcon::CursorPointer))
+  .accessibility_label(title)
 }
