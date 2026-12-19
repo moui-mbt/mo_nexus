@@ -26,6 +26,7 @@ using @views {
 fn page_icon(page : Page) -> String {
   match page {
     Today => "sun"
+    Automations => "calendar"
     Workroom => "message-circle"
     BotDetail => "users"
     Inbox => "mail"
@@ -950,7 +951,10 @@ fn sidebar(model : Model) -> @moui.View[Msg] {
         left=12.0,
       ),
       padding_edges(
-        column([nav_item(model, Today)], spacing=1.0).frame(width=184.0),
+        column(
+          [nav_item(model, Today), nav_item(model, Automations)],
+          spacing=1.0,
+        ).frame(width=184.0),
         top=0.0,
         right=12.0,
         bottom=10.0,
@@ -1064,6 +1068,7 @@ fn sidebar(model : Model) -> @moui.View[Msg] {
 fn page_refresh_msg(model : Model) -> Msg? {
   match model.page {
     Today => Some(TodayRefresh)
+    Automations => Some(AutomationsRefresh)
     Inbox => Some(InboxRefresh)
     Tasks => Some(TasksRefresh)
     Manage =>
@@ -1252,6 +1257,15 @@ fn top_bar(model : Model) -> @moui.View[Msg] {
         topbar_crumb(
           tr(model.lang, "Today", "今日"),
           SelectPage(Today),
+          true,
+        ),
+      )
+    }
+    Automations => {
+      crumbs.push(
+        topbar_crumb(
+          tr(model.lang, "Automations", "自动化"),
+          SelectPage(Automations),
           true,
         ),
       )
@@ -4514,6 +4528,7 @@ fn settings_page(model : Model) -> @moui.View[Msg] {
 fn page_body(model : Model) -> @moui.View[Msg] {
   match model.page {
     Today => today_page(model)
+    Automations => automations_page(model)
     Workroom => workroom_page(model)
     BotDetail => bot_detail_page(model)
     Manage =>

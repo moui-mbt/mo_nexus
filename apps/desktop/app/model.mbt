@@ -7,6 +7,8 @@ pub(all) enum Page {
   /// 今日: the first screen. What waits for the owner and what is running,
   /// across every Bot.
   Today
+  /// 自动化: the host's trigger projection, with enable/disable controls.
+  Automations
   Workroom
   BotDetail
   Inbox
@@ -20,6 +22,7 @@ pub(all) enum Page {
 pub fn Page::label(self : Page) -> String {
   match self {
     Today => "Today"
+    Automations => "Automations"
     Workroom => "Workroom"
     BotDetail => "Bot"
     Inbox => "Inbox"
@@ -36,6 +39,7 @@ pub fn Page::label(self : Page) -> String {
 pub fn Page::label_in(self : Page, lang : Lang) -> String {
   match self {
     Today => tr(lang, "Today", "今日")
+    Automations => tr(lang, "Automations", "自动化")
     Workroom => tr(lang, "Chats", "对话")
     BotDetail => tr(lang, "Bot", "Bot")
     Inbox => tr(lang, "Inbox", "收件箱")
@@ -53,6 +57,7 @@ pub fn Page::label_in(self : Page, lang : Lang) -> String {
 pub fn Page::from_label(value : String) -> Page {
   match value.to_lower() {
     "today" => Today
+    "automations" | "automation" | "triggers" => Automations
     "home" | "chat" | "chats" | "workroom" => Workroom
     "agents" | "bot" | "botdetail" | "bot-detail" => BotDetail
     "bots" | "machines" | "projects" | "teams" | "manage" => Manage
@@ -852,6 +857,11 @@ pub struct Model {
   triggers : Array[@contracts.TriggerRecord]
   triggers_loaded : Bool
   triggers_error : String
+  /// Trigger id whose disable/enable RPC is in flight; empty when idle.
+  trigger_action_id : String
+  /// Diagnostic from the last disable/enable attempt; separate from load errors
+  /// so a failed action never withdraws the loaded rows.
+  trigger_action_error : String
   triggers_now_ms : Int64
   automations : Array[BotAutomation]
   selected_bot : String
@@ -1364,6 +1374,8 @@ pub fn Model::new_with_preferences(
     triggers: [],
     triggers_loaded: bots_loaded,
     triggers_error: "",
+    trigger_action_id: "",
+    trigger_action_error: "",
     triggers_now_ms: 0L,
     automations: [],
     selected_bot: "",
@@ -1869,6 +1881,11 @@ pub(all) enum Msg {
   /// derived active/disabled/expired state.
   TriggersLoaded(Array[@contracts.TriggerRecord], Int64)
   TriggersLoadError(String)
+  AutomationsRefresh
+  TriggerDisableNow(String)
+  TriggerEnableNow(String, Int)
+  TriggerChanged(@contracts.TriggerRecord, Int64)
+  TriggerActionError(String)
   AgentDraftName(String)
   AgentDraftSoftware(String)
   AgentDraftLaunch(String)
@@ -2215,6 +2232,11 @@ pub(all) enum MachineCommand {
   BotList
   /// Load the host trigger projection (`trigger.list`).
   TriggerList
+  /// Disable a trigger (`trigger.disable`); idempotent on the host.
+  TriggerDisable(String)
+  /// Re-enable a disabled trigger (`trigger.update` with enabled=true and
+  /// expected_version).
+  TriggerEnable(String, Int)
   BotCreate(@contracts.BotRecord)
   ChatList(String, String)
   ChatGet(String)
@@ -4335,6 +4357,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
               ChatList("", ""),
               TaskRefresh(model.task.event_seq),
             ]
+          Automations => [TriggerList, ProjectCatalog, ProjectList]
           Workroom =>
             [
               AgentList,
@@ -6570,6 +6593,8 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           triggers: records,
           triggers_loaded: true,
           triggers_error: "",
+          trigger_action_id: "",
+          trigger_action_error: "",
           triggers_now_ms: now_ms,
           automations: automations_from_triggers(model.lang, records, now_ms),
         },
@@ -6577,6 +6602,83 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
       )
     TriggersLoadError(message) =>
       ({ ..model, triggers_error: message, }, none)
+    AutomationsRefresh => (
+      { ..model, triggers_error: "", trigger_action_error: "", },
+      [TriggerList],
+    )
+    TriggerDisableNow(trigger_id) =>
+      match trigger_by_id(model.triggers, trigger_id) {
+        Some(record) =>
+          if model.trigger_action_id != trigger_id &&
+            @contracts.trigger_state_of(record, model.triggers_now_ms) ==
+              @contracts.TRIGGER_STATE_ACTIVE {
+            (
+              {
+                ..model,
+                trigger_action_id: trigger_id,
+                trigger_action_error: "",
+              },
+              [TriggerDisable(trigger_id)],
+            )
+          } else {
+            (model, none)
+          }
+        None => (model, none)
+      }
+    TriggerEnableNow(trigger_id, expected_version) =>
+      match trigger_by_id(model.triggers, trigger_id) {
+        Some(record) => {
+          let can_enable = model.trigger_action_id != trigger_id &&
+            !record.enabled &&
+            !@contracts.trigger_is_expired_at(
+              record.expires_at,
+              model.triggers_now_ms,
+            ) &&
+            expected_version == record.version
+          if can_enable {
+            (
+              {
+                ..model,
+                trigger_action_id: trigger_id,
+                trigger_action_error: "",
+              },
+              [TriggerEnable(trigger_id, expected_version)],
+            )
+          } else {
+            (model, none)
+          }
+        }
+        None => (model, none)
+      }
+    TriggerChanged(record, now_ms) => {
+      let records = triggers_with(model.triggers, record)
+      (
+        {
+          ..model,
+          triggers: records,
+          triggers_loaded: true,
+          triggers_error: "",
+          triggers_now_ms: now_ms,
+          automations: automations_from_triggers(model.lang, records, now_ms),
+          trigger_action_id: if model.trigger_action_id == record.id {
+            ""
+          } else {
+            model.trigger_action_id
+          },
+          trigger_action_error: "",
+        },
+        none,
+      )
+    }
+    TriggerActionError(message) =>
+      (
+        {
+          ..model,
+          trigger_action_id: "",
+          trigger_action_error: message,
+        },
+        none,
+      )
     BotAgentsLoaded(bot_id, records) =>
       (
         {

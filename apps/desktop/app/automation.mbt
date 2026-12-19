@@ -250,6 +250,26 @@ fn trigger_load_error_text(lang : Lang, message : String) -> String {
 }
 
 ///|
+/// One trigger's presentation, shared by the Bot home automations and the
+/// top-level Automations page so both surfaces agree on title, cadence, hint
+/// and derived state.
+fn automation_of(
+  lang : Lang,
+  record : @contracts.TriggerRecord,
+  now_ms : Int64,
+) -> BotAutomation {
+  {
+    id: record.id,
+    title: trigger_title(lang, record),
+    cadence: trigger_cadence_text(lang, record),
+    hint: trigger_target_hint(lang, record),
+    state: @contracts.trigger_state_of(record, now_ms),
+    agent_id: record.target.agent_id.trim().to_owned(),
+    kind: record.kind,
+  }
+}
+
+///|
 fn automations_from_triggers(
   lang : Lang,
   records : Array[@contracts.TriggerRecord],
@@ -257,18 +277,92 @@ fn automations_from_triggers(
 ) -> Array[BotAutomation] {
   let out : Array[BotAutomation] = []
   for record in records {
-    let state = @contracts.trigger_state_of(record, now_ms)
-    out.push({
-      id: record.id,
-      title: trigger_title(lang, record),
-      cadence: trigger_cadence_text(lang, record),
-      hint: trigger_target_hint(lang, record),
-      state,
-      agent_id: record.target.agent_id.trim().to_owned(),
-      kind: record.kind,
-    })
+    out.push(automation_of(lang, record, now_ms))
   }
   out
+}
+
+///|
+fn trigger_by_id(
+  records : Array[@contracts.TriggerRecord],
+  id : String,
+) -> @contracts.TriggerRecord? {
+  for record in records {
+    if record.id == id {
+      return Some(record)
+    }
+  }
+  None
+}
+
+///|
+/// Replace the matching trigger row with the host's updated record, or append
+/// it when the projection has not seen it yet.
+fn triggers_with(
+  records : Array[@contracts.TriggerRecord],
+  record : @contracts.TriggerRecord,
+) -> Array[@contracts.TriggerRecord] {
+  let out : Array[@contracts.TriggerRecord] = []
+  let mut replaced = false
+  for existing in records {
+    if existing.id == record.id {
+      out.push(record)
+      replaced = true
+    } else {
+      out.push(existing)
+    }
+  }
+  if !replaced {
+    out.push(record)
+  }
+  out
+}
+
+///|
+/// A disabled trigger whose expiry already passed cannot be re-enabled: the
+/// host rejects an enabled trigger with a past expires_at.
+fn trigger_disabled_expired(
+  record : @contracts.TriggerRecord,
+  now_ms : Int64,
+) -> Bool {
+  !record.enabled && @contracts.trigger_is_expired_at(record.expires_at, now_ms)
+}
+
+///|
+fn trigger_state_counts(
+  records : Array[@contracts.TriggerRecord],
+  now_ms : Int64,
+) -> (Int, Int, Int) {
+  let mut active = 0
+  let mut disabled = 0
+  let mut expired = 0
+  for record in records {
+    match @contracts.trigger_state_of(record, now_ms) {
+      @contracts.TRIGGER_STATE_ACTIVE => active = active + 1
+      @contracts.TRIGGER_STATE_DISABLED => disabled = disabled + 1
+      @contracts.TRIGGER_STATE_EXPIRED => expired = expired + 1
+      _ => ()
+    }
+  }
+  (active, disabled, expired)
+}
+
+///|
+fn trigger_summary_text(
+  lang : Lang,
+  records : Array[@contracts.TriggerRecord],
+  now_ms : Int64,
+) -> String {
+  let (active, disabled, expired) = trigger_state_counts(records, now_ms)
+  let parts : Array[String] = []
+  parts.push(active.to_string() + tr(lang, " active", " 个活跃"))
+  if disabled > 0 {
+    parts.push(disabled.to_string() + tr(lang, " disabled", " 个已停用"))
+  }
+  if expired > 0 {
+    parts.push(expired.to_string() + tr(lang, " expired", " 个已过期"))
+  }
+  parts.join(" · ")
 }
 
 ///|

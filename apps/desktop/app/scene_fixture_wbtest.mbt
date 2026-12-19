@@ -146,3 +146,31 @@ test "the work scene paints demo automations for the selected Bot" {
   assert_true(zh_harness.has_text("已停用"))
   assert_true(zh_harness.has_text("每 30 分钟 · 创建「Price poll」"))
 }
+
+///|
+test "the Automations scene paints demo triggers with controls and no placeholders" {
+  scene_fixture_env_off()
+  @env.set_env_var("MONEXUS_SCENE_TRIGGERS", "demo")
+  @env.set_env_var("MONEXUS_SCENE_PAGE", "automations")
+  defer @env.unset_env_var("MONEXUS_SCENE_TRIGGERS")
+  defer @env.unset_env_var("MONEXUS_SCENE_PAGE")
+  let model = scene_work_model(Model::new())
+  assert_true(model.page == Automations)
+  assert_true(model.triggers_loaded)
+  assert_eq(model.triggers.length(), 4)
+  let harness = work_test_harness(model)
+  assert_false(scene_fixture_has_loading_placeholder(harness))
+  assert_true(harness.has_text("Automations"))
+  assert_true(harness.has_text("3 active · 1 disabled"))
+  assert_true(harness.has_text("Competitor morning brief"))
+  assert_true(harness.has_text("Project MoNexus · Workspace monexus"))
+  assert_true(harness.has_text("Disable"))
+  assert_true(harness.has_text("Enable"))
+  let zh = update(model, SetLanguage(Chinese))
+  let zh_harness = work_test_harness(zh)
+  assert_false(scene_fixture_has_loading_placeholder(zh_harness))
+  assert_true(zh_harness.has_text("自动化"))
+  assert_true(zh_harness.has_text("3 个活跃 · 1 个已停用"))
+  assert_true(zh_harness.has_text("停用"))
+  assert_true(zh_harness.has_text("启用"))
+}

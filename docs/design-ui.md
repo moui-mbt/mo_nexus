@@ -8,10 +8,10 @@ shell spec that implements it.
 
 ## Direction and status
 
-| Topic | Target | On 2026-12-13 |
+| Topic | Target | On 2026-12-19 |
 | --- | --- | --- |
 | Skin | One: paper/ink/stone tokens, two islands, a list plus a detail pane | Shipped (W6): one `Palette`, one shell and one skin. The Classic/Compact preset split is gone |
-| Primary navigation | 今日 · Bots · 自动化 · 团队, with Settings at the bottom | 今日 is a sidebar row above Chats; the Bot list follows Chats; Inbox, Tasks, Manage and Search stay under 工具. 自动化 and 团队 are their Manage tabs for now |
+| Primary navigation | 今日 · Bots · 自动化 · 团队, with Settings at the bottom | 今日 and 自动化 are sidebar rows above Chats; the Bot list follows Chats; Inbox, Tasks, Manage and Search stay under 工具. 团队 is a Manage tab for now |
 | First screen | 今日: needs you, in progress, recent outputs | Shipped on `wzzc-dev/bot-first-workbench` (W3): 需要你 → 进行中 → 已计划 → 已关闭 across every Bot; the rail lists each Bot's state. No date (no local clock), and no output/week data until the host projects it |
 | Chat | The Bot's side of a job's progress view | The full transcript and composer, now reached from a 今日 row or the sidebar; W4 (ADR-0022) adds 交活 in the composer and a tracked-Task bar with 通过 / 要改 / 驳回; W5 adds 产出 on that bar, which opens the creation desk (336pt conversation + host-backed Markdown output) |
 | Bot home | What this Bot is doing, what it is for, and its work ledger | Shipped (W2, reworked): identity header, tabs 主页 / 聊天 / Agents / 文件, work column and a 现在 / 职责 / 高级 rail |
@@ -209,17 +209,19 @@ bottom.
 - External intake channels (IM, email) remain future work after W6 and will
   reuse the webhook trigger.
 
-The current routes are Today, Workroom, Bot, Inbox, Tasks, Manage, Search and
-Settings. 今日 landed in W3 as the startup route. Inbox remains a page for now;
-folding it into 需要你 is future work. 自动化 and 团队 live as Manage tabs until
-their screens land.
+The current routes are Today, Automations, Workroom, Bot, Inbox, Tasks, Manage,
+Search and Settings. 今日 landed in W3 as the startup route; 自动化 landed as a
+top-level destination with the host `trigger.list` projection and per-trigger
+disable/enable actions. Inbox remains a page for now; folding it into 需要你 is
+future work. 团队 remains a Manage tab until its screen lands.
 
 ## Key screens
 
 | Screen | Spec | Draft |
 | --- | --- | --- |
 | 今日 | Three sections in the 739pt work column (需要你, 进行中, 已计划; 已关闭 appears once it has rows); 292pt rail with each Bot's state | Built (W3) from [`wireframes/today.html`](wireframes/today.html); the header shows a live summary because there is no local clock for a date |
-| Bot home | Identity header (38px ink avatar, 21pt name, one-line purpose); tabs 主页 / 聊天 / Agents / 文件; work column 需要你 → 进行中 → 已计划 → 已关闭; rail 现在, 职责, 高级 (runs-on and Bot id) | Built (W2) from [`wireframes/bot-home.html`](wireframes/bot-home.html); the draft's 记忆 / 产出 sections wait for their projections, while 主页 automations read host `trigger.list` through the Bot's own Agents |
+| 自动化 | Top-level host trigger list: title, honest host summary, rows with title, state pill, Disable on active or Enable on disabled, cadence · hint, project/workspace context, and notes for expired or un-reenableable triggers | Built: reads host `trigger.list`; Disable and Enable are RPC-backed and never optimistic. Loading, host-off, failure, empty and per-row busy/action-failure states are stated honestly |
+| Bot home | Identity header (38px ink avatar, 21pt name, one-line purpose); tabs 主页 / 聊天 / Agents / 文件; work column 需要你 → 进行中 → 已计划 → 已关闭; rail 现在, 职责, 高级 (runs-on and Bot id) | Built (W2) from [`wireframes/bot-home.html`](wireframes/bot-home.html); the draft's 记忆 / 产出 sections wait for their projections, while 主页 automations read host `trigger.list` through the Bot's own Agents. Lifecycle actions live on the top-level 自动化 page |
 | 一件活的进行视图 | 336pt conversation on the left; the output on the right with a header (file, saved, version, 源码 / 编辑) and an acceptance bar (人工验收: 驳回 / 要改 / 通过); the job's steps in the top bar | Built (W5, ADR-0023) from [`wireframes/work-view.html`](wireframes/work-view.html): the tracked-Task bar's 产出 opens 336pt conversation + Markdown output; header shows the file, saved/version, 编辑/预览, 存为产出 and 关闭; the acceptance bar sits in the output footer. The top-bar step strip and evidence folding are still open |
 | 创建 Bot | + → template → name and a one-line purpose → 开始; model, agent and machine folded under Advanced | Built (W2) rather than drawn: see Creating a Bot |
 | 审阅与验收 | Output preview at 60%; acceptance points, the Bot's own summary and evidence (command results collapsed); 通过 / 要改 / 驳回, the last two need a reason | 聊天验收条与 Task 详情（W4，ADR-0022），以及创作台产出预览 + 页脚验收条（W5，ADR-0023）已实现；通过 / 要改 / 驳回，后两者要求理由。Bot 自述总结与证据折叠仍待做 |
@@ -238,8 +240,9 @@ Navigation (target) as the slices land.
 2. `New Bot` (ink primary button, opens the Create-Bot wizard), then `New Chat`
    (⌘N). Creating a Bot is rare and starting a Chat is frequent, so the
    shortcut stays on New Chat.
-3. `今日` row above the Chat list, carrying the needs-you count across every
-   Bot. It is the startup route.
+3. `今日` and `自动化` rows above the Chat list. 今日 carries the needs-you
+   count across every Bot and is the startup route; 自动化 opens the host
+   trigger list with its state summary and disable/enable controls.
 4. Chat list: active row with Chat title plus Bot name and recent activity;
    no raw ids. The current Agent session is the honest fallback Chat.
 5. Bots: identity/status rows, up to five. The active Bot row opens its Bot
@@ -250,22 +253,29 @@ Navigation (target) as the slices land.
    `Workspace / 浮岛工作区` toggle for the floating workspace.
 7. Host status and Settings at the bottom.
 
-Today, Chat, Bot, Inbox, Tasks, Manage, Search and Settings are the routes.
-There is no top-level Agents page. `New Bot` is an action, not a route: it
-opens the wizard over whatever page is showing. `Manage` is one
+Today, Automations, Chat, Bot, Inbox, Tasks, Manage, Search and Settings are
+the routes. There is no top-level Agents page. `New Bot` is an action, not a
+route: it opens the wizard over whatever page is showing. `Manage` is one
 destination with Projects and Machines tabs. Legacy labels map for deep links
 and scene selection: Home/Chat/Chats → Workroom, Agents/Bot/Bots → Bot page,
-Projects/Machines → Manage; `today` opens Today.
+Projects/Machines → Manage, Automation/Automations/Triggers → Automations;
+`today` opens Today.
 
 ### Main island
 
-- Top bar: breadcrumb (`今日`, or `对话 / <Bot> / <Chat>`, or `工具 / <page>`),
-  compact search field, refresh where relevant, and secondary overflow actions
-  (Inbox, Tasks, Manage, Settings). Breadcrumbs are clickable and preserve back
-  behaviour.
+- Top bar: breadcrumb (`今日`, `自动化`, or `对话 / <Bot> / <Chat>`, or
+  `工具 / <page>`), compact search field, refresh where relevant, and secondary
+  overflow actions (Inbox, Tasks, Manage, Settings). Breadcrumbs are clickable
+  and preserve back behaviour.
 - 今日 header: title, a live summary (等你 N · 进行中 N · N 个 Bot) and the
   `新建 Bot` action. The work column and the Bot rail scroll apart, each with
   its own scrollport; no date is shown because the window has no local clock.
+- 自动化 header: title, an active/disabled/expired summary from the loaded
+  host triggers, and Refresh. Each row shows title, state pill, Disable or
+  Enable, cadence and hint, project/workspace context when the target binds
+  one, and an expiry note where relevant. Expired rows and disabled rows whose
+  expiry has passed offer no Enable. A busy row replaces its own button with
+  progress copy; an action failure keeps the loaded rows next to its diagnostic.
 - Workroom header: Chat title, status tag, Bot identity chip (opens Bot page),
   and project/workspace/updated as secondary meta.
 - Thread: date divider, user entries, continuous assistant text, inline
@@ -582,9 +592,9 @@ radius scale of 3/4/10/pill and control height 30.
 ## MoUI notes
 
 - The vendored Lucide subset has no `monitor`, `bot`, `inbox`, `list-checks` or
-  `folder-git-2`; routes map to the closest shipped glyph: Chat
-  `message-circle`, Bot `users`, Inbox `mail`, Tasks `list`, Manage
-  `columns-3`, Search `search`, Settings `settings`.
+  `folder-git-2`; routes map to the closest shipped glyph: Today `sun`,
+  Automations `calendar`, Chat `message-circle`, Bot `users`, Inbox `mail`,
+  Tasks `list`, Manage `columns-3`, Search `search`, Settings `settings`.
 - MoUI ships `segmented_control`, but the shell keeps its hand-painted
   `ui_choice_segment` pairs so tabs and filters match the surrounding rows
   instead of importing another control style.
@@ -607,7 +617,8 @@ a running host, through `moui screenshot --app app` from `apps/desktop` with the
 `MONEXUS_SCENE_*` switches read in `apps/desktop/app/model.mbt`. The W5 desk
 scene uses `MONEXUS_SCENE_WORK=demo`, `MONEXUS_SCENE_PAGE=chat` and
 `MONEXUS_SCENE_DESK=tsk_scene_handoff`, plus `MONEXUS_SCENE_DESK_EDIT=1` for
-the editor.
+the editor. The 自动化 scene uses `MONEXUS_SCENE_WORK=demo`,
+`MONEXUS_SCENE_TRIGGERS=demo` and `MONEXUS_SCENE_PAGE=automations`.
 
 Acceptance renders the real desktop scenes at 1280×800 in both modes for the
 workroom, Inbox, Manage (Projects/Machines), Tasks and Settings, plus the Bot

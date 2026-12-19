@@ -43,6 +43,8 @@ fn machine_notice(command : MachineCommand, detail : String) -> String {
     AgentRead(session_id) => "transcript loaded: " + session_id
     BotList => "bots loaded"
     TriggerList => "triggers loaded"
+    TriggerDisable(trigger_id) => "trigger disabled: " + trigger_id
+    TriggerEnable(trigger_id, _) => "trigger enabled: " + trigger_id
     BotCreate(record) => "bot created: " + record.name
     ChatList(_, _) => "chats loaded"
     ChatGet(_) => "chat loaded"
@@ -1157,6 +1159,50 @@ async fn execute_machine_command(
               dispatch(TriggersLoadError("trigger.list: " + message))
           }
         Err(message) => dispatch(TriggersLoadError(message))
+      }
+    }
+    TriggerDisable(trigger_id) => {
+      let id = request_id("cmd")
+      match
+        client.call_json(
+          id,
+          @contracts.METHOD_TRIGGER_DISABLE,
+          rpc_params(
+            id,
+            Map([("trigger_id", @contracts.json_string(trigger_id))]),
+          ),
+        ) {
+        Ok(json) =>
+          match @contracts.parse_trigger_result(json) {
+            Ok(record) => dispatch(TriggerChanged(record, @async.now()))
+            Err(message) =>
+              dispatch(TriggerActionError("trigger.disable: " + message))
+          }
+        Err(message) =>
+          dispatch(TriggerActionError("trigger.disable: " + message))
+      }
+    }
+    TriggerEnable(trigger_id, expected_version) => {
+      let id = request_id("cmd")
+      let fields = Map([
+        ("trigger_id", @contracts.json_string(trigger_id)),
+        ("expected_version", @contracts.json_int(expected_version)),
+        ("enabled", @contracts.json_bool(true)),
+      ])
+      match
+        client.call_json(
+          id,
+          @contracts.METHOD_TRIGGER_UPDATE,
+          rpc_params(id, fields),
+        ) {
+        Ok(json) =>
+          match @contracts.parse_trigger_result(json) {
+            Ok(record) => dispatch(TriggerChanged(record, @async.now()))
+            Err(message) =>
+              dispatch(TriggerActionError("trigger.update: " + message))
+          }
+        Err(message) =>
+          dispatch(TriggerActionError("trigger.update: " + message))
       }
     }
     BotCreate(record) => {
