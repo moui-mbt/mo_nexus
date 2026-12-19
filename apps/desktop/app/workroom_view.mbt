@@ -645,6 +645,7 @@ fn workroom_assistant_body_entry(
   empty : Bool,
   thinking~ : @moui.View[Msg]? = None,
   reveal_key~ : String = "",
+  complete~ : Bool = false,
 ) -> @moui.View[Msg] {
   let parts : Array[@moui.View[Msg]] = [
     @views.row(
@@ -689,6 +690,21 @@ fn workroom_assistant_body_entry(
       )
       .font(ui_font(12.0, 400))
       .foreground(ui_dim())
+    } else if complete {
+      // Bot replies are Markdown; render them as blocks once the reveal has
+      // finished instead of exposing raw headings and table pipes. This also
+      // covers long replies: the chunked plain path is only for the reveal
+      // itself, not for a finished message.
+      @richtext.markdown_viewer(
+        source=body_text,
+        size=@core.Size::new(width=workroom_inner_width(), height=0.0),
+        font=ui_font(13.0, 400),
+        foreground=ui_text_color(),
+        key=Some(
+          "chat-body:" +
+          (if reveal_key != "" { reveal_key } else { body_text }),
+        ),
+      )
     } else if chunked {
       workroom_revealed_text_chunks(
         body_text,
@@ -858,6 +874,8 @@ fn workroom_chat_message_entry(
     } else {
       None
     }
+    let complete = message.id != model.chat_reveal_key ||
+      model.chat_reveal_count >= message.body.char_length()
     workroom_assistant_body_entry(
       model,
       bot.name,
@@ -866,6 +884,7 @@ fn workroom_chat_message_entry(
       false,
       thinking~,
       reveal_key=message.id,
+      complete~,
     )
   } else {
     @views.column(
@@ -2486,6 +2505,7 @@ fn workroom_detail_rail(
   if latest_result == "" {
     latest_result = model.chat_live_text
   }
+  let latest_preview = bot_summary_preview(latest_result)
   let execution_section : Array[@moui.View[Msg]] = [
     detail_label(tr(model.lang, "Latest execution", "最近一次执行")),
     detail_row(
@@ -2505,7 +2525,7 @@ fn workroom_detail_rail(
             "此对话尚无执行结果记录。",
           )
         } else {
-          ui_truncate(latest_result, 240.0, 9.0)
+          ui_truncate(latest_preview, 240.0, 9.0)
         },
         width=250.0,
         align=@core.TextAlign::TextStart,

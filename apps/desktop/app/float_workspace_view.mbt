@@ -1457,6 +1457,27 @@ fn float_agent_message_entry(
   } else {
     message.body
   }
+  let body_complete = message.role == @contracts.CHAT_MESSAGE_ROLE_ASSISTANT &&
+    (message.id != model.chat_reveal_key ||
+      model.chat_reveal_count >= message.body.char_length())
+  let body_view = if body_complete && body != "" {
+    @richtext.markdown_viewer(
+      source=body,
+      size=@core.Size::new(width=width, height=0.0),
+      font=ui_font(13.0, 400),
+      foreground=body_tone,
+      key=Some("float-chat-body:" + message.id),
+    )
+  } else {
+    @views.text(
+      body,
+      width~,
+      align=@core.TextAlign::TextStart,
+      wrap=true,
+    )
+    .font(ui_font(13.0, 400))
+    .foreground(body_tone)
+  }
   @views.column(
     [
       @views.row(
@@ -1479,14 +1500,7 @@ fn float_agent_message_entry(
         spacing=6.0,
         align=@style.CrossAlign::Center,
       ).frame(width~),
-      @views.text(
-        body,
-        width~,
-        align=@core.TextAlign::TextStart,
-        wrap=true,
-      )
-      .font(ui_font(13.0, 400))
-      .foreground(body_tone),
+      body_view,
     ],
     spacing=4.0,
     align=@style.CrossAlign::Start,
