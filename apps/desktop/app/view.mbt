@@ -3434,6 +3434,14 @@ fn inbox_page(model : Model) -> @moui.View[Msg] {
             spacing=12.0,
             align=@style.CrossAlign::End,
           ).frame(width=960.0),
+          ui_muted_wrapped(
+            tr(
+              model.lang,
+              "Type the answer here, then press “Answer with text” on the Decision it answers.",
+              "在这里填写回答，再到对应决策上点击“用文本回答”。",
+            ),
+            960.0,
+          ),
         ],
         width=992.0,
       ),

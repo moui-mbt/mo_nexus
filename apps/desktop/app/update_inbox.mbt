@@ -52,29 +52,46 @@ fn update_inbox(
             message: tr(model.lang, "answering...", "正在回答..."),
           },
         },
-        [
-          DecisionRespond(decision_id, option_id, model.inbox.text, "owner"),
-          DecisionList(""),
-        ],
+        [DecisionRespond(decision_id, option_id, "", "owner"), DecisionList("")],
       )
-    InboxSubmitText(decision_id) =>
-      (
-        {
-          ..model,
-          inbox: {
-            ..model.inbox,
-            message: tr(
-              model.lang,
-              "answering with text...",
-              "正在用文本回答...",
-            ),
+    InboxSubmitText(decision_id) => {
+      let text = model.inbox.text.trim().to_owned()
+      if text == "" {
+        (
+          {
+            ..model,
+            inbox: {
+              ..model.inbox,
+              message: tr(
+                model.lang,
+                "Type an answer in Answer text first.",
+                "请先在回答文本中填写回答。",
+              ),
+            },
           },
-        },
-        [
-          DecisionRespond(decision_id, "", model.inbox.text, "owner"),
-          DecisionList(""),
-        ],
-      )
+          none,
+        )
+      } else {
+        (
+          {
+            ..model,
+            inbox: {
+              ..model.inbox,
+              text: "",
+              message: tr(
+                model.lang,
+                "answering with text...",
+                "正在用文本回答...",
+              ),
+            },
+          },
+          [
+            DecisionRespond(decision_id, "", text, "owner"),
+            DecisionList(""),
+          ],
+        )
+      }
+    }
     WorkAnswer(decision_id, option_id) =>
       (
         {
