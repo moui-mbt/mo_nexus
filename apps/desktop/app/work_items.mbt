@@ -422,6 +422,9 @@ fn work_task_item(
   bot_id : String,
 ) -> WorkItem {
   let lang = model.lang
+  // A chat Task's summary is the Bot's Markdown reply; a feed row is one line,
+  // so show the prose preview instead of raw headings and table pipes.
+  let bot_summary = bot_summary_preview(task_bot_summary(task))
   let (group, tag) = match task.status {
     @contracts.TASK_STATUS_RUNNING => (Running, tr(lang, "Running", "进行中"))
     @contracts.TASK_STATUS_WAITING_APPROVAL =>
@@ -450,7 +453,9 @@ fn work_task_item(
     } else {
       task.title
     },
-    detail: if task.result_summary.trim() != "" {
+    detail: if bot_summary != "" {
+      bot_summary
+    } else if task.result_summary.trim() != "" {
       task.result_summary
     } else {
       task.goal

@@ -108,6 +108,34 @@ test "the Today feed lists every Bot and names the Bot on each row" {
 }
 
 ///|
+test "a chat Task's Today row previews its Bot summary as prose" {
+  let model = work_test_scene()
+  let items = work_items_in_group(work_today_items(model), NeedsYou)
+  let handoff = items[0]
+  // The fixture reply is Markdown; the feed row carries clean prose only.
+  assert_true(handoff.detail.contains("三家定价对比"))
+  assert_true(handoff.detail.contains("三家都按席位计费"))
+  assert_false(handoff.detail.contains("#"))
+  assert_false(handoff.detail.contains("|"))
+  let line = work_row_detail(model, handoff, true)
+  assert_true(line.has_prefix("Research · "))
+  assert_false(line.contains("|"))
+  // An ordinary command Task keeps its run tally as the row detail.
+  let plain = task_by_id(
+    work_test_scene().task.tasks,
+    "tsk_scene_snapshot",
+  ).unwrap()
+  assert_eq(
+    work_task_item(
+      model,
+      { ..plain, result_summary: "1/1 runs succeeded" },
+      "bot_scene_research",
+    ).detail,
+    "1/1 runs succeeded",
+  )
+}
+
+///|
 test "a Task is a Bot's only by assignment or through a listed Agent" {
   let model = work_test_scene()
   let planner = agent_record_by_id(model.bot_agents, "agn_scene_planner").unwrap()
