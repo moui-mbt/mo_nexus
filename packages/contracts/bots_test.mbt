@@ -1047,3 +1047,119 @@ test "chat.agent.switch params, result and handoff boundary round-trip" {
   assert_true(boundary.contains("不继承"))
   assert_true(boundary.contains("Bot 共享记忆"))
 }
+
+///|
+test "P2 policy update params, creation Decision binding and pending result round-trip" {
+  assert_eq(METHOD_BOT_POLICY_UPDATE, "bot.policy.update")
+  assert_eq(DECISION_KIND_AGENT_CREATION, "agent_creation")
+  let bot = bots_rpc_test_bot()
+  let agent = bots_rpc_test_agent(bot)
+  let params = bot_policy_update_params(
+    "cid_policy",
+    bot.id,
+    BOT_CREATE_POLICY_ASK,
+    6,
+    2,
+    ["mock-acp", "dsh"],
+    actor="owner",
+  )
+  assert_eq(bot_create_policy_param(params), BOT_CREATE_POLICY_ASK)
+  assert_eq(bot_agent_count_cap_param(params), 6)
+  assert_eq(bot_agent_concurrency_cap_param(params), 2)
+  assert_eq(bot_software_allowlist_param(params), ["mock-acp", "dsh"])
+  assert_eq(bot_actor_param(params), "owner")
+  assert_eq(bot_actor_param(bot_policy_update_params(
+    "cid_default",
+    bot.id,
+    BOT_CREATE_POLICY_OFF,
+    0,
+    0,
+    [],
+  )), "owner")
+  let create_params = bot_agent_create_params(
+    "cid_create",
+    bot.id,
+    agent,
+    decision_id="dec_approve",
+    source="policy-test",
+  )
+  assert_eq(bot_decision_id_param(create_params), "dec_approve")
+  assert_eq(bot_source_param(create_params), "policy-test")
+  assert_eq(
+    bot_decision_id_param(bot_agent_create_params("cid_default", bot.id, agent)),
+    "",
+  )
+
+  // A policy snapshot binds policy, caps and allowlist; order/duplicate
+  // allowlist entries normalize through the permission-set hash.
+  let base = bots_creation_policy_snapshot_hash(bot)
+  let ordered = { ..bot, software_allowlist: ["mock-acp", "dsh"] }
+  let reordered = { ..bot, software_allowlist: ["dsh", "mock-acp"] }
+  assert_eq(bots_creation_policy_snapshot_hash(reordered), bots_creation_policy_snapshot_hash(ordered))
+  let larger_cap = { ..bot, agent_count_cap: bot.agent_count_cap + 1 }
+  assert_true(bots_creation_policy_snapshot_hash(larger_cap) != base)
+  let fewer_caps = { ..bot, agent_concurrency_cap: 2 }
+  assert_true(bots_creation_policy_snapshot_hash(fewer_caps) != base)
+  let off_policy = { ..bot, create_policy: BOT_CREATE_POLICY_OFF }
+  assert_true(bots_creation_policy_snapshot_hash(off_policy) != base)
+
+  let binding_a = bot_agent_creation_binding_hash(bot, agent)
+  let binding_b = bot_agent_creation_binding_hash(larger_cap, agent)
+  assert_true(binding_a != binding_b)
+  let renamed = { ..agent, name: "RPC Worker Renamed" }
+  assert_true(bot_agent_creation_binding_hash(bot, renamed) != binding_a)
+  let detail = bot_agent_creation_decision_detail(bot, agent)
+  assert_true(detail.contains(bot.id))
+  assert_true(detail.contains(agent.id))
+  assert_true(detail.contains(agent.runtime_binding.software_id))
+  assert_true(detail.contains(agent.runtime_binding.hash))
+  assert_true(detail.contains(binding_a))
+  assert_true(detail.contains(base))
+  assert_eq(
+    bot_agent_creation_decision_detail(ordered, agent),
+    bot_agent_creation_decision_detail(reordered, agent),
+  )
+
+  let decision = bot_agent_creation_decision(
+    bot,
+    agent,
+    "dec_01J00000000000000000000000",
+    "2026-12-19T10:00:00Z",
+  )
+  assert_eq(decision.kind, DECISION_KIND_AGENT_CREATION)
+  assert_eq(decision.agent_id, agent.id)
+  assert_eq(decision.session_id, "")
+  assert_eq(decision.status, DECISION_STATUS_PENDING)
+  assert_eq(decision.options.length(), 2)
+  assert_eq(decision.options[0].option_id, AGENT_CREATION_DECISION_APPROVE)
+  assert_eq(decision.options[1].option_id, AGENT_CREATION_DECISION_DENY)
+  assert_eq(decision.detail, detail)
+
+  let pending_json = round_trip_json(bot_agent_create_pending_result(decision))
+  let parsed = match agent_create_pending_from_result(pending_json) {
+    Some(value) => value
+    None => fail("pending Decision result did not decode")
+  }
+  assert_eq(parsed.id, decision.id)
+  assert_eq(parsed.kind, DECISION_KIND_AGENT_CREATION)
+  assert_eq(parsed.detail, detail)
+  // A pending result has no Agent and must never be mistaken for one.
+  match agent_from_result(pending_json) {
+    Ok(_) => fail("pending Decision result decoded as an Agent")
+    Err(reason) => assert_true(reason.contains("no agent"))
+  }
+  assert_true(agent_create_pending_from_result(agent_result(agent)) is None)
+
+  // Off-policy rejections expose the canonical `agent_creation_disabled` kind.
+  let disabled = bots_error_from_message("Bot create policy is off")
+  assert_true(disabled.message.contains("CreationDisabled"))
+  let data = match disabled.data {
+    Some(value) => value
+    None => fail("disabled error has no data")
+  }
+  let object = match as_object(data) {
+    Some(value) => value
+    None => fail("disabled error data is not an object")
+  }
+  assert_eq(string_field_or(object, "kind", ""), BOTS_ERR_AGENT_CREATION_DISABLED)
+}

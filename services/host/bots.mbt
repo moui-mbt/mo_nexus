@@ -65,6 +65,8 @@ async fn handle_bots_rpc(
       handle_bot_create(state, sink, request, client_request_id)
     @contracts.METHOD_BOT_UPDATE =>
       handle_bot_update(state, sink, request, client_request_id)
+    @contracts.METHOD_BOT_POLICY_UPDATE =>
+      handle_bot_policy_update(state, sink, request, client_request_id)
     @contracts.METHOD_BOT_ARCHIVE =>
       handle_bot_archive(state, sink, request, client_request_id)
     @contracts.METHOD_BOT_MEMORY_READ =>
@@ -630,6 +632,67 @@ async fn handle_bot_update(
 }
 
 ///|
+async fn handle_bot_policy_update(
+  state : HostState,
+  sink : Sink,
+  request : @contracts.RpcRequest,
+  client_request_id : String,
+) -> Unit {
+  let bot_id = match @contracts.bot_id_param(request.params) {
+    Ok(value) => value
+    Err(message) => {
+      bots_param_error(state, sink, request, client_request_id, message)
+      return
+    }
+  }
+  let create_policy = @contracts.bot_create_policy_param(request.params)
+  let agent_count_cap = @contracts.bot_agent_count_cap_param(request.params)
+  let agent_concurrency_cap = @contracts.bot_agent_concurrency_cap_param(
+    request.params,
+  )
+  let software_allowlist = @contracts.bot_software_allowlist_param(
+    request.params,
+  )
+  let actor = @contracts.bot_actor_param(request.params)
+  let now = @contracts.format_rfc3339(@async.now())
+  state.mutex.acquire()
+  let before = match state.store.last_seq() {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      bots_domain_error(state, sink, request, client_request_id, message)
+      return
+    }
+  }
+  let result = state.store.update_bot_policy(
+    bot_id,
+    create_policy,
+    agent_count_cap,
+    agent_concurrency_cap,
+    software_allowlist,
+    now,
+    actor,
+  )
+  match result {
+    Ok(record) => {
+      state.sync_bots_events_after(before)
+      state.mutex.release()
+      send_machine_result(
+        state,
+        sink,
+        request,
+        client_request_id,
+        @contracts.bot_result(record),
+      )
+    }
+    Err(message) => {
+      state.mutex.release()
+      bots_domain_error(state, sink, request, client_request_id, message)
+    }
+  }
+}
+
+///|
 async fn handle_bot_archive(
   state : HostState,
   sink : Sink,
@@ -770,6 +833,38 @@ async fn handle_bot_agent_create(
       bots_domain_error(state, sink, request, client_request_id, message)
       return
     }
+  }
+  let ask_policy = match state.store.get_bot(bot_id) {
+    Ok(Some(bot)) =>
+      bot.create_policy == @contracts.BOT_CREATE_POLICY_ASK
+    _ => false
+  }
+  if ask_policy && decision_id == "" {
+    match
+      state.store.request_agent_creation_decision(
+        bot_id,
+        record,
+        actor,
+        source,
+        now,
+      ) {
+      Ok(decision) => {
+        state.sync_bots_events_after(before)
+        state.mutex.release()
+        send_machine_result(
+          state,
+          sink,
+          request,
+          client_request_id,
+          @contracts.bot_agent_create_pending_result(decision),
+        )
+      }
+      Err(message) => {
+        state.mutex.release()
+        bots_domain_error(state, sink, request, client_request_id, message)
+      }
+    }
+    return
   }
   let result = state.store.create_agent(
     record,

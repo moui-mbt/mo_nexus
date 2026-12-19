@@ -272,7 +272,7 @@ pub fn bots_canonical_hash(value : @json.Json) -> String {
 ///|
 /// Order-independent hash for an allowlist. Duplicate entries are dropped so
 /// two equivalent permission sets always produce the same snapshot hash.
-pub fn bots_permission_set_hash(values : Array[String]) -> String {
+pub fn bots_canonical_permission_set(values : Array[String]) -> Array[String] {
   let sorted = values.copy()
   sorted.sort()
   let unique : Array[String] = []
@@ -281,7 +281,122 @@ pub fn bots_permission_set_hash(values : Array[String]) -> String {
       unique.push(value)
     }
   }
-  bots_canonical_hash(json_string_array(unique))
+  unique
+}
+
+///|
+pub fn bots_permission_set_hash(values : Array[String]) -> String {
+  bots_canonical_hash(json_string_array(bots_canonical_permission_set(values)))
+}
+
+///|
+/// ADR-0017 §4.2 policy snapshot bound into an Ask-policy Agent creation
+/// Decision. Caps and allowlist changes produce a new snapshot hash, so an
+/// approval issued against the old snapshot cannot authorize creation later.
+pub fn bots_creation_policy_snapshot_hash(bot : BotRecord) -> String {
+  bots_canonical_hash(json_object([
+    ("create_policy", json_string(bot.create_policy)),
+    ("agent_count_cap", json_int(bot.agent_count_cap)),
+    ("agent_concurrency_cap", json_int(bot.agent_concurrency_cap)),
+    (
+      "software_allowlist_hash",
+      json_string(bots_permission_set_hash(bot.software_allowlist)),
+    ),
+  ]))
+}
+
+///|
+/// One digest over the Bot policy snapshot and the complete requested Agent
+/// record. The Decision detail carries both the human-readable validation
+/// facts and this digest; `create_agent` recomputes it before consuming.
+pub fn bot_agent_creation_binding_hash(
+  bot : BotRecord,
+  agent : AgentRecord,
+) -> String {
+  bots_canonical_hash(json_object([
+    ("bot_id", json_string(bot.id)),
+    (
+      "policy_snapshot_hash",
+      json_string(bots_creation_policy_snapshot_hash(bot)),
+    ),
+    ("agent", agent.to_json()),
+  ]))
+}
+
+///|
+/// Canonical owner-facing detail for an Agent creation Decision. The exact
+/// text is re-derived on `bot.agent.create`; any Bot policy, cap, allowlist or
+/// requested Agent change makes the old Decision stale.
+pub fn bot_agent_creation_decision_detail(
+  bot : BotRecord,
+  agent : AgentRecord,
+) -> String {
+  let normalized_allowlist = bots_canonical_permission_set(bot.software_allowlist)
+  let allowlist = if normalized_allowlist.is_empty() {
+    "(none)"
+  } else {
+    normalized_allowlist.join(", ")
+  }
+  let lines : Array[String] = [
+    "Bot: " + bot.name + " (" + bot.id + ")",
+    "Requested Agent: " + agent.name + " (" + agent.id + ")",
+    "Requested software: " + agent.runtime_binding.software_id,
+    "Runtime binding hash: " + agent.runtime_binding.hash,
+    "Permission scope hash: " + bots_permission_set_hash(agent.permission_scope),
+    (
+      "Validation: create policy " +
+      bot.create_policy +
+      ", Agent count cap " +
+      bot.agent_count_cap.to_string() +
+      ", concurrency cap " +
+      bot.agent_concurrency_cap.to_string() +
+      ", software allowlist " +
+      allowlist
+    ),
+    "Policy snapshot hash: " + bots_creation_policy_snapshot_hash(bot),
+    "Request binding hash: " + bot_agent_creation_binding_hash(bot, agent),
+  ]
+  lines.join("\n")
+}
+
+///|
+pub const AGENT_CREATION_DECISION_TITLE : String = "Approve Agent creation"
+
+///|
+pub const AGENT_CREATION_DECISION_APPROVE : String = "approve"
+
+///|
+pub const AGENT_CREATION_DECISION_DENY : String = "deny"
+
+///|
+/// Build the pending owner Decision for an Ask-policy Agent creation request.
+pub fn bot_agent_creation_decision(
+  bot : BotRecord,
+  agent : AgentRecord,
+  decision_id : String,
+  created_at : String,
+) -> DecisionRecord {
+  DecisionRecord::new(
+    id=decision_id,
+    kind=DECISION_KIND_AGENT_CREATION,
+    title=AGENT_CREATION_DECISION_TITLE,
+    detail=bot_agent_creation_decision_detail(bot, agent),
+    session_id="",
+    agent_id=agent.id,
+    options=[
+      DecisionOption::new(
+        option_id=AGENT_CREATION_DECISION_APPROVE,
+        name="Approve",
+        kind="allow_once",
+      ),
+      DecisionOption::new(
+        option_id=AGENT_CREATION_DECISION_DENY,
+        name="Deny",
+        kind="reject_once",
+      ),
+    ],
+    created_at~,
+  )
 }
 
 ///|

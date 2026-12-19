@@ -2505,3 +2505,652 @@ test "chat.agent.switch rejects a starting session and malformed boundary withou
   }
   store.close()
 }
+
+///|
+fn bots_test_policy_events(
+  store : MachineStore,
+  after : Int64,
+  event_type : String,
+) -> Array[@contracts.EventEnvelope] raise {
+  let events = match store.load_events_since(after, 500) {
+    Ok(value) => value
+    Err(message) => fail("load_events_since failed: " + message)
+  }
+  events.filter(fn(event) { event.event_type == event_type })
+}
+
+///|
+fn bots_test_denied_reason(events : Array[@contracts.EventEnvelope]) -> String raise {
+  assert_eq(events.length(), 1)
+  let object = match @contracts.as_object(events[0].payload) {
+    Some(value) => value
+    None => fail("creation_denied payload is not an object")
+  }
+  @contracts.string_field_or(object, "reason", "")
+}
+
+///|
+test "Ask policy files one bound Decision and consumes it exactly once" {
+  let store = bots_test_open()
+  let now = "2026-12-19T10:00:00Z"
+  let bot_record = {
+    ..bots_test_bot("Ask Bot", now),
+    create_policy: @contracts.BOT_CREATE_POLICY_ASK,
+  }
+  let bot = match store.create_bot(bot_record, "owner", "test", now) {
+    Ok(value) => value
+    Err(message) => fail("create_bot failed: " + message)
+  }
+  let agent = bots_test_agent(bot, "Approved Worker", now)
+  let decision = match
+    store.request_agent_creation_decision(bot.id, agent, "owner", "test", now) {
+    Ok(value) => value
+    Err(message) => fail("request_agent_creation_decision failed: " + message)
+  }
+  assert_eq(decision.kind, @contracts.DECISION_KIND_AGENT_CREATION)
+  assert_eq(decision.status, @contracts.DECISION_STATUS_PENDING)
+  assert_eq(decision.agent_id, agent.id)
+  assert_eq(decision.session_id, "")
+  assert_eq(decision.options.length(), 2)
+  assert_true(decision.detail.contains(
+    @contracts.bot_agent_creation_binding_hash(bot, agent),
+  ))
+  assert_true(decision.detail.contains(
+    @contracts.bots_creation_policy_snapshot_hash(bot),
+  ))
+  // Requesting the same pending approval again returns the same Decision.
+  let again = match
+    store.request_agent_creation_decision(bot.id, agent, "owner", "test", now) {
+    Ok(value) => value
+    Err(message) => fail("second request failed: " + message)
+  }
+  assert_eq(again.id, decision.id)
+  let seq_after_request = match store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  let requested_events = bots_test_policy_events(
+    store,
+    seq_after_request - 1L,
+    @contracts.EVENT_DECISION_REQUESTED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  // The dedup path appends nothing; only the first request exists.
+  assert_eq(requested_events.length(), 1)
+
+  // A pending Decision is not an approval and cannot create the Agent.
+  let before_pending = match store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  match store.create_agent(agent, decision.id, "owner", "test", now) {
+    Ok(_) => fail("pending Decision created an Agent")
+    Err(message) => assert_true(message.contains("still pending"))
+  }
+  let pending_denied = bots_test_policy_events(
+    store,
+    before_pending,
+    @contracts.EVENT_BOT_AGENT_CREATION_DENIED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let pending_reason = bots_test_denied_reason(pending_denied) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(pending_reason, "decision_pending")
+
+  let approved = {
+    ..decision,
+    status: @contracts.DECISION_STATUS_ANSWERED,
+    option_id: @contracts.AGENT_CREATION_DECISION_APPROVE,
+    answered_by: "owner",
+    answered_at: now,
+  }
+  let seq = match store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  let responded_event = @contracts.EventEnvelope::new(
+    id=@contracts.new_id("evt", seq + 1L),
+    org_id=bot.org_id,
+    event_type=@contracts.EVENT_DECISION_RESPONDED,
+    ts=now,
+    subject=decision.id,
+    seq=seq + 1L,
+    payload=@contracts.decision_payload(approved),
+    idempotency_key="evt/" + (seq + 1L).to_string(),
+  )
+  match store.record_decision_event(responded_event, approved) {
+    Ok(_) => ()
+    Err(message) => fail("record answered Decision failed: " + message)
+  }
+  let before_create = match store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  let created = match store.create_agent(agent, decision.id, "owner", "test", now) {
+    Ok(value) => value
+    Err(message) => fail("approved Decision did not create Agent: " + message)
+  }
+  assert_eq(created.id, agent.id)
+  assert_eq(created.bot_id, bot.id)
+  let created_events = bots_test_policy_events(
+    store,
+    before_create,
+    @contracts.EVENT_BOT_AGENT_CREATED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(created_events.length(), 1)
+  let consumed_events = bots_test_policy_events(
+    store,
+    before_create,
+    @contracts.EVENT_DECISION_CONSUMED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(consumed_events.length(), 1)
+  let consumed_record = match
+    @contracts.decision_from_json(consumed_events[0].payload) {
+    Some(value) => value
+    None => fail("decision.consumed payload did not decode")
+  }
+  assert_eq(consumed_record.consumed_at, now)
+  assert_eq(consumed_record.option_id, @contracts.AGENT_CREATION_DECISION_APPROVE)
+  // The same approval cannot authorize a different requested Agent.
+  let other = @contracts.AgentRecord::new(
+    id=@contracts.new_agent_id(1_002L),
+    org_id=bot.org_id,
+    bot_id=bot.id,
+    name="Other Worker",
+    runtime_binding=bots_test_binding("sha256:binding-a"),
+    created_at=now,
+    specialty="implementation",
+    permission_scope=["repo:read"],
+    state=@contracts.AGENT_LIFECYCLE_ACTIVE,
+  )
+  let before_reuse = match store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  match store.create_agent(other, decision.id, "owner", "test", now) {
+    Ok(_) => fail("one approval authorized a different Agent")
+    Err(message) => assert_true(message.contains("does not bind"))
+  }
+  let reuse_denied = bots_test_policy_events(
+    store,
+    before_reuse,
+    @contracts.EVENT_BOT_AGENT_CREATION_DENIED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let reuse_reason = bots_test_denied_reason(reuse_denied) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(reuse_reason, "decision_stale")
+
+  // A Decision recorded as already consumed cannot create even its bound Agent.
+  let third = @contracts.AgentRecord::new(
+    id=@contracts.new_agent_id(1_004L),
+    org_id=bot.org_id,
+    bot_id=bot.id,
+    name="Third Worker",
+    runtime_binding=bots_test_binding("sha256:binding-a"),
+    created_at=now,
+    permission_scope=["repo:read"],
+    state=@contracts.AGENT_LIFECYCLE_ACTIVE,
+  )
+  let consumed_approval = {
+    ..@contracts.bot_agent_creation_decision(bot, third, "dec_consumed", now),
+    status: @contracts.DECISION_STATUS_ANSWERED,
+    option_id: @contracts.AGENT_CREATION_DECISION_APPROVE,
+    answered_at: now,
+    consumed_at: now,
+  }
+  let consumed_seq = match store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  let consumed_seed = @contracts.EventEnvelope::new(
+    id=@contracts.new_id("evt", consumed_seq + 1L),
+    org_id=bot.org_id,
+    event_type=@contracts.EVENT_DECISION_CONSUMED,
+    ts=now,
+    subject=consumed_approval.id,
+    seq=consumed_seq + 1L,
+    payload=@contracts.decision_payload(consumed_approval),
+    idempotency_key="evt/" + (consumed_seq + 1L).to_string(),
+  )
+  match store.record_decision_event(consumed_seed, consumed_approval) {
+    Ok(_) => ()
+    Err(message) => fail("seed consumed Decision failed: " + message)
+  }
+  let before_consumed = match store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  match store.create_agent(third, consumed_approval.id, "owner", "test", now) {
+    Ok(_) => fail("consumed Decision created an Agent")
+    Err(message) => assert_true(message.contains("already consumed"))
+  }
+  let consumed_denied = bots_test_policy_events(
+    store,
+    before_consumed,
+    @contracts.EVENT_BOT_AGENT_CREATION_DENIED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let consumed_reason = bots_test_denied_reason(consumed_denied) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(consumed_reason, "decision_consumed")
+
+  // A denied Decision never creates its bound Agent and audits the refusal.
+  let denied_agent = @contracts.AgentRecord::new(
+    id=@contracts.new_agent_id(1_006L),
+    org_id=bot.org_id,
+    bot_id=bot.id,
+    name="Denied Worker",
+    runtime_binding=bots_test_binding("sha256:binding-a"),
+    created_at=now,
+    permission_scope=["repo:read"],
+    state=@contracts.AGENT_LIFECYCLE_ACTIVE,
+  )
+  let denied_decision = {
+    ..@contracts.bot_agent_creation_decision(bot, denied_agent, "dec_denied", now),
+    status: @contracts.DECISION_STATUS_ANSWERED,
+    option_id: @contracts.AGENT_CREATION_DECISION_DENY,
+    answered_at: now,
+    answered_by: "owner",
+  }
+  let denied_seq = match store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  let denied_seed = @contracts.EventEnvelope::new(
+    id=@contracts.new_id("evt", denied_seq + 1L),
+    org_id=bot.org_id,
+    event_type=@contracts.EVENT_DECISION_RESPONDED,
+    ts=now,
+    subject=denied_decision.id,
+    seq=denied_seq + 1L,
+    payload=@contracts.decision_payload(denied_decision),
+    idempotency_key="evt/" + (denied_seq + 1L).to_string(),
+  )
+  match store.record_decision_event(denied_seed, denied_decision) {
+    Ok(_) => ()
+    Err(message) => fail("seed denied Decision failed: " + message)
+  }
+  let before_denied = match store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  match store.create_agent(denied_agent, denied_decision.id, "owner", "test", now) {
+    Ok(_) => fail("denied Decision created an Agent")
+    Err(message) => assert_true(message.contains("denied creation"))
+  }
+  let denied_events = bots_test_policy_events(
+    store,
+    before_denied,
+    @contracts.EVENT_BOT_AGENT_CREATION_DENIED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let denied_reason = bots_test_denied_reason(denied_events) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(denied_reason, "decision_denied")
+
+  // An expired Decision is refused and audited as expiry, never as approval.
+  let expired_agent = @contracts.AgentRecord::new(
+    id=@contracts.new_agent_id(1_008L),
+    org_id=bot.org_id,
+    bot_id=bot.id,
+    name="Expired Worker",
+    runtime_binding=bots_test_binding("sha256:binding-a"),
+    created_at=now,
+    permission_scope=["repo:read"],
+    state=@contracts.AGENT_LIFECYCLE_ACTIVE,
+  )
+  let expired_decision = {
+    ..@contracts.bot_agent_creation_decision(
+      bot,
+      expired_agent,
+      "dec_expired",
+      now,
+    ),
+    status: @contracts.DECISION_STATUS_EXPIRED,
+    answered_at: now,
+    answered_by: "host",
+    delivery_error: "expired before the owner answered",
+  }
+  let expired_seq = match store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  let expired_seed = @contracts.EventEnvelope::new(
+    id=@contracts.new_id("evt", expired_seq + 1L),
+    org_id=bot.org_id,
+    event_type=@contracts.EVENT_DECISION_EXPIRED,
+    ts=now,
+    subject=expired_decision.id,
+    seq=expired_seq + 1L,
+    payload=@contracts.decision_payload(expired_decision),
+    idempotency_key="evt/" + (expired_seq + 1L).to_string(),
+  )
+  match store.record_decision_event(expired_seed, expired_decision) {
+    Ok(_) => ()
+    Err(message) => fail("seed expired Decision failed: " + message)
+  }
+  let before_expired = match store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  match store.create_agent(expired_agent, expired_decision.id, "owner", "test", now) {
+    Ok(_) => fail("expired Decision created an Agent")
+    Err(message) => assert_true(message.contains("expired"))
+  }
+  let expired_events = bots_test_policy_events(
+    store,
+    before_expired,
+    @contracts.EVENT_BOT_AGENT_CREATION_DENIED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let expired_reason = bots_test_denied_reason(expired_events) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(expired_reason, "decision_expired")
+  store.close()
+}
+
+///|
+test "policy update audits changes and Off/caps/allowlist rejections" {
+  let store = bots_test_open()
+  let now = "2026-12-19T10:10:00Z"
+  let bot_record = {
+    ..bots_test_bot("Policy Bot", now),
+    create_policy: @contracts.BOT_CREATE_POLICY_OFF,
+  }
+  let bot = match store.create_bot(bot_record, "owner", "test", now) {
+    Ok(value) => value
+    Err(message) => fail("create_bot failed: " + message)
+  }
+  let agent = bots_test_agent(bot, "Blocked Worker", now)
+  let before_off = match store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  match store.create_agent(agent, "", "owner", "test", now) {
+    Ok(_) => fail("Off policy created an Agent")
+    Err(message) => assert_true(message.contains("policy is off"))
+  }
+  let off_denied = bots_test_policy_events(
+    store,
+    before_off,
+    @contracts.EVENT_BOT_AGENT_CREATION_DENIED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let off_reason = bots_test_denied_reason(off_denied) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(off_reason, "policy_off")
+  let off_payload = match @contracts.as_object(off_denied[0].payload) {
+    Some(value) => value
+    None => fail("denied payload is not an object")
+  }
+  assert_eq(
+    @contracts.string_field_or(off_payload, "policy_snapshot_hash", ""),
+    @contracts.bots_creation_policy_snapshot_hash(bot),
+  )
+  assert_eq(
+    @contracts.string_field_or(off_payload, "requested_software", ""),
+    "claude-code",
+  )
+  assert_eq(@contracts.string_field_or(off_payload, "actor", ""), "owner")
+
+  let before_policy = match store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  let updated = match
+    store.update_bot_policy(
+      bot.id,
+      @contracts.BOT_CREATE_POLICY_AUTO,
+      4,
+      2,
+      ["claude-code", "dsh"],
+      now,
+      "owner",
+    ) {
+    Ok(value) => value
+    Err(message) => fail("update_bot_policy failed: " + message)
+  }
+  assert_eq(updated.create_policy, @contracts.BOT_CREATE_POLICY_AUTO)
+  assert_eq(updated.software_allowlist.length(), 2)
+  let policy_events = bots_test_policy_events(
+    store,
+    before_policy,
+    @contracts.EVENT_BOT_POLICY_CHANGED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(policy_events.length(), 1)
+  let policy_payload = match @contracts.as_object(policy_events[0].payload) {
+    Some(value) => value
+    None => fail("policy.changed payload is not an object")
+  }
+  assert_eq(@contracts.string_field_or(policy_payload, "old_policy", ""), "off")
+  assert_eq(@contracts.string_field_or(policy_payload, "new_policy", ""), "auto")
+  assert_eq(@contracts.int_field_or(policy_payload, "agent_count_cap", -1), 4)
+  assert_eq(
+    @contracts.string_field_or(policy_payload, "software_allowlist_hash", ""),
+    @contracts.bots_permission_set_hash(["claude-code", "dsh"]),
+  )
+  match @contracts.bot_policy_changed_record(policy_events[0].payload) {
+    Some(record) => {
+      assert_eq(record.create_policy, @contracts.BOT_CREATE_POLICY_AUTO)
+      assert_eq(record.agent_count_cap, 4)
+    }
+    None => fail("policy.changed record did not decode")
+  }
+  // Auto policy still enforces the allowlist and audits the rejection.
+  let disallowed = @contracts.AgentRecord::new(
+    id=@contracts.new_agent_id(1_005L),
+    org_id=bot.org_id,
+    bot_id=bot.id,
+    name="Disallowed Worker",
+    runtime_binding=@contracts.RuntimeBinding::new(
+      software_id="unknown-cli",
+      adapter_id="acp",
+      launch_kind=@contracts.RUNTIME_LAUNCH_ACP,
+      command="unknown",
+      args=[],
+      model_profile="",
+      hash="sha256:other-binding",
+    ),
+    created_at=now,
+    permission_scope=["repo:read"],
+    state=@contracts.AGENT_LIFECYCLE_ACTIVE,
+  )
+  let before_allowlist = match store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  match store.create_agent(disallowed, "", "owner", "test", now) {
+    Ok(_) => fail("software outside the allowlist was accepted")
+    Err(message) => assert_true(message.contains("allowlist"))
+  }
+  let allowlist_denied = bots_test_policy_events(
+    store,
+    before_allowlist,
+    @contracts.EVENT_BOT_AGENT_CREATION_DENIED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let allowlist_reason = bots_test_denied_reason(allowlist_denied) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(allowlist_reason, "software_allowlist")
+
+  // Auto policy creates within the cap and records the audit trail.
+  let allowed = bots_test_agent(updated, "Allowed Worker", now)
+  let before_auto = match store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  match store.create_agent(allowed, "", "owner", "test", now) {
+    Ok(value) => assert_eq(value.id, allowed.id)
+    Err(message) => fail("Auto policy create failed: " + message)
+  }
+  let auto_created = bots_test_policy_events(
+    store,
+    before_auto,
+    @contracts.EVENT_BOT_AGENT_CREATED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(auto_created.length(), 1)
+  let auto_payload = match @contracts.as_object(auto_created[0].payload) {
+    Some(value) => value
+    None => fail("agent.created payload is not an object")
+  }
+  assert_eq(@contracts.string_field_or(auto_payload, "create_policy", ""), "auto")
+  assert_eq(@contracts.string_field_or(auto_payload, "decision_id", ""), "")
+
+  // Removing the allowlist and lowering the count cap to the live count makes
+  // the next Auto creation hit the cap; both validations audit.
+  let capped = match
+    store.update_bot_policy(
+      bot.id,
+      @contracts.BOT_CREATE_POLICY_AUTO,
+      1,
+      2,
+      [],
+      now,
+      "owner",
+    ) {
+    Ok(value) => value
+    Err(message) => fail("cap update failed: " + message)
+  }
+  assert_eq(capped.agent_count_cap, 1)
+  let over_cap = @contracts.AgentRecord::new(
+    id=@contracts.new_agent_id(1_006L),
+    org_id=bot.org_id,
+    bot_id=bot.id,
+    name="Over Cap Worker",
+    runtime_binding=bots_test_binding("sha256:binding-b"),
+    created_at=now,
+    permission_scope=["repo:read"],
+    state=@contracts.AGENT_LIFECYCLE_ACTIVE,
+  )
+  let before_cap = match store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  match store.create_agent(over_cap, "", "owner", "test", now) {
+    Ok(_) => fail("Agent count cap was exceeded")
+    Err(message) => assert_true(message.contains("cap reached"))
+  }
+  let cap_denied = bots_test_policy_events(
+    store,
+    before_cap,
+    @contracts.EVENT_BOT_AGENT_CREATION_DENIED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let cap_reason = bots_test_denied_reason(cap_denied) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(cap_reason, "agent_count_cap")
+
+  // Policy/cap changes invalidate a previously approved Ask Decision.
+  let ask_update = match
+    store.update_bot_policy(
+      bot.id,
+      @contracts.BOT_CREATE_POLICY_ASK,
+      4,
+      2,
+      ["claude-code"],
+      now,
+      "owner",
+    ) {
+    Ok(value) => value
+    Err(message) => fail("ask update failed: " + message)
+  }
+  assert_eq(ask_update.create_policy, @contracts.BOT_CREATE_POLICY_ASK)
+  let pending_agent = @contracts.AgentRecord::new(
+    id=@contracts.new_agent_id(1_007L),
+    org_id=bot.org_id,
+    bot_id=bot.id,
+    name="Stale Approval Worker",
+    runtime_binding=bots_test_binding("sha256:binding-b"),
+    created_at=now,
+    permission_scope=["repo:read"],
+    state=@contracts.AGENT_LIFECYCLE_ACTIVE,
+  )
+  let pending = match
+    store.request_agent_creation_decision(bot.id, pending_agent, "owner", "test", now) {
+    Ok(value) => value
+    Err(message) => fail("request failed: " + message)
+  }
+  let approved_stale = {
+    ..pending,
+    status: @contracts.DECISION_STATUS_ANSWERED,
+    option_id: @contracts.AGENT_CREATION_DECISION_APPROVE,
+    answered_at: now,
+  }
+  let stale_seq = match store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  let responded = @contracts.EventEnvelope::new(
+    id=@contracts.new_id("evt", stale_seq + 1L),
+    org_id=bot.org_id,
+    event_type=@contracts.EVENT_DECISION_RESPONDED,
+    ts=now,
+    subject=pending.id,
+    seq=stale_seq + 1L,
+    payload=@contracts.decision_payload(approved_stale),
+    idempotency_key="evt/" + (stale_seq + 1L).to_string(),
+  )
+  match store.record_decision_event(responded, approved_stale) {
+    Ok(_) => ()
+    Err(message) => fail("record approval failed: " + message)
+  }
+  match
+    store.update_bot_policy(
+      bot.id,
+      @contracts.BOT_CREATE_POLICY_ASK,
+      3,
+      1,
+      ["claude-code"],
+      now,
+      "owner",
+    ) {
+    Ok(_) => ()
+    Err(message) => fail("policy snapshot change failed: " + message)
+  }
+  let before_stale = match store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  match store.create_agent(pending_agent, pending.id, "owner", "test", now) {
+    Ok(_) => fail("stale Decision survived policy/cap changes")
+    Err(message) => assert_true(message.contains("does not bind"))
+  }
+  let stale_denied = bots_test_policy_events(
+    store,
+    before_stale,
+    @contracts.EVENT_BOT_AGENT_CREATION_DENIED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let stale_reason = bots_test_denied_reason(stale_denied) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(stale_reason, "decision_stale")
+  store.close()
+}

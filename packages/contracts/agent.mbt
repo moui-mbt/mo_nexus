@@ -554,6 +554,12 @@ pub const DECISION_KIND_READINESS : String = "readiness"
 pub const DECISION_KIND_QUESTION : String = "question"
 
 ///|
+/// ADR-0017 §4.2: owner approval for creating one Agent while a Bot's create
+/// policy is Ask. Bound to Bot policy/caps/allowlist and the requested Agent
+/// binding; consume-once before the Agent is created.
+pub const DECISION_KIND_AGENT_CREATION : String = "agent_creation"
+
+///|
 /// Team Lite: owner approval of an immutable Plan version. Options are
 /// `approve`, `request_changes` and `reject`.
 pub const DECISION_KIND_PLAN_APPROVAL : String = "plan_approval"

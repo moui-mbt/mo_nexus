@@ -21,6 +21,11 @@ pub const METHOD_BOT_CREATE : String = "bot.create"
 pub const METHOD_BOT_UPDATE : String = "bot.update"
 
 ///|
+/// ADR-0017 §4.2: change one Bot's Off/Ask/Auto creation policy, Agent caps
+/// and software allowlist. Policy changes always emit `bot.policy.changed`.
+pub const METHOD_BOT_POLICY_UPDATE : String = "bot.policy.update"
+
+///|
 pub const METHOD_BOT_ARCHIVE : String = "bot.archive"
 
 ///|
@@ -115,6 +120,12 @@ pub const BOTS_ERR_UNAUTHORIZED : String = "unauthorized"
 pub const BOTS_ERR_UNSUPPORTED : String = "unsupported"
 
 ///|
+/// Off-policy Agent creation rejection (ADR-0017 §4.2): the Bot keeps its
+/// existing Agents, but no new Agent can be created until the owner changes
+/// the policy.
+pub const BOTS_ERR_AGENT_CREATION_DISABLED : String = "agent_creation_disabled"
+
+///|
 pub const BOTS_ERR_INTERNAL : String = "internal"
 
 ///|
@@ -125,6 +136,7 @@ pub fn bots_error_label(kind : String) -> String {
     "conflict" => "Conflict"
     "unauthorized" => "Unauthorized"
     "unsupported" => "Unsupported"
+    "agent_creation_disabled" => "CreationDisabled"
     _ => "Internal"
   }
 }
@@ -145,6 +157,9 @@ pub fn bots_error(kind : String, message : String) -> RpcError {
 /// Map a domain/store rejection to the canonical Bot/Chat error kinds.
 pub fn bots_error_from_message(message : String) -> RpcError {
   let lower = message.to_lower()
+  if lower.contains("policy is off") {
+    return bots_error(BOTS_ERR_AGENT_CREATION_DISABLED, message)
+  }
   if lower.contains("not found") {
     return bots_error(BOTS_ERR_NOT_FOUND, message)
   }
@@ -158,6 +173,11 @@ pub fn bots_error_from_message(message : String) -> RpcError {
     lower.contains("cannot be") ||
     lower.contains("immutable") ||
     lower.contains("different") ||
+    lower.contains("does not bind") ||
+    lower.contains("consumed") ||
+    lower.contains("pending") ||
+    lower.contains("denied") ||
+    lower.contains("expired") ||
     lower.contains("is not active") {
     return bots_error(BOTS_ERR_CONFLICT, message)
   }
@@ -171,6 +191,8 @@ pub fn bots_error_from_message(message : String) -> RpcError {
     lower.contains("incomplete") ||
     lower.contains("exceeds") ||
     lower.contains("allowlist") ||
+    lower.contains("negative") ||
+    lower.contains("does not use") ||
     lower.contains("no changed fields") {
     return bots_error(BOTS_ERR_INVALID, message)
   }
@@ -572,6 +594,27 @@ pub fn bot_update_params(
     ("bot", bot.to_json()),
     ("changed_fields", json_string_array(changed_fields)),
     ("version", json_int(version)),
+  ])
+}
+
+///|
+pub fn bot_policy_update_params(
+  client_request_id : String,
+  bot_id : String,
+  create_policy : String,
+  agent_count_cap : Int,
+  agent_concurrency_cap : Int,
+  software_allowlist : Array[String],
+  actor~ : String = "owner",
+) -> Map[String, @json.Json] {
+  Map([
+    ("client_request_id", json_string(client_request_id)),
+    ("bot_id", json_string(bot_id)),
+    ("create_policy", json_string(create_policy)),
+    ("agent_count_cap", json_int(agent_count_cap)),
+    ("agent_concurrency_cap", json_int(agent_concurrency_cap)),
+    ("software_allowlist", json_string_array(software_allowlist)),
+    ("actor", json_string(actor)),
   ])
 }
 
@@ -982,6 +1025,30 @@ pub fn bot_version_param(params : Map[String, @json.Json]) -> Int32 {
 }
 
 ///|
+pub fn bot_create_policy_param(params : Map[String, @json.Json]) -> String {
+  string_field_or(params, "create_policy", "")
+}
+
+///|
+pub fn bot_agent_count_cap_param(params : Map[String, @json.Json]) -> Int {
+  int_field_or(params, "agent_count_cap", -1)
+}
+
+///|
+pub fn bot_agent_concurrency_cap_param(
+  params : Map[String, @json.Json],
+) -> Int {
+  int_field_or(params, "agent_concurrency_cap", -1)
+}
+
+///|
+pub fn bot_software_allowlist_param(
+  params : Map[String, @json.Json],
+) -> Array[String] {
+  string_array_field(params, "software_allowlist")
+}
+
+///|
 pub fn bot_reason_param(params : Map[String, @json.Json]) -> String {
   string_field_or(params, "reason", "")
 }
@@ -1351,6 +1418,38 @@ pub fn agent_from_result(json : @json.Json) -> Result[AgentRecord, String] {
         None => Err("malformed Agent record")
       }
     None => Err("result has no agent")
+  }
+}
+
+///|
+/// `bot.agent.create` under the Ask policy returns the pending owner Decision
+/// instead of inventing an Agent. The owner approves it through
+/// `decision.respond`, then retries with `decision_id`.
+pub fn bot_agent_create_pending_result(
+  decision : DecisionRecord,
+) -> @json.Json {
+  json_object([
+    ("status", json_string("pending_decision")),
+    ("decision", decision.to_json()),
+  ])
+}
+
+///|
+pub fn agent_create_pending_from_result(
+  json : @json.Json,
+) -> DecisionRecord? {
+  let object = match as_object(json) {
+    Some(value) => value
+    None => return None
+  }
+  match object.get("decision") {
+    Some(value) =>
+      match object.get("status") {
+        Some(@json.Json::String(status)) if status == "pending_decision" =>
+          decision_from_json(value)
+        _ => None
+      }
+    None => None
   }
 }
 

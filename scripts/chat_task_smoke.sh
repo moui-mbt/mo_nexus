@@ -15,7 +15,10 @@
 # into the Bot Agent session, diff Artifact, surviving a host restart),
 # atomic chat.agent.switch handoff (runtime prep, same-binding rejection,
 # visible boundary, correlated canonical events, idempotent retry, new runtime
-# reply), and the records surviving a host restart.
+# reply), the records surviving a host restart, and ADR-0017 §4.2 Agent
+# creation policy (bot.policy.update audit, Off rejection with
+# agent_creation_disabled, Ask pending owner Decision -> approve/deny ->
+# consume-once creation with stale invalidation, and Auto caps/allowlist).
 #
 # Usage:
 #   bash scripts/chat_task_smoke.sh
@@ -86,6 +89,14 @@ check_args() { # label jq filter json jq --arg args...
   fi
 }
 
+contains() { # label needle output
+  if printf '%s' "$3" | grep -q -- "$2"; then
+    pass "$1"
+  else
+    fail "$1" "$3"
+  fi
+}
+
 if [ ! -x "$HOST_BIN" ]; then
   printf 'host binary missing: %s\nrun: moon build --target native\n' "$HOST_BIN" >&2
   exit 2
@@ -99,7 +110,7 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 2
 fi
 
-printf '== W4/W5 smoke: chat handoff -> reply -> acceptance -> output ==\n'
+printf '== W4/W5/P2 smoke: chat handoff -> reply -> acceptance -> output -> creation policy ==\n'
 "$HOST_BIN" serve --state-dir "$STATE" >"$STATE/.log" 2>&1 &
 HOST_PID=$!
 for _ in $(seq 1 100); do
@@ -594,6 +605,278 @@ else
   fail "the first Bot memory diff Artifact stays immutable after a new save" \
     "$STATE/bots/$BOT_ID/artifacts"
 fi
+
+
+# ADR-0017 §4.2: Agent creation policy Off/Ask/Auto. A policy update is
+# audited; Off rejects creation with agent_creation_disabled; Ask files one
+# owner Decision bound to the policy snapshot and the requested Agent binding,
+# and approves/denies through decision.respond before a consume-once creation;
+# Auto creates inside the caps/allowlist and refuses a supplied Decision id.
+policy_update_call_params() { # bot policy count concurrency allowlist-json cid
+  jq -cn --arg bot "$1" --arg policy "$2" --argjson count "$3" \
+    --argjson conc "$4" --argjson allow "$5" --arg cid "$6" \
+    '{client_request_id:$cid,bot_id:$bot,create_policy:$policy,
+      agent_count_cap:$count,agent_concurrency_cap:$conc,
+      software_allowlist:$allow,actor:"owner"}'
+}
+policy_agent_call_params() { # bot id name cid decision
+  jq -cn --arg bot "$1" --arg id "$2" --arg name "$3" --arg cid "$4" \
+    --arg decision "$5" --argjson binding "$BINDING" \
+    '{client_request_id:$cid,bot_id:$bot,
+      agent:{id:$id,org_id:"org_local",bot_id:$bot,name:$name,specialty:"",
+        tags:[],runtime_binding:$binding,permission_scope:["repo:read"],
+        state:"active",created_at:"",updated_at:"",retired_at:""},
+      actor:"owner",source:"w4-smoke"} +
+     (if $decision != "" then {decision_id:$decision} else {} end)'
+}
+
+POLICY_BOT_ID="bot_${SUFFIX%0}8"
+POLICY_BOT="$(rpc bot.create "$(jq -cn --arg id "$POLICY_BOT_ID" \
+  '{bot:{id:$id,org_id:"org_local",name:"W4 Policy smoke",
+    create_policy:"auto",agent_count_cap:2,agent_concurrency_cap:1,
+    software_allowlist:["mock-agent"],permission_ceiling:["repo:read"],
+    state:"active"},actor:"owner",source:"w4-smoke"}')")"
+check "bot.create seeds an Auto creation policy with caps and allowlist" \
+  '.bot.id == "'"$POLICY_BOT_ID"'" and .bot.create_policy == "auto" and
+   .bot.agent_count_cap == 2 and .bot.agent_concurrency_cap == 1 and
+   (.bot.software_allowlist == ["mock-agent"])' "$POLICY_BOT"
+
+POLICY_ASK_UPDATE="$(rpc bot.policy.update "$(policy_update_call_params \
+  "$POLICY_BOT_ID" ask 2 1 '["mock-agent"]' cid_w4_policy_ask)")"
+check "bot.policy.update persists Ask policy, caps and allowlist" \
+  '.bot.create_policy == "ask" and .bot.agent_count_cap == 2 and
+   .bot.agent_concurrency_cap == 1 and (.bot.updated_at != "") and
+   (.bot.software_allowlist == ["mock-agent"])' "$POLICY_ASK_UPDATE"
+EVENTS_POLICY_ASK="$(rpc events.list '{"since":0,"limit":3000}')"
+check_args "bot.policy.update audits old/new policy controls and actor" \
+  '([ .events[] | select(.type == "bot.policy.changed" and (.payload.bot_id // "") == $bot) ] | length) == 1 and
+   ([ .events[] | select(.type == "bot.policy.changed" and .payload.bot_id == $bot) ][0].payload |
+    (.old_policy == "auto" and .new_policy == "ask" and
+     .agent_count_cap == 2 and .agent_concurrency_cap == 1 and
+     .actor == "owner" and (.software_allowlist_hash | length) > 0))' \
+  "$EVENTS_POLICY_ASK" --arg bot "$POLICY_BOT_ID"
+
+POLICY_ASK_AGENT_ID="agw_${SUFFIX%0}8"
+POLICY_PENDING="$(rpc bot.agent.create "$(policy_agent_call_params \
+  "$POLICY_BOT_ID" "$POLICY_ASK_AGENT_ID" "Policy Ask Worker" \
+  cid_w4_policy_pending "")")"
+check "Ask policy returns a pending bound owner Decision instead of an Agent" \
+  '.status == "pending_decision" and (.decision.id | startswith("dec_")) and
+   .decision.kind == "agent_creation" and .decision.status == "pending" and
+   .decision.session_id == "" and .decision.agent_id == "'"$POLICY_ASK_AGENT_ID"'" and
+   (.decision.detail | contains("Policy snapshot hash:")) and
+   (.decision.detail | contains("Request binding hash:")) and
+   ([ .decision.options[].option_id ] | sort) == ["approve","deny"] and
+   (.agent == null)' "$POLICY_PENDING"
+DECISION_ID="$(pick "$POLICY_PENDING" 'decision.id')"
+
+POLICY_PENDING_DUP="$(rpc bot.agent.create "$(policy_agent_call_params \
+  "$POLICY_BOT_ID" "$POLICY_ASK_AGENT_ID" "Policy Ask Worker" \
+  cid_w4_policy_pending_dedup "")")"
+check "a duplicate Ask request reuses the same pending Decision" \
+  '.status == "pending_decision" and .decision.id == "'"$DECISION_ID"'"' \
+  "$POLICY_PENDING_DUP"
+EVENTS_PENDING="$(rpc events.list '{"since":0,"limit":3000}')"
+check_args "Ask files one Decision, appends no duplicate event and creates no Agent" \
+  '([ .events[] | select(.type == "decision.requested" and .subject == $dec) ] | length) == 1 and
+   ([ .events[] | select(.type == "bot.agent.created" and (.payload.agent_id // "") == $agent) ] | length) == 0' \
+  "$EVENTS_PENDING" --arg dec "$DECISION_ID" --arg agent "$POLICY_ASK_AGENT_ID"
+POLICY_LIST_BEFORE="$(rpc bot.agent.list "$(jq -cn --arg bot "$POLICY_BOT_ID" \
+  '{bot_id:$bot}')")"
+check "an Ask pending Decision leaves the Bot Agent list empty" \
+  '(.agents | length) == 0' "$POLICY_LIST_BEFORE"
+
+POLICY_PENDING_CREATE="$(rpc bot.agent.create "$(policy_agent_call_params \
+  "$POLICY_BOT_ID" "$POLICY_ASK_AGENT_ID" "Policy Ask Worker" \
+  cid_w4_policy_pending_create "$DECISION_ID")")"
+contains "a pending Decision cannot create an Agent" 'still pending' \
+  "$POLICY_PENDING_CREATE"
+contains "pending Decision rejection is a Conflict" 'Conflict' \
+  "$POLICY_PENDING_CREATE"
+EVENTS_DENY_PENDING="$(rpc events.list '{"since":0,"limit":3000}')"
+check_args "pending Decision rejection audits decision_pending" \
+  '([ .events[] | select(.type == "bot.agent.creation_denied" and (.payload.bot_id // "") == $bot and .payload.reason == "decision_pending") ] | length) == 1' \
+  "$EVENTS_DENY_PENDING" --arg bot "$POLICY_BOT_ID"
+
+POLICY_APPROVE="$(rpc decision.respond "$(jq -cn --arg id "$DECISION_ID" \
+  '{client_request_id:"cid_w4_policy_approve",decision_id:$id,
+    option_id:"approve",text:"approved by W4 policy smoke",answered_by:"owner"}')")"
+check "decision.respond answers the Agent creation Decision with approve" \
+  '.decision.status == "answered" and .decision.option_id == "approve" and
+   .decision.answered_by == "owner"' "$POLICY_APPROVE"
+
+POLICY_ASK_CREATE="$(rpc bot.agent.create "$(policy_agent_call_params \
+  "$POLICY_BOT_ID" "$POLICY_ASK_AGENT_ID" "Policy Ask Worker" \
+  cid_w4_policy_create "$DECISION_ID")")"
+check "an approved Decision creates exactly the bound Agent" \
+  '.agent.id == "'"$POLICY_ASK_AGENT_ID"'" and .agent.bot_id == "'"$POLICY_BOT_ID"'" and
+   .agent.state == "active"' "$POLICY_ASK_CREATE"
+EVENTS_ASK_CREATED="$(rpc events.list '{"since":0,"limit":3000}')"
+check_args "approved Ask creation audits consumed Decision and create_policy ask" \
+  '([ .events[] | select(.type == "decision.consumed" and .subject == $dec and .payload.consumed_at != "") ] | length) == 1 and
+   ([ .events[] | select(.type == "bot.agent.created" and .payload.agent_id == $agent and .payload.create_policy == "ask" and .payload.decision_id == $dec and .payload.source == "w4-smoke" and .payload.actor == "owner") ] | length) == 1' \
+  "$EVENTS_ASK_CREATED" --arg dec "$DECISION_ID" --arg agent "$POLICY_ASK_AGENT_ID"
+POLICY_DECISIONS="$(rpc decision.list '{}')"
+check_args "decision.list shows the creation Decision answered and consumed once" \
+  '([ .decisions[] | select(.id == $dec) ][0] | .kind == "agent_creation" and .status == "answered" and .option_id == "approve" and .agent_id == $agent and .consumed_at != "")' \
+  "$POLICY_DECISIONS" --arg dec "$DECISION_ID" --arg agent "$POLICY_ASK_AGENT_ID"
+
+POLICY_OTHER_AGENT_ID="agw_${SUFFIX%0}5"
+POLICY_REUSE="$(rpc bot.agent.create "$(policy_agent_call_params \
+  "$POLICY_BOT_ID" "$POLICY_OTHER_AGENT_ID" "Policy Other Worker" \
+  cid_w4_policy_reuse "$DECISION_ID")")"
+contains "an approved Decision cannot bind another Agent request" 'does not bind' \
+  "$POLICY_REUSE"
+EVENTS_STALE_REUSE="$(rpc events.list '{"since":0,"limit":3000}')"
+check_args "reusing a Decision on another Agent audits decision_stale" \
+  '([ .events[] | select(.type == "bot.agent.creation_denied" and (.payload.bot_id // "") == $bot and .payload.reason == "decision_stale" and .payload.decision_id == $dec) ] | length) == 1' \
+  "$EVENTS_STALE_REUSE" --arg bot "$POLICY_BOT_ID" --arg dec "$DECISION_ID"
+
+POLICY_DENY_PENDING="$(rpc bot.agent.create "$(policy_agent_call_params \
+  "$POLICY_BOT_ID" "$POLICY_OTHER_AGENT_ID" "Policy Other Worker" \
+  cid_w4_policy_deny_pending "")")"
+check "Ask files a second pending Decision for another Agent" \
+  '.status == "pending_decision" and .decision.agent_id == "'"$POLICY_OTHER_AGENT_ID"'"' \
+  "$POLICY_DENY_PENDING"
+DENY_DECISION_ID="$(pick "$POLICY_DENY_PENDING" 'decision.id')"
+POLICY_DENY_RESPOND="$(rpc decision.respond "$(jq -cn --arg id "$DENY_DECISION_ID" \
+  '{client_request_id:"cid_w4_policy_deny_respond",decision_id:$id,
+    option_id:"deny",text:"denied by W4 policy smoke",answered_by:"owner"}')")"
+check "decision.respond answers the creation Decision with deny" \
+  '.decision.status == "answered" and .decision.option_id == "deny"' \
+  "$POLICY_DENY_RESPOND"
+POLICY_DENY_CREATE="$(rpc bot.agent.create "$(policy_agent_call_params \
+  "$POLICY_BOT_ID" "$POLICY_OTHER_AGENT_ID" "Policy Other Worker" \
+  cid_w4_policy_deny_create "$DENY_DECISION_ID")")"
+contains "a denied Decision cannot create an Agent" 'denied creation' \
+  "$POLICY_DENY_CREATE"
+contains "denied creation rejection is a Conflict" 'Conflict' "$POLICY_DENY_CREATE"
+EVENTS_DENY_CREATE="$(rpc events.list '{"since":0,"limit":3000}')"
+check_args "denied creation audits decision_denied" \
+  '([ .events[] | select(.type == "bot.agent.creation_denied" and (.payload.bot_id // "") == $bot and .payload.reason == "decision_denied" and .payload.decision_id == $dec) ] | length) == 1' \
+  "$EVENTS_DENY_CREATE" --arg bot "$POLICY_BOT_ID" --arg dec "$DENY_DECISION_ID"
+
+POLICY_STALE_AGENT_ID="agw_${SUFFIX%0}7"
+POLICY_STALE_PENDING="$(rpc bot.agent.create "$(policy_agent_call_params \
+  "$POLICY_BOT_ID" "$POLICY_STALE_AGENT_ID" "Policy Stale Worker" \
+  cid_w4_policy_stale_pending "")")"
+STALE_DECISION_ID="$(pick "$POLICY_STALE_PENDING" 'decision.id')"
+check "Ask files a pending Decision for the stale-binding check" \
+  '.status == "pending_decision" and (.decision.id | startswith("dec_"))' \
+  "$POLICY_STALE_PENDING"
+POLICY_STALE_UPDATE="$(rpc bot.policy.update "$(policy_update_call_params \
+  "$POLICY_BOT_ID" ask 3 1 '["mock-agent"]' cid_w4_policy_ask_stale)")"
+check "a cap change updates the Ask policy snapshot" \
+  '.bot.create_policy == "ask" and .bot.agent_count_cap == 3' "$POLICY_STALE_UPDATE"
+POLICY_STALE_CREATE="$(rpc bot.agent.create "$(policy_agent_call_params \
+  "$POLICY_BOT_ID" "$POLICY_STALE_AGENT_ID" "Policy Stale Worker" \
+  cid_w4_policy_stale_create "$STALE_DECISION_ID")")"
+contains "a policy or cap change invalidates the old pending Decision" \
+  'does not bind' "$POLICY_STALE_CREATE"
+contains "stale Decision rejection is a Conflict" 'Conflict' "$POLICY_STALE_CREATE"
+EVENTS_STALE_CAP="$(rpc events.list '{"since":0,"limit":3000}')"
+check_args "policy invalidation audits decision_stale and bot.policy.changed" \
+  '([ .events[] | select(.type == "bot.agent.creation_denied" and (.payload.bot_id // "") == $bot and .payload.reason == "decision_stale" and .payload.decision_id == $dec) ] | length) == 1 and
+   ([ .events[] | select(.type == "bot.policy.changed" and (.payload.bot_id // "") == $bot and .payload.old_policy == "ask" and .payload.new_policy == "ask" and .payload.agent_count_cap == 3) ] | length) == 1' \
+  "$EVENTS_STALE_CAP" --arg bot "$POLICY_BOT_ID" --arg dec "$STALE_DECISION_ID"
+
+POLICY_OFF_AGENT_ID="agw_${SUFFIX%0}3"
+POLICY_OFF_UPDATE="$(rpc bot.policy.update "$(policy_update_call_params \
+  "$POLICY_BOT_ID" off 3 1 '["mock-agent"]' cid_w4_policy_off)")"
+check "bot.policy.update persists the Off policy" \
+  '.bot.create_policy == "off"' "$POLICY_OFF_UPDATE"
+POLICY_OFF_CREATE="$(rpc bot.agent.create "$(policy_agent_call_params \
+  "$POLICY_BOT_ID" "$POLICY_OFF_AGENT_ID" "Policy Off Worker" \
+  cid_w4_policy_off_create "")")"
+contains "Off policy rejects Agent creation with CreationDisabled" \
+  'CreationDisabled' "$POLICY_OFF_CREATE"
+contains "Off policy rejection explains the policy is off" \
+  'policy is off' "$POLICY_OFF_CREATE"
+EVENTS_OFF_CREATE="$(rpc events.list '{"since":0,"limit":3000}')"
+check_args "Off rejection audits policy_off with requested software and snapshot hash" \
+  '([ .events[] | select(.type == "bot.agent.creation_denied" and (.payload.bot_id // "") == $bot and .payload.reason == "policy_off") ] | length) == 1 and
+   ([ .events[] | select(.type == "bot.agent.creation_denied" and .payload.bot_id == $bot and .payload.reason == "policy_off") ][0].payload |
+    (.requested_software == "mock-agent" and .decision_id == "" and
+     .actor == "owner" and (.policy_snapshot_hash | length) > 0))' \
+  "$EVENTS_OFF_CREATE" --arg bot "$POLICY_BOT_ID"
+
+POLICY_AUTO_UPDATE="$(rpc bot.policy.update "$(policy_update_call_params \
+  "$POLICY_BOT_ID" auto 3 1 '["mock-agent"]' cid_w4_policy_auto)")"
+check "bot.policy.update switches Off back to Auto" \
+  '.bot.create_policy == "auto" and .bot.agent_count_cap == 3' \
+  "$POLICY_AUTO_UPDATE"
+POLICY_AUTO_DEC_AGENT_ID="agw_${SUFFIX%0}4"
+POLICY_AUTO_DEC_CREATE="$(rpc bot.agent.create "$(policy_agent_call_params \
+  "$POLICY_BOT_ID" "$POLICY_AUTO_DEC_AGENT_ID" "Policy Auto Decision Worker" \
+  cid_w4_policy_auto_decision "$DECISION_ID")")"
+contains "Auto policy rejects a supplied owner Decision" 'does not use' \
+  "$POLICY_AUTO_DEC_CREATE"
+contains "Auto Decision rejection is invalid" 'InvalidRequest' \
+  "$POLICY_AUTO_DEC_CREATE"
+EVENTS_AUTO_DEC="$(rpc events.list '{"since":0,"limit":3000}')"
+check_args "Auto Decision rejection audits policy_auto_decision_unexpected" \
+  '([ .events[] | select(.type == "bot.agent.creation_denied" and (.payload.bot_id // "") == $bot and .payload.reason == "policy_auto_decision_unexpected" and .payload.decision_id == $dec) ] | length) == 1' \
+  "$EVENTS_AUTO_DEC" --arg bot "$POLICY_BOT_ID" --arg dec "$DECISION_ID"
+POLICY_AUTO_AGENT_ID="agw_${SUFFIX%0}6"
+POLICY_AUTO_CREATE="$(rpc bot.agent.create "$(policy_agent_call_params \
+  "$POLICY_BOT_ID" "$POLICY_AUTO_AGENT_ID" "Policy Auto Worker" \
+  cid_w4_policy_auto_create "")")"
+check "Auto policy creates an Agent inside the caps and allowlist" \
+  '.agent.id == "'"$POLICY_AUTO_AGENT_ID"'" and .agent.state == "active"' \
+  "$POLICY_AUTO_CREATE"
+EVENTS_AUTO_CREATE="$(rpc events.list '{"since":0,"limit":3000}')"
+check_args "Auto creation audits create_policy auto and an empty decision_id" \
+  '([ .events[] | select(.type == "bot.agent.created" and .payload.agent_id == $agent) ] | length) == 1 and
+   ([ .events[] | select(.type == "bot.agent.created" and .payload.agent_id == $agent) ][0].payload |
+    (.create_policy == "auto" and .decision_id == "" and
+     .source == "w4-smoke" and .actor == "owner"))' \
+  "$EVENTS_AUTO_CREATE" --arg agent "$POLICY_AUTO_AGENT_ID"
+
+POLICY_CAP_UPDATE="$(rpc bot.policy.update "$(policy_update_call_params \
+  "$POLICY_BOT_ID" auto 2 1 '["mock-agent"]' cid_w4_policy_auto_cap)")"
+check "bot.policy.update lowers the Agent count cap" \
+  '.bot.agent_count_cap == 2' "$POLICY_CAP_UPDATE"
+POLICY_CAP_CREATE="$(rpc bot.agent.create "$(policy_agent_call_params \
+  "$POLICY_BOT_ID" "$POLICY_AUTO_DEC_AGENT_ID" "Policy Cap Worker" \
+  cid_w4_policy_cap_create "")")"
+contains "Auto policy rejects creation at the Agent count cap" \
+  'cap reached' "$POLICY_CAP_CREATE"
+contains "count cap rejection is a Conflict" 'Conflict' "$POLICY_CAP_CREATE"
+EVENTS_CAP="$(rpc events.list '{"since":0,"limit":3000}')"
+check_args "count cap rejection audits agent_count_cap" \
+  '([ .events[] | select(.type == "bot.agent.creation_denied" and (.payload.bot_id // "") == $bot and .payload.reason == "agent_count_cap" and .payload.requested_software == "mock-agent") ] | length) == 1' \
+  "$EVENTS_CAP" --arg bot "$POLICY_BOT_ID"
+
+POLICY_ALLOW_UPDATE="$(rpc bot.policy.update "$(policy_update_call_params \
+  "$POLICY_BOT_ID" auto 2 1 '["claude-code"]' cid_w4_policy_allowlist)")"
+check "bot.policy.update changes the software allowlist" \
+  '(.bot.software_allowlist == ["claude-code"])' "$POLICY_ALLOW_UPDATE"
+POLICY_ALLOW_CREATE="$(rpc bot.agent.create "$(policy_agent_call_params \
+  "$POLICY_BOT_ID" "$POLICY_OTHER_AGENT_ID" "Policy Allowlist Worker" \
+  cid_w4_policy_allowlist_create "")")"
+contains "Auto policy rejects software outside the allowlist" \
+  'allowlist' "$POLICY_ALLOW_CREATE"
+contains "allowlist rejection is invalid" 'InvalidRequest' "$POLICY_ALLOW_CREATE"
+EVENTS_ALLOW="$(rpc events.list '{"since":0,"limit":3000}')"
+check_args "allowlist rejection audits software_allowlist" \
+  '([ .events[] | select(.type == "bot.agent.creation_denied" and (.payload.bot_id // "") == $bot and .payload.reason == "software_allowlist" and .payload.requested_software == "mock-agent") ] | length) == 1' \
+  "$EVENTS_ALLOW" --arg bot "$POLICY_BOT_ID"
+
+POLICY_LIST_FINAL="$(rpc bot.agent.list "$(jq -cn --arg bot "$POLICY_BOT_ID" \
+  '{bot_id:$bot}')")"
+check_args "policy Bot keeps only the approved Ask and Auto Agents" \
+  '(.agents | length) == 2 and ([ .agents[].id ] | sort) == ([ $ask, $auto ] | sort)' \
+  "$POLICY_LIST_FINAL" --arg ask "$POLICY_ASK_AGENT_ID" --arg auto "$POLICY_AUTO_AGENT_ID"
+EVENTS_POLICY_FINAL="$(rpc events.list '{"since":0,"limit":3000}')"
+check_args "policy Bot audit trail records changes and every denial reason" \
+  '([ .events[] | select(.type == "bot.policy.changed" and (.payload.bot_id // "") == $bot) ] | length) == 6 and
+   ([ .events[] | select(.type == "bot.agent.creation_denied" and (.payload.bot_id // "") == $bot) |
+      .payload.reason ] | length) == 8 and
+   ([ .events[] | select(.type == "bot.agent.creation_denied" and (.payload.bot_id // "") == $bot) |
+      .payload.reason ] | unique | sort) ==
+   ["agent_count_cap","decision_denied","decision_pending","decision_stale",
+    "policy_auto_decision_unexpected","policy_off","software_allowlist"]' \
+  "$EVENTS_POLICY_FINAL" --arg bot "$POLICY_BOT_ID"
 
 printf '\nSUMMARY  passed=%d failed=%d\n' "$PASSED" "$FAILED"
 [ "$FAILED" -eq 0 ]

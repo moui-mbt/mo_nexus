@@ -461,6 +461,7 @@ async fn handle_request(
     | @contracts.METHOD_BOT_GET
     | @contracts.METHOD_BOT_CREATE
     | @contracts.METHOD_BOT_UPDATE
+    | @contracts.METHOD_BOT_POLICY_UPDATE
     | @contracts.METHOD_BOT_ARCHIVE
     | @contracts.METHOD_BOT_MEMORY_READ
     | @contracts.METHOD_BOT_MEMORY_WRITE

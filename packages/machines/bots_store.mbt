@@ -2132,17 +2132,51 @@ pub fn MachineStore::archive_bot(
 }
 
 ///|
-/// Create an Agent under exactly one Bot. Off rejects; Ask requires an owner
-/// Decision id; Auto must stay within the Bot caps, allowlist and permission
-/// ceiling.
-pub fn MachineStore::create_agent(
+/// Append `bot.agent.creation_denied` and return the caller's error. The
+/// audit event is the only durable effect of a rejected creation: no Agent
+/// projection is written.
+fn MachineStore::agent_creation_denied(
+  self : MachineStore,
+  bot : @contracts.BotRecord,
+  agent : @contracts.AgentRecord,
+  decision_id : String,
+  actor : String,
+  reason : String,
+  message : String,
+  now : String,
+) -> Result[@contracts.AgentRecord, String] {
+  let payload = @contracts.bot_agent_creation_denied_payload(
+    bot.id,
+    agent.runtime_binding.software_id,
+    reason,
+    @contracts.bots_creation_policy_snapshot_hash(bot),
+    decision_id,
+    actor,
+  )
+  match
+    self.append_bots_event(
+      @contracts.EVENT_BOT_AGENT_CREATION_DENIED,
+      @contracts.bot_event_subject(bot.id),
+      payload,
+      now,
+      bot.org_id,
+    ) {
+    Ok(_) => Err(message)
+    Err(audit_error) =>
+      Err(message + " (denial audit failed: " + audit_error + ")")
+  }
+}
+
+///|
+/// Validate identity, Bot ownership, allowlist, permission ceiling and count
+/// cap before either a Decision request or an Agent creation is attempted.
+fn MachineStore::prepare_agent_create(
   self : MachineStore,
   agent : @contracts.AgentRecord,
   decision_id : String,
   actor : String,
-  source : String,
   now : String,
-) -> Result[@contracts.AgentRecord, String] {
+) -> Result[@contracts.BotRecord, String] {
   if !@contracts.is_agent_id(agent.id) {
     return Err("Agent id is not canonical: " + agent.id)
   }
@@ -2171,13 +2205,35 @@ pub fn MachineStore::create_agent(
   }
   if bot.software_allowlist.length() > 0 &&
     !bot.software_allowlist.contains(agent.runtime_binding.software_id) {
-    return Err(
-      "Agent software is not in the Bot allowlist: " +
-      agent.runtime_binding.software_id,
-    )
+    return match
+      self.agent_creation_denied(
+        bot,
+        agent,
+        decision_id,
+        actor,
+        "software_allowlist",
+        "Agent software is not in the Bot allowlist: " +
+        agent.runtime_binding.software_id,
+        now,
+      ) {
+      Err(message) => Err(message)
+      Ok(_) => Err("Agent software is not in the Bot allowlist")
+    }
   }
   if !bots_permission_subset(agent.permission_scope, bot.permission_ceiling) {
-    return Err("Agent permission scope exceeds the Bot ceiling")
+    return match
+      self.agent_creation_denied(
+        bot,
+        agent,
+        decision_id,
+        actor,
+        "permission_ceiling",
+        "Agent permission scope exceeds the Bot ceiling",
+        now,
+      ) {
+      Err(message) => Err(message)
+      Ok(_) => Err("Agent permission scope exceeds the Bot ceiling")
+    }
   }
   let live_agents = try {
     bot_live_agent_count(self.conn, bot.id)
@@ -2185,37 +2241,335 @@ pub fn MachineStore::create_agent(
     error => return Err(sqlite_text(error))
   }
   if live_agents >= bot.agent_count_cap {
-    return Err("Bot Agent count cap reached")
+    return match
+      self.agent_creation_denied(
+        bot,
+        agent,
+        decision_id,
+        actor,
+        "agent_count_cap",
+        "Bot Agent count cap reached",
+        now,
+      ) {
+      Err(message) => Err(message)
+      Ok(_) => Err("Bot Agent count cap reached")
+    }
   }
-  match bot.create_policy {
-    "off" => return Err("Bot create policy is off")
-    "ask" =>
-      if decision_id == "" {
-        return Err("Bot create policy ask requires an owner Decision")
+  Ok(bot)
+}
+
+///|
+/// Ask-policy Agent creation request: validate everything except the owner
+/// approval and produce one pending owner Decision bound to the current Bot
+/// policy snapshot and requested Agent record. A retry with the same request
+/// returns the existing pending Decision instead of filing duplicates.
+pub fn MachineStore::request_agent_creation_decision(
+  self : MachineStore,
+  bot_id : String,
+  agent : @contracts.AgentRecord,
+  actor : String,
+  source : String,
+  now : String,
+) -> Result[@contracts.DecisionRecord, String] {
+  if agent.bot_id != bot_id {
+    return Err("Agent bot_id does not match the Bot: " + bot_id)
+  }
+  let _source = source
+  let bot = match self.prepare_agent_create(agent, "", actor, now) {
+    Ok(value) => value
+    Err(message) => return Err(message)
+  }
+  if bot.create_policy != @contracts.BOT_CREATE_POLICY_ASK {
+    return Err("Bot create policy is not ask: " + bot.create_policy)
+  }
+  let detail = @contracts.bot_agent_creation_decision_detail(bot, agent)
+  match self.list_decisions(@contracts.DECISION_STATUS_PENDING, "") {
+    Ok(existing) => {
+      for decision in existing {
+        if decision.kind == @contracts.DECISION_KIND_AGENT_CREATION &&
+          decision.session_id == "" &&
+          decision.agent_id == agent.id &&
+          decision.detail == detail {
+          return Ok(decision)
+        }
       }
-    "auto" => ()
+    }
+    Err(message) => return Err(message)
+  }
+  let next_seq = match self.last_seq() {
+    Ok(value) => value + 1L
+    Err(message) => return Err(message)
+  }
+  let decision = @contracts.bot_agent_creation_decision(
+    bot,
+    agent,
+    @contracts.new_id("dec", next_seq),
+    now,
+  )
+  let event = @contracts.EventEnvelope::new(
+    id=@contracts.new_id("evt", next_seq),
+    org_id=bot.org_id,
+    event_type=@contracts.EVENT_DECISION_REQUESTED,
+    ts=now,
+    subject=decision.id,
+    seq=next_seq,
+    payload=@contracts.decision_payload(decision),
+    causation_id="",
+    correlation_id="",
+    idempotency_key="evt/" + next_seq.to_string(),
+  )
+  match self.record_decision_event(event, decision) {
+    Ok(_) => Ok(decision)
+    Err(message) => Err(message)
+  }
+}
+
+///|
+/// Append `decision.consumed` and `bot.agent.created` in one transaction.
+/// The Decision is burned before the Agent projection is visible; a failed
+/// projection rolls both events back, so the approval cannot be reused.
+fn MachineStore::append_agent_created_with_consumed_decision(
+  self : MachineStore,
+  decision : @contracts.DecisionRecord,
+  bot : @contracts.BotRecord,
+  record : @contracts.AgentRecord,
+  actor : String,
+  source : String,
+  now : String,
+) -> Result[@contracts.EventEnvelope, String] {
+  let consumed = { ..decision, consumed_at: now }
+  let next_seq = match self.last_seq() {
+    Ok(value) => value + 1L
+    Err(message) => return Err(message)
+  }
+  let consumed_event = @contracts.EventEnvelope::new(
+    id=@contracts.new_id("evt", next_seq),
+    org_id=bot.org_id,
+    event_type=@contracts.EVENT_DECISION_CONSUMED,
+    ts=now,
+    subject=decision.id,
+    seq=next_seq,
+    payload=@contracts.decision_payload(consumed),
+    causation_id="",
+    correlation_id="",
+    idempotency_key="evt/" + next_seq.to_string(),
+  )
+  let created_event = @contracts.EventEnvelope::new(
+    id=@contracts.new_id("evt", next_seq + 1L),
+    org_id=bot.org_id,
+    event_type=@contracts.EVENT_BOT_AGENT_CREATED,
+    ts=now,
+    subject=@contracts.bot_event_subject(bot.id),
+    seq=next_seq + 1L,
+    payload=@contracts.bot_agent_created_payload(
+      bot.id,
+      record,
+      @contracts.bots_permission_set_hash(record.permission_scope),
+      bot.create_policy,
+      decision.id,
+      actor,
+      source,
+    ),
+    causation_id=consumed_event.id,
+    correlation_id="",
+    idempotency_key="evt/" + (next_seq + 1L).to_string(),
+  )
+  try {
+    exec_raise(self.conn, "BEGIN IMMEDIATE")
+    bump_last_seq_raw(self.conn, created_event.seq)
+    insert_event_raw(self.conn, consumed_event)
+    put_decision_raw(self.conn, consumed)
+    insert_event_raw(self.conn, created_event)
+    match apply_bots_event_raw(self.conn, created_event) {
+      Some(message) => {
+        exec_raise(self.conn, "ROLLBACK")
+        return Err(message)
+      }
+      None => ()
+    }
+    exec_raise(self.conn, "COMMIT")
+    Ok(created_event)
+  } catch {
+    error => {
+      let _ = try {
+        exec_raise(self.conn, "ROLLBACK")
+      } catch {
+        _ => ()
+      }
+      Err(sqlite_text(error))
+    }
+  }
+}
+
+///|
+/// Create an Agent under exactly one Bot. Off rejects; Ask requires a
+/// one-time approved owner Decision bound to this exact request; Auto creates
+/// inside the Bot caps, allowlist and permission ceiling. Every policy
+/// rejection writes `bot.agent.creation_denied`.
+pub fn MachineStore::create_agent(
+  self : MachineStore,
+  agent : @contracts.AgentRecord,
+  decision_id : String,
+  actor : String,
+  source : String,
+  now : String,
+) -> Result[@contracts.AgentRecord, String] {
+  let bot = match self.prepare_agent_create(agent, decision_id, actor, now) {
+    Ok(value) => value
+    Err(message) => return Err(message)
+  }
+  let mut approved_decision : @contracts.DecisionRecord? = None
+  match bot.create_policy {
+    @contracts.BOT_CREATE_POLICY_OFF =>
+      return self.agent_creation_denied(
+        bot,
+        agent,
+        decision_id,
+        actor,
+        "policy_off",
+        "Bot create policy is off",
+        now,
+      )
+    @contracts.BOT_CREATE_POLICY_ASK => {
+      if decision_id == "" {
+        return self.agent_creation_denied(
+          bot,
+          agent,
+          decision_id,
+          actor,
+          "policy_ask_decision_required",
+          "Bot create policy ask requires an owner Decision",
+          now,
+        )
+      }
+      let decision = match self.get_decision(decision_id) {
+        Ok(Some(value)) => value
+        Ok(None) =>
+          return self.agent_creation_denied(
+            bot,
+            agent,
+            decision_id,
+            actor,
+            "decision_not_found",
+            "owner Decision not found: " + decision_id,
+            now,
+          )
+        Err(message) => return Err(message)
+      }
+      let expected_detail = @contracts.bot_agent_creation_decision_detail(
+        bot,
+        agent,
+      )
+      if decision.kind != @contracts.DECISION_KIND_AGENT_CREATION ||
+        decision.session_id != "" || decision.agent_id != agent.id ||
+        decision.detail != expected_detail {
+        return self.agent_creation_denied(
+          bot,
+          agent,
+          decision_id,
+          actor,
+          "decision_stale",
+          "owner Decision does not bind this Agent creation request",
+          now,
+        )
+      }
+      if decision.consumed_at != "" {
+        return self.agent_creation_denied(
+          bot,
+          agent,
+          decision_id,
+          actor,
+          "decision_consumed",
+          "owner Decision is already consumed",
+          now,
+        )
+      }
+      if decision.status == @contracts.DECISION_STATUS_PENDING {
+        return self.agent_creation_denied(
+          bot,
+          agent,
+          decision_id,
+          actor,
+          "decision_pending",
+          "owner Decision is still pending",
+          now,
+        )
+      }
+      if decision.status == @contracts.DECISION_STATUS_EXPIRED {
+        return self.agent_creation_denied(
+          bot,
+          agent,
+          decision_id,
+          actor,
+          "decision_expired",
+          "owner Decision expired",
+          now,
+        )
+      }
+      if decision.status != @contracts.DECISION_STATUS_ANSWERED ||
+        decision.option_id != @contracts.AGENT_CREATION_DECISION_APPROVE {
+        return self.agent_creation_denied(
+          bot,
+          agent,
+          decision_id,
+          actor,
+          "decision_denied",
+          "owner Decision denied creation",
+          now,
+        )
+      }
+      approved_decision = Some(decision)
+    }
+    @contracts.BOT_CREATE_POLICY_AUTO =>
+      if decision_id != "" {
+        return self.agent_creation_denied(
+          bot,
+          agent,
+          decision_id,
+          actor,
+          "policy_auto_decision_unexpected",
+          "Bot create policy auto does not use an owner Decision",
+          now,
+        )
+      }
     _ => return Err("unknown Bot create policy: " + bot.create_policy)
   }
   let record = bots_normalized_agent(agent, now)
-  let payload = @contracts.bot_agent_created_payload(
-    bot.id,
-    record,
-    @contracts.bots_permission_set_hash(record.permission_scope),
-    bot.create_policy,
-    decision_id,
-    actor,
-    source,
-  )
-  match
-    self.append_bots_event(
-      @contracts.EVENT_BOT_AGENT_CREATED,
-      @contracts.bot_event_subject(bot.id),
-      payload,
-      now,
-      bot.org_id,
-    ) {
-    Ok(_) => Ok(record)
-    Err(message) => Err(message)
+  match approved_decision {
+    Some(decision) => match
+      self.append_agent_created_with_consumed_decision(
+        decision,
+        bot,
+        record,
+        actor,
+        source,
+        now,
+      ) {
+      Ok(_) => Ok(record)
+      Err(message) => Err(message)
+    }
+    None => {
+      let payload = @contracts.bot_agent_created_payload(
+        bot.id,
+        record,
+        @contracts.bots_permission_set_hash(record.permission_scope),
+        bot.create_policy,
+        decision_id,
+        actor,
+        source,
+      )
+      match
+        self.append_bots_event(
+          @contracts.EVENT_BOT_AGENT_CREATED,
+          @contracts.bot_event_subject(bot.id),
+          payload,
+          now,
+          bot.org_id,
+        ) {
+        Ok(_) => Ok(record)
+        Err(message) => Err(message)
+      }
+    }
   }
 }
 

@@ -5107,3 +5107,990 @@ async test "chat.agent.switch rejects a target Agent with the same runtime bindi
     None => ()
   }
 }
+
+///|
+fn bots_host_policy_denied_reason(
+  events : Array[@contracts.EventEnvelope],
+) -> String raise {
+  assert_eq(events.length(), 1)
+  let payload = match @contracts.as_object(events[0].payload) {
+    Some(value) => value
+    None => fail("creation_denied payload is not an object")
+  }
+  @contracts.string_field_or(payload, "reason", "")
+}
+
+///|
+async test "bot.policy.update RPC persists policy controls and audits changes" {
+  let state = host_test_state("/tmp/monexus-host-p2-policy-update", false) catch {
+    error => fail(error.to_string())
+  }
+  let bot = bots_host_bot()
+  let create_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p2_policy_bot_create",
+      @contracts.METHOD_BOT_CREATE,
+      @contracts.bot_create_params("cid_p2_policy_bot_create", bot),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let created = match @contracts.bot_from_result(bots_host_result(create_text)) {
+    Ok(value) => value
+    Err(message) => fail("bot.create result: " + message)
+  }
+  assert_eq(created.create_policy, @contracts.BOT_CREATE_POLICY_AUTO)
+
+  let before = match state.store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  let update_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p2_policy_update",
+      @contracts.METHOD_BOT_POLICY_UPDATE,
+      @contracts.bot_policy_update_params(
+        "cid_p2_policy_update",
+        bot.id,
+        @contracts.BOT_CREATE_POLICY_ASK,
+        3,
+        1,
+        ["mock-acp", "dsh"],
+        actor="owner",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let updated = match @contracts.bot_from_result(bots_host_result(update_text)) {
+    Ok(value) => value
+    Err(message) => fail("bot.policy.update result: " + message)
+  }
+  assert_eq(updated.id, bot.id)
+  assert_eq(updated.create_policy, @contracts.BOT_CREATE_POLICY_ASK)
+  assert_eq(updated.agent_count_cap, 3)
+  assert_eq(updated.agent_concurrency_cap, 1)
+  assert_eq(updated.software_allowlist, ["mock-acp", "dsh"])
+  assert_true(updated.updated_at != "")
+
+  let changed = bots_host_events_of_type(
+    state,
+    before,
+    @contracts.EVENT_BOT_POLICY_CHANGED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(changed.length(), 1)
+  let changed_payload = match @contracts.as_object(changed[0].payload) {
+    Some(value) => value
+    None => fail("bot.policy.changed payload is not an object")
+  }
+  assert_eq(@contracts.string_field_or(changed_payload, "old_policy", ""), @contracts.BOT_CREATE_POLICY_AUTO)
+  assert_eq(@contracts.string_field_or(changed_payload, "new_policy", ""), @contracts.BOT_CREATE_POLICY_ASK)
+  assert_eq(@contracts.int_field_or(changed_payload, "agent_count_cap", -1), 3)
+  assert_eq(@contracts.int_field_or(changed_payload, "agent_concurrency_cap", -1), 1)
+  assert_eq(@contracts.string_field_or(changed_payload, "actor", ""), "owner")
+  assert_eq(
+    @contracts.string_field_or(changed_payload, "software_allowlist_hash", ""),
+    @contracts.bots_permission_set_hash(["mock-acp", "dsh"]),
+  )
+
+  // bot.get sees the updated policy controls.
+  let get_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p2_policy_get",
+      @contracts.METHOD_BOT_GET,
+      @contracts.bot_get_params("cid_p2_policy_get", bot.id),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let fetched = match @contracts.bot_from_result(bots_host_result(get_text)) {
+    Ok(value) => value
+    Err(message) => fail("bot.get result: " + message)
+  }
+  assert_eq(fetched.create_policy, @contracts.BOT_CREATE_POLICY_ASK)
+  assert_eq(fetched.agent_count_cap, 3)
+  assert_eq(fetched.software_allowlist, ["mock-acp", "dsh"])
+
+  let seq_before_bad = match state.store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  let unknown_policy_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p2_policy_unknown",
+      @contracts.METHOD_BOT_POLICY_UPDATE,
+      @contracts.bot_policy_update_params(
+        "cid_p2_policy_unknown",
+        bot.id,
+        "sometimes",
+        3,
+        1,
+        ["mock-acp"],
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let unknown_error = bots_host_error(unknown_policy_text)
+  assert_true(unknown_error.message.contains("unknown Bot create policy"))
+  assert_eq(bots_host_error_kind(unknown_error), "invalid")
+  let negative_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p2_policy_negative",
+      @contracts.METHOD_BOT_POLICY_UPDATE,
+      @contracts.bot_policy_update_params(
+        "cid_p2_policy_negative",
+        bot.id,
+        @contracts.BOT_CREATE_POLICY_ASK,
+        -1,
+        1,
+        ["mock-acp"],
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let negative_error = bots_host_error(negative_text)
+  assert_true(negative_error.message.contains("negative"))
+  assert_eq(bots_host_error_kind(negative_error), "invalid")
+  let seq_after_bad = match state.store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  assert_eq(seq_after_bad, seq_before_bad)
+  state.store.close()
+}
+
+///|
+async test "Off/Ask/Auto creation policy over host RPC with Decision lifecycle" {
+  let state = host_test_state("/tmp/monexus-host-p2-creation-policy", false) catch {
+    error => fail(error.to_string())
+  }
+  let bot = {
+    ..bots_host_bot(),
+    create_policy: @contracts.BOT_CREATE_POLICY_ASK,
+    agent_count_cap: 4,
+    agent_concurrency_cap: 2,
+    software_allowlist: ["mock-acp"],
+  }
+  let create_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p2_ask_bot_create",
+      @contracts.METHOD_BOT_CREATE,
+      @contracts.bot_create_params("cid_p2_ask_bot_create", bot),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let created_bot = match @contracts.bot_from_result(bots_host_result(create_text)) {
+    Ok(value) => value
+    Err(message) => fail("bot.create result: " + message)
+  }
+  let agent = bots_host_agent(created_bot)
+
+  // Ask with no Decision id files a pending owner Decision instead of creating.
+  let before_pending = match state.store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  let pending_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p2_ask_pending",
+      @contracts.METHOD_BOT_AGENT_CREATE,
+      @contracts.bot_agent_create_params("cid_p2_ask_pending", bot.id, agent),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let pending_result = bots_host_result(pending_text)
+  let pending_decision = match
+    @contracts.agent_create_pending_from_result(pending_result) {
+    Some(value) => value
+    None => fail("Ask creation did not return a pending Decision")
+  }
+  assert_eq(pending_decision.kind, @contracts.DECISION_KIND_AGENT_CREATION)
+  assert_eq(pending_decision.status, @contracts.DECISION_STATUS_PENDING)
+  assert_eq(pending_decision.agent_id, agent.id)
+  assert_eq(pending_decision.session_id, "")
+  assert_eq(pending_decision.options.length(), 2)
+  assert_eq(pending_decision.options[0].option_id, @contracts.AGENT_CREATION_DECISION_APPROVE)
+  assert_eq(pending_decision.options[1].option_id, @contracts.AGENT_CREATION_DECISION_DENY)
+  assert_true(pending_decision.detail.contains(bot.id))
+  assert_true(pending_decision.detail.contains(agent.id))
+  assert_true(pending_decision.detail.contains("mock-acp"))
+  assert_true(pending_decision.detail.contains(
+    @contracts.bot_agent_creation_binding_hash(created_bot, agent),
+  ))
+  match @contracts.agent_from_result(pending_result) {
+    Ok(_) => fail("pending Decision result decoded as an Agent")
+    Err(message) => assert_true(message.contains("no agent"))
+  }
+  let requested_events = bots_host_events_of_type(
+    state,
+    before_pending,
+    @contracts.EVENT_DECISION_REQUESTED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(requested_events.length(), 1)
+  let created_after_pending = bots_host_events_of_type(
+    state,
+    before_pending,
+    @contracts.EVENT_BOT_AGENT_CREATED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(created_after_pending.length(), 0)
+  let list_pending_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p2_ask_list_pending",
+      @contracts.METHOD_BOT_AGENT_LIST,
+      @contracts.bot_agent_list_params("cid_p2_ask_list_pending", bot.id),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let agents_pending = match
+    @contracts.agents_from_result(bots_host_result(list_pending_text)) {
+    Ok(value) => value
+    Err(message) => fail("bot.agent.list result: " + message)
+  }
+  assert_eq(agents_pending.length(), 0)
+
+  // A duplicate request returns the same pending Decision and files no new event.
+  let before_dedup = match state.store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  let dedup_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p2_ask_dedup",
+      @contracts.METHOD_BOT_AGENT_CREATE,
+      @contracts.bot_agent_create_params("cid_p2_ask_dedup", bot.id, agent),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let dedup_decision = match
+    @contracts.agent_create_pending_from_result(bots_host_result(dedup_text)) {
+    Some(value) => value
+    None => fail("duplicate Ask request lost its pending Decision")
+  }
+  assert_eq(dedup_decision.id, pending_decision.id)
+  let seq_after_dedup = match state.store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  assert_eq(seq_after_dedup, before_dedup)
+
+  // An unanswered Decision cannot create.
+  let before_pending_create = match state.store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  let pending_create_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p2_ask_pending_create",
+      @contracts.METHOD_BOT_AGENT_CREATE,
+      @contracts.bot_agent_create_params(
+        "cid_p2_ask_pending_create",
+        bot.id,
+        agent,
+        decision_id=pending_decision.id,
+        source="p2-rpc-test",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let pending_create_error = bots_host_error(pending_create_text)
+  assert_true(pending_create_error.message.contains("still pending"))
+  assert_true(pending_create_error.message.contains("Conflict"))
+  assert_eq(bots_host_error_kind(pending_create_error), "conflict")
+  let pending_denied = bots_host_events_of_type(
+    state,
+    before_pending_create,
+    @contracts.EVENT_BOT_AGENT_CREATION_DENIED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let pending_reason = bots_host_policy_denied_reason(pending_denied) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(pending_reason, "decision_pending")
+
+  // The owner approves through the shared decision.respond RPC.
+  let approve_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p2_ask_approve",
+      @contracts.METHOD_DECISION_RESPOND,
+      @contracts.decision_respond_params(
+        "cid_p2_ask_approve",
+        pending_decision.id,
+        @contracts.AGENT_CREATION_DECISION_APPROVE,
+        "approved in host test",
+        "owner",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let approved = match @contracts.decision_from_result(bots_host_result(approve_text)) {
+    Ok(value) => value
+    Err(message) => fail("decision.respond result: " + message)
+  }
+  assert_eq(approved.status, @contracts.DECISION_STATUS_ANSWERED)
+  assert_eq(approved.option_id, @contracts.AGENT_CREATION_DECISION_APPROVE)
+  assert_eq(approved.answered_by, "owner")
+
+  // Retry with the approved id creates the Agent and consumes the Decision once.
+  let before_approved_create = match state.store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  let approved_create_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p2_ask_approved_create",
+      @contracts.METHOD_BOT_AGENT_CREATE,
+      @contracts.bot_agent_create_params(
+        "cid_p2_ask_approved_create",
+        bot.id,
+        agent,
+        decision_id=pending_decision.id,
+        source="p2-rpc-test",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let created_agent = match
+    @contracts.agent_from_result(bots_host_result(approved_create_text)) {
+    Ok(value) => value
+    Err(message) => fail("approved bot.agent.create result: " + message)
+  }
+  assert_eq(created_agent.id, agent.id)
+  assert_eq(created_agent.bot_id, bot.id)
+  let created_events = bots_host_events_of_type(
+    state,
+    before_approved_create,
+    @contracts.EVENT_BOT_AGENT_CREATED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(created_events.length(), 1)
+  let created_payload = match @contracts.as_object(created_events[0].payload) {
+    Some(value) => value
+    None => fail("bot.agent.created payload is not an object")
+  }
+  assert_eq(@contracts.string_field_or(created_payload, "create_policy", ""), @contracts.BOT_CREATE_POLICY_ASK)
+  assert_eq(@contracts.string_field_or(created_payload, "decision_id", ""), pending_decision.id)
+  assert_eq(@contracts.string_field_or(created_payload, "actor", ""), "owner")
+  assert_eq(@contracts.string_field_or(created_payload, "source", ""), "p2-rpc-test")
+  let consumed_events = bots_host_events_of_type(
+    state,
+    before_approved_create,
+    @contracts.EVENT_DECISION_CONSUMED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(consumed_events.length(), 1)
+  let consumed_record = match
+    @contracts.decision_from_json(consumed_events[0].payload) {
+    Some(value) => value
+    None => fail("decision.consumed payload did not decode")
+  }
+  assert_eq(consumed_record.id, pending_decision.id)
+  assert_true(consumed_record.consumed_at != "")
+
+  // One approval cannot authorize a different Agent.
+  let other_agent = {
+    ..agent,
+    id: @contracts.new_agent_id(7_102L),
+    name: "Other P2 Worker",
+    created_at: "2026-11-27T04:00:02Z",
+  }
+  let before_reuse = match state.store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  let reuse_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p2_ask_reuse",
+      @contracts.METHOD_BOT_AGENT_CREATE,
+      @contracts.bot_agent_create_params(
+        "cid_p2_ask_reuse",
+        bot.id,
+        other_agent,
+        decision_id=pending_decision.id,
+        source="p2-rpc-test",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let reuse_error = bots_host_error(reuse_text)
+  assert_true(reuse_error.message.contains("does not bind"))
+  assert_eq(bots_host_error_kind(reuse_error), "conflict")
+  let reuse_denied = bots_host_events_of_type(
+    state,
+    before_reuse,
+    @contracts.EVENT_BOT_AGENT_CREATION_DENIED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let reuse_reason = bots_host_policy_denied_reason(reuse_denied) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(reuse_reason, "decision_stale")
+
+  // Denying the owner Decision refuses creation and audits denial.
+  let denied_agent = {
+    ..agent,
+    id: @contracts.new_agent_id(7_104L),
+    name: "Denied P2 Worker",
+    created_at: "2026-11-27T04:00:03Z",
+  }
+  let deny_request_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p2_ask_deny_request",
+      @contracts.METHOD_BOT_AGENT_CREATE,
+      @contracts.bot_agent_create_params(
+        "cid_p2_ask_deny_request",
+        bot.id,
+        denied_agent,
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let deny_decision = match
+    @contracts.agent_create_pending_from_result(bots_host_result(deny_request_text)) {
+    Some(value) => value
+    None => fail("deny test did not receive a pending Decision")
+  }
+  let deny_respond_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p2_ask_deny_respond",
+      @contracts.METHOD_DECISION_RESPOND,
+      @contracts.decision_respond_params(
+        "cid_p2_ask_deny_respond",
+        deny_decision.id,
+        @contracts.AGENT_CREATION_DECISION_DENY,
+        "denied in host test",
+        "owner",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let denied_answer = match
+    @contracts.decision_from_result(bots_host_result(deny_respond_text)) {
+    Ok(value) => value
+    Err(message) => fail("decision.respond deny result: " + message)
+  }
+  assert_eq(denied_answer.option_id, @contracts.AGENT_CREATION_DECISION_DENY)
+  assert_eq(denied_answer.status, @contracts.DECISION_STATUS_ANSWERED)
+  let before_denied_create = match state.store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  let denied_create_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p2_ask_denied_create",
+      @contracts.METHOD_BOT_AGENT_CREATE,
+      @contracts.bot_agent_create_params(
+        "cid_p2_ask_denied_create",
+        bot.id,
+        denied_agent,
+        decision_id=deny_decision.id,
+        source="p2-rpc-test",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let denied_create_error = bots_host_error(denied_create_text)
+  assert_true(denied_create_error.message.contains("denied creation"))
+  assert_eq(bots_host_error_kind(denied_create_error), "conflict")
+  let denied_create_events = bots_host_events_of_type(
+    state,
+    before_denied_create,
+    @contracts.EVENT_BOT_AGENT_CREATION_DENIED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let denied_reason = bots_host_policy_denied_reason(denied_create_events) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(denied_reason, "decision_denied")
+
+  // Changing caps invalidates an already approved Ask Decision.
+  let stale_agent = {
+    ..agent,
+    id: @contracts.new_agent_id(7_103L),
+    name: "Stale P2 Worker",
+    created_at: "2026-11-27T04:00:04Z",
+  }
+  let stale_request_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p2_ask_stale_request",
+      @contracts.METHOD_BOT_AGENT_CREATE,
+      @contracts.bot_agent_create_params(
+        "cid_p2_ask_stale_request",
+        bot.id,
+        stale_agent,
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let stale_decision = match
+    @contracts.agent_create_pending_from_result(bots_host_result(stale_request_text)) {
+    Some(value) => value
+    None => fail("stale test did not receive a pending Decision")
+  }
+  let stale_approve_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p2_ask_stale_approve",
+      @contracts.METHOD_DECISION_RESPOND,
+      @contracts.decision_respond_params(
+        "cid_p2_ask_stale_approve",
+        stale_decision.id,
+        @contracts.AGENT_CREATION_DECISION_APPROVE,
+        "approved before policy change",
+        "owner",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let stale_answered = match
+    @contracts.decision_from_result(bots_host_result(stale_approve_text)) {
+    Ok(value) => value
+    Err(message) => fail("stale approval respond failed: " + message)
+  }
+  assert_eq(stale_answered.status, @contracts.DECISION_STATUS_ANSWERED)
+  let policy_change_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p2_stale_policy_change",
+      @contracts.METHOD_BOT_POLICY_UPDATE,
+      @contracts.bot_policy_update_params(
+        "cid_p2_stale_policy_change",
+        bot.id,
+        @contracts.BOT_CREATE_POLICY_ASK,
+        3,
+        1,
+        ["mock-acp"],
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let policy_changed = match @contracts.bot_from_result(bots_host_result(policy_change_text)) {
+    Ok(value) => value
+    Err(message) => fail("policy change result: " + message)
+  }
+  assert_eq(policy_changed.agent_count_cap, 3)
+  assert_eq(policy_changed.agent_concurrency_cap, 1)
+  let before_stale_create = match state.store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  let stale_create_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p2_ask_stale_create",
+      @contracts.METHOD_BOT_AGENT_CREATE,
+      @contracts.bot_agent_create_params(
+        "cid_p2_ask_stale_create",
+        bot.id,
+        stale_agent,
+        decision_id=stale_decision.id,
+        source="p2-rpc-test",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let stale_error = bots_host_error(stale_create_text)
+  assert_true(stale_error.message.contains("does not bind"))
+  let stale_denied = bots_host_events_of_type(
+    state,
+    before_stale_create,
+    @contracts.EVENT_BOT_AGENT_CREATION_DENIED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let stale_reason = bots_host_policy_denied_reason(stale_denied) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(stale_reason, "decision_stale")
+  let list_stale_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p2_ask_stale_list",
+      @contracts.METHOD_BOT_AGENT_LIST,
+      @contracts.bot_agent_list_params("cid_p2_ask_stale_list", bot.id),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let agents_stale = match
+    @contracts.agents_from_result(bots_host_result(list_stale_text)) {
+    Ok(value) => value
+    Err(message) => fail("bot.agent.list result: " + message)
+  }
+  assert_eq(agents_stale.length(), 1)
+  assert_eq(agents_stale[0].id, agent.id)
+
+  // Off rejects valid creation with agent_creation_disabled and audits it.
+  let off_update_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p2_off_update",
+      @contracts.METHOD_BOT_POLICY_UPDATE,
+      @contracts.bot_policy_update_params(
+        "cid_p2_off_update",
+        bot.id,
+        @contracts.BOT_CREATE_POLICY_OFF,
+        3,
+        1,
+        ["mock-acp"],
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let off_bot = match @contracts.bot_from_result(bots_host_result(off_update_text)) {
+    Ok(value) => value
+    Err(message) => fail("Off policy update result: " + message)
+  }
+  let off_agent = {
+    ..agent,
+    id: @contracts.new_agent_id(7_105L),
+    name: "Off P2 Worker",
+    created_at: "2026-11-27T04:00:05Z",
+  }
+  let before_off_create = match state.store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  let off_create_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p2_off_create",
+      @contracts.METHOD_BOT_AGENT_CREATE,
+      @contracts.bot_agent_create_params(
+        "cid_p2_off_create",
+        bot.id,
+        off_agent,
+        source="p2-rpc-test",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let off_error = bots_host_error(off_create_text)
+  assert_true(off_error.message.contains("policy is off"))
+  assert_true(off_error.message.contains("CreationDisabled"))
+  assert_eq(bots_host_error_kind(off_error), "agent_creation_disabled")
+  let off_denied = bots_host_events_of_type(
+    state,
+    before_off_create,
+    @contracts.EVENT_BOT_AGENT_CREATION_DENIED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(off_denied.length(), 1)
+  let off_payload = match @contracts.as_object(off_denied[0].payload) {
+    Some(value) => value
+    None => fail("Off denial payload is not an object")
+  }
+  assert_eq(@contracts.string_field_or(off_payload, "reason", ""), "policy_off")
+  assert_eq(@contracts.string_field_or(off_payload, "bot_id", ""), bot.id)
+  assert_eq(@contracts.string_field_or(off_payload, "requested_software", ""), "mock-acp")
+  assert_eq(@contracts.string_field_or(off_payload, "decision_id", ""), "")
+  assert_eq(@contracts.string_field_or(off_payload, "actor", ""), "owner")
+  assert_eq(
+    @contracts.string_field_or(off_payload, "policy_snapshot_hash", ""),
+    @contracts.bots_creation_policy_snapshot_hash(off_bot),
+  )
+
+  // Auto creates inside caps/allowlist and audits create_policy auto.
+  let auto_update_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p2_auto_update",
+      @contracts.METHOD_BOT_POLICY_UPDATE,
+      @contracts.bot_policy_update_params(
+        "cid_p2_auto_update",
+        bot.id,
+        @contracts.BOT_CREATE_POLICY_AUTO,
+        4,
+        2,
+        ["mock-acp"],
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let auto_bot = match @contracts.bot_from_result(bots_host_result(auto_update_text)) {
+    Ok(value) => value
+    Err(message) => fail("Auto policy update result: " + message)
+  }
+  assert_eq(auto_bot.create_policy, @contracts.BOT_CREATE_POLICY_AUTO)
+  let auto_agent = {
+    ..agent,
+    id: @contracts.new_agent_id(7_106L),
+    name: "Auto P2 Worker",
+    created_at: "2026-11-27T04:00:06Z",
+  }
+  let before_auto_create = match state.store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  let auto_create_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p2_auto_create",
+      @contracts.METHOD_BOT_AGENT_CREATE,
+      @contracts.bot_agent_create_params(
+        "cid_p2_auto_create",
+        bot.id,
+        auto_agent,
+        source="p2-rpc-test",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let auto_created = match
+    @contracts.agent_from_result(bots_host_result(auto_create_text)) {
+    Ok(value) => value
+    Err(message) => fail("Auto bot.agent.create result: " + message)
+  }
+  assert_eq(auto_created.id, auto_agent.id)
+  let auto_created_events = bots_host_events_of_type(
+    state,
+    before_auto_create,
+    @contracts.EVENT_BOT_AGENT_CREATED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(auto_created_events.length(), 1)
+  let auto_payload = match @contracts.as_object(auto_created_events[0].payload) {
+    Some(value) => value
+    None => fail("Auto created payload is not an object")
+  }
+  assert_eq(@contracts.string_field_or(auto_payload, "create_policy", ""), @contracts.BOT_CREATE_POLICY_AUTO)
+  assert_eq(@contracts.string_field_or(auto_payload, "decision_id", ""), "")
+  assert_eq(@contracts.string_field_or(auto_payload, "source", ""), "p2-rpc-test")
+  assert_eq(@contracts.string_field_or(auto_payload, "actor", ""), "owner")
+
+  // Auto must not accept an owner Decision id.
+  let auto_decision_agent = {
+    ..agent,
+    id: @contracts.new_agent_id(7_107L),
+    name: "Auto Decision Worker",
+    created_at: "2026-11-27T04:00:07Z",
+  }
+  let before_auto_decision = match state.store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  let auto_decision_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p2_auto_decision",
+      @contracts.METHOD_BOT_AGENT_CREATE,
+      @contracts.bot_agent_create_params(
+        "cid_p2_auto_decision",
+        bot.id,
+        auto_decision_agent,
+        decision_id="dec_unexpected",
+        source="p2-rpc-test",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let auto_decision_error = bots_host_error(auto_decision_text)
+  assert_true(auto_decision_error.message.contains("does not use"))
+  assert_eq(bots_host_error_kind(auto_decision_error), "invalid")
+  let auto_denied_events = bots_host_events_of_type(
+    state,
+    before_auto_decision,
+    @contracts.EVENT_BOT_AGENT_CREATION_DENIED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let auto_denied_reason = bots_host_policy_denied_reason(auto_denied_events) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(auto_denied_reason, "policy_auto_decision_unexpected")
+
+  // Count cap rejects Auto creation before any Agent or audit success event.
+  let cap_update_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p2_cap_update",
+      @contracts.METHOD_BOT_POLICY_UPDATE,
+      @contracts.bot_policy_update_params(
+        "cid_p2_cap_update",
+        bot.id,
+        @contracts.BOT_CREATE_POLICY_AUTO,
+        1,
+        2,
+        ["mock-acp"],
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let cap_bot = match @contracts.bot_from_result(bots_host_result(cap_update_text)) {
+    Ok(value) => value
+    Err(message) => fail("cap policy update result: " + message)
+  }
+  assert_eq(cap_bot.agent_count_cap, 1)
+  let cap_agent = {
+    ..agent,
+    id: @contracts.new_agent_id(7_109L),
+    name: "Cap P2 Worker",
+    created_at: "2026-11-27T04:00:08Z",
+  }
+  let before_cap_create = match state.store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  let cap_create_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p2_cap_create",
+      @contracts.METHOD_BOT_AGENT_CREATE,
+      @contracts.bot_agent_create_params(
+        "cid_p2_cap_create",
+        bot.id,
+        cap_agent,
+        source="p2-rpc-test",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let cap_error = bots_host_error(cap_create_text)
+  assert_true(cap_error.message.contains("cap reached"))
+  assert_eq(bots_host_error_kind(cap_error), "conflict")
+  let cap_denied = bots_host_events_of_type(
+    state,
+    before_cap_create,
+    @contracts.EVENT_BOT_AGENT_CREATION_DENIED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let cap_reason = bots_host_policy_denied_reason(cap_denied) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(cap_reason, "agent_count_cap")
+
+  // Software allowlist rejects unknown software under every policy.
+  let allow_update_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p2_allow_update",
+      @contracts.METHOD_BOT_POLICY_UPDATE,
+      @contracts.bot_policy_update_params(
+        "cid_p2_allow_update",
+        bot.id,
+        @contracts.BOT_CREATE_POLICY_ASK,
+        4,
+        2,
+        ["claude-code"],
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let allow_bot = match @contracts.bot_from_result(bots_host_result(allow_update_text)) {
+    Ok(value) => value
+    Err(message) => fail("allowlist policy update result: " + message)
+  }
+  assert_eq(allow_bot.software_allowlist, ["claude-code"])
+  let allow_agent = {
+    ..agent,
+    id: @contracts.new_agent_id(7_110L),
+    name: "Allowlist P2 Worker",
+    created_at: "2026-11-27T04:00:09Z",
+  }
+  let before_allow_create = match state.store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  let allow_create_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p2_allow_create",
+      @contracts.METHOD_BOT_AGENT_CREATE,
+      @contracts.bot_agent_create_params(
+        "cid_p2_allow_create",
+        bot.id,
+        allow_agent,
+        source="p2-rpc-test",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let allow_error = bots_host_error(allow_create_text)
+  assert_true(allow_error.message.contains("allowlist"))
+  assert_eq(bots_host_error_kind(allow_error), "invalid")
+  let allow_denied = bots_host_events_of_type(
+    state,
+    before_allow_create,
+    @contracts.EVENT_BOT_AGENT_CREATION_DENIED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let allow_reason = bots_host_policy_denied_reason(allow_denied) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(allow_reason, "software_allowlist")
+
+  let final_list_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p2_final_list",
+      @contracts.METHOD_BOT_AGENT_LIST,
+      @contracts.bot_agent_list_params("cid_p2_final_list", bot.id),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let final_agents = match
+    @contracts.agents_from_result(bots_host_result(final_list_text)) {
+    Ok(value) => value
+    Err(message) => fail("final bot.agent.list result: " + message)
+  }
+  assert_eq(final_agents.length(), 2)
+  state.store.close()
+}
