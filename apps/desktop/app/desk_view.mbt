@@ -95,6 +95,26 @@ fn desk_version_text(model : Model) -> String {
 }
 
 ///|
+/// One-line Bot summary for the output footer. Newlines become spaces and the
+/// text is truncated to the footer width, so the acceptance controls keep
+/// their height regardless of how long the Bot reply was.
+fn desk_bot_summary_line(
+  model : Model,
+  task : @contracts.TaskRecord,
+  width : Double,
+) -> String {
+  let preview = bot_summary_preview(task_bot_summary(task))
+  if preview == "" {
+    return ""
+  }
+  ui_truncate(
+    tr(model.lang, "Bot summary · ", "Bot 自述 · ") + preview,
+    width,
+    11.0,
+  )
+}
+
+///|
 fn desk_open(
   model : Model,
   task_id : String,
@@ -588,12 +608,13 @@ fn desk_output_footer_height(
   task : @contracts.TaskRecord,
 ) -> Double {
   let base = if task_reviewable(task) { 104.0 } else { 58.0 }
+  let with_summary = if task_bot_summary(task) != "" { base + 20.0 } else { base }
   // The save conflict and loading messages must stay visible next to the
   // acceptance answers, not only on a Task the owner already accepted.
   if task_reviewable(task) && model.desk.notice != "" {
-    base + 18.0
+    with_summary + 18.0
   } else {
-    base
+    with_summary
   }
 }
 
@@ -720,6 +741,10 @@ fn desk_output_footer(
       align=@style.CrossAlign::Center,
     ).frame(width=inner),
   ]
+  let summary_line = desk_bot_summary_line(model, task, inner)
+  if summary_line != "" {
+    rows.push(ui_meta(summary_line))
+  }
   if reviewable {
     if model.desk.notice != "" {
       rows.push(ui_meta(ui_truncate(model.desk.notice, inner, 9.5)))

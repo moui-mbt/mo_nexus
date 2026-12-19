@@ -297,14 +297,144 @@ fn chat_task_bar_view(
 }
 
 ///|
+/// The Bot's own reply recorded as a chat Task's summary. Empty for ordinary
+/// command Tasks, whose `result_summary` is a run tally, not Bot prose.
+fn task_bot_summary(task : @contracts.TaskRecord) -> String {
+  if task.accept_mode != @contracts.TASK_ACCEPT_MODE_HUMAN || task.chat_id == "" {
+    return ""
+  }
+  task.result_summary.trim().to_owned()
+}
+
+///|
+/// True when a Markdown table delimiter row only carries pipes, dashes,
+/// colons and whitespace, e.g. `| --- | :---: |`.
+fn summary_table_separator(line : String) -> Bool {
+  let mut has_dash = false
+  for ch in line.to_array() {
+    if ch == '-' {
+      has_dash = true
+    } else if ch != '|' && ch != ':' && ch != ' ' && ch != '\t' {
+      return false
+    }
+  }
+  has_dash
+}
+
+///|
+/// `| A | $12 |` becomes `A · $12` for a one-line footer preview.
+fn summary_table_row(line : String) -> String {
+  let cells : Array[String] = []
+  for raw in line.split("|") {
+    let cell = raw.trim().to_owned()
+    if cell != "" {
+      cells.push(cell)
+    }
+  }
+  cells.join(" · ")
+}
+
+///|
+/// Remove Markdown block prefixes (headings, quotes, bullets) from one line.
+fn summary_prose_line(line : String) -> String {
+  let mut value = line.trim().to_owned()
+  let mut changed = true
+  while changed {
+    changed = false
+    let chars = value.to_array()
+    if chars.length() > 0 && (chars[0] == '#' || chars[0] == '>') {
+      value = String::from_array(chars[1:]).trim_start().to_owned()
+      changed = true
+    } else if value.has_prefix("- ") || value.has_prefix("* ") ||
+      value.has_prefix("+ ") {
+      value = String::from_array(chars[2:]).trim_start().to_owned()
+      changed = true
+    }
+  }
+  value
+    .replace_all(old="**", new="")
+    .replace_all(old="__", new="")
+    .replace_all(old="`", new="")
+    .trim()
+    .to_owned()
+}
+
+///|
+/// A compact one-line preview of a Markdown Bot summary. Prose lines win over
+/// a table's raw pipes; when the reply is only a table or only code, table
+/// cells or flattened source keep the summary from disappearing.
+fn bot_summary_preview(text : String) -> String {
+  let prose : Array[String] = []
+  let table : Array[String] = []
+  let mut in_fence = false
+  for raw in text.split("\n") {
+    let line = raw.trim().to_owned()
+    if line == "" {
+      continue
+    }
+    if line.has_prefix("```") {
+      in_fence = !in_fence
+      continue
+    }
+    if in_fence {
+      continue
+    }
+    if summary_table_separator(line) {
+      continue
+    }
+    if line.has_prefix("|") {
+      let row = summary_table_row(line)
+      if row != "" {
+        table.push(row)
+      }
+      continue
+    }
+    let clean = summary_prose_line(line)
+    if clean != "" {
+      prose.push(clean)
+    }
+  }
+  if !prose.is_empty() {
+    prose.join(" ")
+  } else if !table.is_empty() {
+    table.join(" ")
+  } else {
+    text
+      .replace_all(old="\r\n", new=" ")
+      .replace_all(old="\r", new=" ")
+      .replace_all(old="\n", new=" ")
+      .trim()
+      .to_owned()
+  }
+}
+
+///|
 /// The same acceptance block on the Tasks page, above the Runs section.
+/// Shows the Bot's own summary before the owner answers when the host has
+/// recorded one.
 fn task_review_detail(
   model : Model,
   task : @contracts.TaskRecord,
   width : Double,
 ) -> @moui.View[Msg] {
   let reviewable = task_reviewable(task)
-  let rows : Array[@moui.View[Msg]] = [
+  let rows : Array[@moui.View[Msg]] = []
+  let summary = task_bot_summary(task)
+  if summary != "" {
+    rows.push(ui_section(tr(model.lang, "Bot summary", "Bot 自述")))
+    // The Bot's reply is Markdown; render it as text blocks (headings, lists,
+    // tables) instead of exposing raw markers in the acceptance block.
+    rows.push(
+      @richtext.markdown_viewer(
+        source=summary,
+        size=@core.Size::new(width=width, height=0.0),
+        font=ui_font(12.0, 400),
+        foreground=ui_text_color(),
+        key=Some("task-bot-summary:" + task.id),
+      ),
+    )
+  }
+  rows.push(
     @views.row(
       [
         @views.text(
@@ -314,15 +444,15 @@ fn task_review_detail(
         .font(ui_font(12.0, 600))
         .foreground(ui_text_color()),
         ui_tag_toned(
-      task_review_text(model.lang, task),
-      status_tone(task.status),
-    ),
+          task_review_text(model.lang, task),
+          status_tone(task.status),
+        ),
         @views.spacer(weight=1.0),
       ],
       spacing=8.0,
       align=@style.CrossAlign::Center,
     ).frame(width~),
-  ]
+  )
   match task.review {
     Some(review) =>
       rows.push(

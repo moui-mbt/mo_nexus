@@ -297,3 +297,73 @@ test "the Tasks detail shows owner acceptance for a chat Task" {
   assert_true(harness.has_text("Needs review"))
   assert_true(harness.has_text("Accept"))
 }
+
+///|
+test "a chat Task's summary is the Bot's reply, not a run tally" {
+  let handoff = task_by_id(
+    work_test_scene().task.tasks,
+    "tsk_scene_handoff",
+  ).unwrap()
+  assert_eq(task_bot_summary(handoff), handoff.result_summary)
+  assert_true(handoff.result_summary.contains("三家定价对比"))
+  let plain = task_by_id(
+    work_test_scene().task.tasks,
+    "tsk_scene_snapshot",
+  ).unwrap()
+  assert_eq(task_bot_summary(plain), "")
+  // An ordinary command Task stores a run tally in result_summary; it is not
+  // Bot prose and must never be labelled as the Bot's own summary.
+  assert_eq(
+    task_bot_summary({ ..plain, result_summary: "1/1 runs succeeded" }),
+    "",
+  )
+}
+
+///|
+test "the Tasks detail shows the Bot summary above owner acceptance" {
+  let base = update(work_test_scene(), SelectPage(Tasks))
+  let handoff = task_by_id(
+    base.task.tasks,
+    "tsk_scene_handoff",
+  ).unwrap()
+  let short = "The Bot compared three pricing pages and handed over the table."
+  let tasks : Array[@contracts.TaskRecord] = []
+  for task in base.task.tasks {
+    if task.id == handoff.id {
+      tasks.push({ ..task, result_summary: short })
+    } else {
+      tasks.push(task)
+    }
+  }
+  let model = { ..base, task: { ..base.task, tasks } }
+  let model = update(model, TaskSelect("tsk_scene_handoff"))
+  let harness = work_test_harness(model)
+  assert_true(harness.has_text("Bot summary"))
+  assert_true(harness.has_text(short))
+  assert_true(harness.has_text("Owner acceptance"))
+  let zh = update(model, SetLanguage(Chinese))
+  let zh_harness = work_test_harness(zh)
+  assert_true(zh_harness.has_text("Bot 自述"))
+  assert_true(zh_harness.has_text("人工验收"))
+  assert_false(zh_harness.has_text("Bot summary"))
+  // An ordinary command Task has no Bot summary or owner-acceptance block.
+  let plain_model = update(work_test_scene(), SelectPage(Tasks))
+  let plain_model = update(plain_model, TaskSelect("tsk_scene_snapshot"))
+  let plain_harness = work_test_harness(plain_model)
+  assert_false(plain_harness.has_text("Bot summary"))
+  assert_false(plain_harness.has_text("Owner acceptance"))
+}
+
+///|
+test "the Tasks detail renders a Markdown Bot summary without raw markers" {
+  let model = update(work_test_scene(), SelectPage(Tasks))
+  let model = update(model, TaskSelect("tsk_scene_handoff"))
+  let harness = work_test_harness(model)
+  assert_true(harness.has_text("Bot summary"))
+  // The fixture reply is heading + table + prose; it renders as blocks.
+  assert_true(harness.has_text("三家定价对比"))
+  assert_true(harness.has_text("竞品"))
+  assert_true(harness.has_text("团队版"))
+  assert_true(harness.has_text("A"))
+  assert_false(harness.has_text("# 三家定价对比"))
+}

@@ -254,3 +254,90 @@ test "the Chat's tracked Task bar carries the Output entry" {
   let harness = desk_test_harness(update(w4_chat_model(), SelectPage(Workroom)))
   assert_true(harness.has_text("Output"))
 }
+
+///|
+/// The W5 fixture with a chosen chat Task summary, as host settlement would
+/// have recorded it from the Bot's reply.
+fn w5_summary_model(summary : String) -> Model {
+  let base = w5_desk_model()
+  let tasks : Array[@contracts.TaskRecord] = []
+  for task in base.task.tasks {
+    if task.id == "tsk_scene_handoff" {
+      tasks.push({ ..task, result_summary: summary })
+    } else {
+      tasks.push(task)
+    }
+  }
+  { ..base, task: { ..base.task, tasks } }
+}
+
+///|
+test "the desk footer shows the Bot summary in one line" {
+  let summary = "The Bot compared three pricing pages and handed over the table."
+  let model = update(
+    w5_summary_model(summary),
+    DeskOpen("tsk_scene_handoff"),
+  )
+  let harness = desk_test_harness(model)
+  assert_true(harness.has_text("Bot summary · " + summary))
+  assert_true(harness.has_text("Owner acceptance"))
+  assert_true(harness.has_text("Accept"))
+  let zh = update(model, SetLanguage(Chinese))
+  let zh_harness = desk_test_harness(zh)
+  assert_true(zh_harness.has_text("Bot 自述 · " + summary))
+  assert_true(zh_harness.has_text("人工验收"))
+  // The summary row reserves the footer height it paints, including a notice.
+  let task = task_by_id(model.task.tasks, "tsk_scene_handoff").unwrap()
+  assert_eq(desk_output_footer_height(model, task), 124.0)
+  let noticed = {
+    ..model,
+    desk: { ..model.desk, notice: "Another window saved version 3; refresh." },
+  }
+  assert_eq(desk_output_footer_height(noticed, task), 142.0)
+}
+
+///|
+test "a long Bot summary flattens to a truncated footer line" {
+  let model = w5_summary_model("Line one\nLine two\r\nLine three")
+  let task = task_by_id(model.task.tasks, "tsk_scene_handoff").unwrap()
+  let flat = desk_bot_summary_line(model, task, 400.0)
+  assert_false(flat.contains("\n"))
+  assert_false(flat.contains("\r"))
+  assert_true(flat.contains("Line one Line two Line three"))
+  let line = desk_bot_summary_line(model, task, 150.0)
+  assert_false(line.contains("\n"))
+  assert_false(line.contains("\r"))
+  assert_true(line.contains("Bot summary · "))
+  assert_true(line.contains("…"))
+  // No summary means no extra footer row.
+  let empty = w5_summary_model("")
+  let empty_task = task_by_id(empty.task.tasks, "tsk_scene_handoff").unwrap()
+  assert_eq(desk_bot_summary_line(empty, empty_task, 400.0), "")
+}
+
+///|
+test "a Markdown Bot summary previews as clean prose in the footer" {
+  let summary = "# 三家定价对比\n\n| 竞品 | 入门版 | 团队版 |\n| --- | --- | --- |\n| A | $12 | $29 |\n\n三家都按席位计费；B 的团队版最便宜。"
+  let model = update(
+    w5_summary_model(summary),
+    DeskOpen("tsk_scene_handoff"),
+  )
+  let task = task_by_id(model.task.tasks, "tsk_scene_handoff").unwrap()
+  let line = desk_bot_summary_line(model, task, 400.0)
+  assert_eq(
+    line,
+    "Bot summary · 三家定价对比 三家都按席位计费；B 的团队版最便宜。",
+  )
+  assert_false(line.contains("|"))
+  assert_false(line.contains("#"))
+  // A table-only reply falls back to compact cell text.
+  assert_eq(
+    bot_summary_preview("| A | $12 |\n| --- | --- |\n| B | $10 |"),
+    "A · $12 B · $10",
+  )
+  // Inline emphasis and bullets do not leak into the preview.
+  assert_eq(
+    bot_summary_preview("- **Draft ready**\n- `verify` passed"),
+    "Draft ready verify passed",
+  )
+}
