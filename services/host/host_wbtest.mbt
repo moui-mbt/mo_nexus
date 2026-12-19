@@ -836,3 +836,15 @@ async test "durable run exit codes persist through progress and terminal states"
   assert_eq(failed_after.exit_code, 7)
   state.store.close()
 }
+
+///|
+async test "host status and discovery report the real process pid" {
+  let state = host_test_state("/tmp/monexus-host-pid-test", false) catch {
+    error => fail(error.to_string())
+  }
+  let pid = host_process_pid()
+  assert_true(pid > 0)
+  assert_eq(state.status().pid, pid)
+  assert_eq(state.host_info().pid, pid)
+  state.store.close()
+}

@@ -297,6 +297,7 @@ async fn status_command(args : Array[String]) -> (Int32, String) {
     "host online",
     "host_id=" + status.host_id,
     "version=" + status.version,
+    "pid=" + status.pid.to_string(),
     "port=" + info.port.to_string(),
     "ws_url=" + info.ws_url,
     "started_at=" + status.started_at,
