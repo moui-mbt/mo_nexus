@@ -81,6 +81,59 @@ test "the desk opens on a chat Task and seeds the draft from the reply" {
 }
 
 ///|
+test "the desk draft ignores replies older than the Task" {
+  let base = w5_desk_model()
+  let task = task_by_id(base.task.tasks, "tsk_scene_handoff").unwrap()
+  let moved = {
+    ..task,
+    created_at: "2026-12-12T10:30:00Z",
+    result_summary: "Handoff summary from the Task",
+  }
+  let tasks : Array[@contracts.TaskRecord] = []
+  for item in base.task.tasks {
+    if item.id == "tsk_scene_handoff" {
+      tasks.push(moved)
+    } else {
+      tasks.push(item)
+    }
+  }
+  let stale = @contracts.ChatMessage::new(
+    id="msg_stale_reply",
+    chat_id="cht_scene_compare",
+    role=@contracts.CHAT_MESSAGE_ROLE_ASSISTANT,
+    body_ref="",
+    body="# Older answer\n\nFrom an earlier job in this Chat.",
+    digest="",
+    created_at="2026-12-12T10:00:00Z",
+  )
+  let newer = @contracts.ChatMessage::new(
+    id="msg_new_reply",
+    chat_id="cht_scene_compare",
+    role=@contracts.CHAT_MESSAGE_ROLE_ASSISTANT,
+    body_ref="",
+    body="# Newer answer\n\nWritten for this Task.",
+    digest="",
+    created_at="2026-12-12T10:42:20Z",
+  )
+  let model = {
+    ..base,
+    task: { ..base.task, tasks },
+    chat_messages: [stale],
+    chat_messages_chat: "cht_scene_compare",
+    chat_messages_loaded: true,
+  }
+  let (without_new, _) = update_full(model, DeskOpen("tsk_scene_handoff"))
+  assert_eq(without_new.desk.body, "Handoff summary from the Task")
+  let with_new = { ..model, chat_messages: [stale, newer] }
+  let (picked, _) = update_full(with_new, DeskOpen("tsk_scene_handoff"))
+  assert_eq(
+    picked.desk.body,
+    "# Newer answer\n\nWritten for this Task.",
+  )
+  assert_true(picked.desk.from_reply)
+}
+
+///|
 test "the newest saved version loads, a save appends one more" {
   let model = w5_desk_model()
   let model = update(model, DeskOpen("tsk_scene_handoff"))

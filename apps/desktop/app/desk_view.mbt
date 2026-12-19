@@ -45,7 +45,9 @@ fn desk_title(model : Model, task : @contracts.TaskRecord) -> String {
 }
 
 ///|
-/// Seed the desk from the Chat's newest Bot reply, then the Task summary.
+/// Seed the desk from the Chat's newest Bot reply that belongs to this Task,
+/// then the Task summary. A Chat can hold earlier jobs over time, so replies
+/// older than the Task's creation are not this Task's output.
 fn desk_draft_from_reply(
   model : Model,
   task : @contracts.TaskRecord,
@@ -54,6 +56,10 @@ fn desk_draft_from_reply(
   for message in model.chat_messages {
     if message.chat_id != task.chat_id ||
       message.role != @contracts.CHAT_MESSAGE_ROLE_ASSISTANT {
+      continue
+    }
+    if task.created_at != "" &&
+      (message.created_at == "" || message.created_at < task.created_at) {
       continue
     }
     let newer = match latest {
