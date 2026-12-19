@@ -114,3 +114,82 @@ test "legacy artifacts keep empty Task fields and do not show up in a Task" {
   assert_eq(all[0].version, 0)
   store.close()
 }
+
+///|
+fn recent_doc_record(
+  id : String,
+  task_id : String,
+  version : Int,
+  created_at : String,
+) -> @contracts.ArtifactRecord {
+  @contracts.ArtifactRecord::new(
+    id~,
+    session_id="",
+    kind=@contracts.ARTIFACT_KIND_DOCUMENT,
+    uri="/state/tasks/" + task_id + "/outputs/" + id + ".md",
+    digest="sha256:" + id,
+    size=10,
+    media_type=@contracts.ARTIFACT_MEDIA_MARKDOWN,
+    created_at~,
+    task_id~,
+    title=task_id + ".md",
+    version~,
+  )
+}
+
+///|
+test "recent document outputs keep the latest version per Task, newest first" {
+  let store = match MachineStore::open(":memory:") {
+    Ok(value) => value
+    Err(message) => fail("cannot open in-memory store: " + message)
+  }
+  let legacy = @contracts.ArtifactRecord::new(
+    id="art_mem_newest",
+    session_id="ses_1",
+    kind=@contracts.ARTIFACT_KIND_MEMORY_DIFF,
+    uri="/state/agents/a/artifacts/x.diff",
+    digest="sha256:x",
+    size=3,
+    media_type="text/x-diff",
+    created_at="2026-12-14T00:00:00Z",
+  )
+  let records = [
+    recent_doc_record("art_a_v1", "tsk_a", 1, "2026-12-13T00:00:01Z"),
+    recent_doc_record("art_a_v2", "tsk_a", 2, "2026-12-13T00:00:02Z"),
+    recent_doc_record("art_b_v1", "tsk_b", 1, "2026-12-13T00:05:00Z"),
+    recent_doc_record("art_c_v1", "tsk_c", 1, "2026-12-13T00:01:00Z"),
+    legacy,
+  ]
+  let mut seq = 1L
+  for record in records {
+    match store.record_artifact_event(artifact_event(seq, record), record) {
+      Ok(_) => ()
+      Err(message) => fail("recording artifact failed: " + message)
+    }
+    seq = seq + 1L
+  }
+  let recent = match store.list_recent_task_artifacts(6) {
+    Ok(value) => value
+    Err(message) => fail("list_recent_task_artifacts failed: " + message)
+  }
+  assert_eq(recent.length(), 3)
+  // Newest Task first: b at 00:05, c at 00:01, then a's latest version at
+  // 00:00:02 (a's older v1 at 00:00:01 is never returned).
+  assert_eq(recent[0].id, "art_b_v1")
+  assert_eq(recent[1].id, "art_c_v1")
+  assert_eq(recent[2].id, "art_a_v2")
+  assert_eq(recent[2].version, 2)
+  let limited = match store.list_recent_task_artifacts(2) {
+    Ok(value) => value
+    Err(message) => fail("limited recent outputs failed: " + message)
+  }
+  assert_eq(limited.length(), 2)
+  assert_eq(limited[0].id, "art_b_v1")
+  assert_eq(limited[1].id, "art_c_v1")
+  let empty = match store.list_recent_task_artifacts(0) {
+    Ok(value) => value
+    Err(message) => fail("zero recent outputs failed: " + message)
+  }
+  assert_eq(empty.length(), 0)
+  store.close()
+}

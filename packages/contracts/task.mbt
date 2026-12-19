@@ -1055,6 +1055,12 @@ pub const METHOD_ARTIFACT_READ : String = "artifact.read"
 pub const METHOD_ARTIFACT_LIST : String = "artifact.list"
 
 ///|
+/// Latest saved document output per Task, newest first, capped at
+/// `ARTIFACT_RECENT_LIMIT`. Feeds Today's recent outputs rail without one RPC
+/// per Task.
+pub const METHOD_ARTIFACT_RECENT : String = "artifact.recent"
+
+///|
 /// Append one immutable version to a Task's document output chain
 /// (ADR-0023). `base_version` guards against two windows overwriting each
 /// other.

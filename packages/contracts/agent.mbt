@@ -841,6 +841,10 @@ pub const ARTIFACT_MEDIA_TEXT : String = "text/plain"
 /// Per-save cap for a document output; the same cap `artifact.read` uses.
 pub const ARTIFACT_SAVE_MAX_BYTES : Int = 262_144
 
+/// How many Tasks `artifact.recent` lists at most: the newest saved version
+/// of each Task, so Today's rail stays a short honest projection.
+pub const ARTIFACT_RECENT_LIMIT : Int = 6
+
 ///|
 pub(all) struct ArtifactRecord {
   id : String

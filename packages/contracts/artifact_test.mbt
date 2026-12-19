@@ -113,3 +113,9 @@ test "artifact.save params accept Markdown and text only" {
     Err(_) => ()
   }
 }
+
+///|
+test "artifact.recent names the projection method and its rail cap" {
+  assert_eq(METHOD_ARTIFACT_RECENT, "artifact.recent")
+  assert_eq(ARTIFACT_RECENT_LIMIT, 6)
+}

@@ -3875,6 +3875,41 @@ async fn handle_artifact_list(
 }
 
 ///|
+/// Latest saved document output per Task, newest first, capped at
+/// `ARTIFACT_RECENT_LIMIT` (Today's recent outputs rail).
+async fn handle_artifact_recent(
+  state : HostState,
+  sink : Sink,
+  request : @contracts.RpcRequest,
+  client_request_id : String,
+) -> Unit {
+  state.mutex.acquire()
+  let artifacts = match
+    state.store.list_recent_task_artifacts(@contracts.ARTIFACT_RECENT_LIMIT) {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      task_io_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        task_invalid("cannot list recent outputs: " + message),
+      )
+      return
+    }
+  }
+  state.mutex.release()
+  send_machine_result(
+    state,
+    sink,
+    request,
+    client_request_id,
+    @contracts.artifacts_result(artifacts),
+  )
+}
+
+///|
 /// Save one immutable version of a Task's Markdown/text output (ADR-0023 §2).
 /// `base_version` is the version the desktop started editing from; a stale
 /// value is refused instead of overwriting another window's work.

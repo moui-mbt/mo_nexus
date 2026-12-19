@@ -9,8 +9,8 @@
 # newest running chat Task into waiting_approval, an accept review pointing at
 # the assistant message, the changes loop (review -> running -> next reply ->
 # waiting_approval -> accept), the Bot reply as the Task's result_summary,
-# a Task's document output (artifact.save v1/v2, artifact.list/read, a stale
-# base_version refused), and the records surviving a host restart.
+# a Task's document output (artifact.save v1/v2, artifact.list/read/recent, a
+# stale base_version refused), and the records surviving a host restart.
 #
 # Usage:
 #   bash scripts/chat_task_smoke.sh
@@ -254,6 +254,10 @@ OUT2="$(rpc artifact.save "$(jq -cn --arg id "$TASK_ID" \
     body:"# Pricing table v2\n\nThree vendors compared.\n" }')")"
 check "the second save appends version 2" '.artifact.version == 2' "$OUT2"
 ART2_ID="$(pick "$OUT2" 'artifact.id')"
+RECENT1="$(rpc artifact.recent '{}')"
+check "artifact.recent returns the newest version per Task" \
+  '(.artifacts | length) == 1 and .artifacts[0].version == 2 and
+   .artifacts[0].id == "'"$ART2_ID"'"' "$RECENT1"
 STALE="$(rpc artifact.save "$(jq -cn --arg id "$TASK_ID" \
   '{task_id:$id,base_version:0,body:"stale write"}')")"
 if printf '%s' "$STALE" | grep -q 'changed to version 2'; then
@@ -289,6 +293,10 @@ check "the output chain survives a host restart" \
 READ2="$(rpc artifact.read "$(jq -cn --arg id "$ART2_ID" '{artifact_id:$id}')")"
 check "the saved output text survives a host restart" \
   '(.text | contains("Three vendors compared."))' "$READ2"
+RECENT2="$(rpc artifact.recent '{}')"
+check "the recent output projection survives a host restart" \
+  '(.artifacts | length) == 1 and .artifacts[0].version == 2 and
+   .artifacts[0].id == "'"$ART2_ID"'"' "$RECENT2"
 
 printf '\nSUMMARY  passed=%d failed=%d\n' "$PASSED" "$FAILED"
 [ "$FAILED" -eq 0 ]

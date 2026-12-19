@@ -506,6 +506,47 @@ pub fn MachineStore::list_task_artifacts(
 }
 
 ///|
+/// The newest saved document version of each Task, newest Task first, capped
+/// at `limit` (Today's recent outputs rail). Legacy artifacts without a
+/// Task link never appear.
+pub fn MachineStore::list_recent_task_artifacts(
+  self : MachineStore,
+  limit : Int,
+) -> Result[Array[@contracts.ArtifactRecord], String] {
+  let out : Array[@contracts.ArtifactRecord] = []
+  if limit <= 0 {
+    return Ok(out)
+  }
+  try {
+    let stmt = self.conn.prepare(
+      "SELECT record_json FROM artifacts " +
+      "WHERE task_id != '' AND kind=?1 " +
+      "ORDER BY created_at DESC, version DESC, id DESC",
+    )
+    stmt.bind(index=1, @contracts.ARTIFACT_KIND_DOCUMENT)
+    let seen : Array[String] = []
+    while stmt.step() {
+      let text : String = stmt.column(index=0)
+      let parsed = @json.parse(text) catch { _ => continue }
+      match @contracts.artifact_from_json(parsed) {
+        Some(record) if !seen.contains(record.task_id) => {
+          seen.push(record.task_id)
+          out.push(record)
+          if out.length() >= limit {
+            break
+          }
+        }
+        _ => ()
+      }
+    }
+    stmt.finalize()
+  } catch {
+    error => return Err(sqlite_text(error))
+  }
+  Ok(out)
+}
+
+///|
 pub fn MachineStore::get_artifact(
   self : MachineStore,
   artifact_id : String,
