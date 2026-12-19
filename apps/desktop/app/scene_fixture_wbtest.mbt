@@ -20,6 +20,7 @@ fn scene_fixture_env_off() -> Unit {
     "MONEXUS_SCENE_DESK",
     "MONEXUS_SCENE_DESK_EDIT",
     "MONEXUS_SCENE_TRIGGERS",
+    "MONEXUS_SCENE_DECISION",
   ]
   for name in names {
     @env.unset_env_var(name)
@@ -228,4 +229,40 @@ test "the Teams directory scene settles its empty state" {
   let zh_harness = work_test_harness(zh)
   assert_true(zh_harness.has_text("尚无团队"))
   assert_true(zh_harness.has_text("刷新"))
+}
+
+///|
+test "the Decision detail scene opens over Today with loaded decisions" {
+  scene_fixture_env_off()
+  @env.set_env_var("MONEXUS_LANG", "en")
+  @env.set_env_var("MONEXUS_SCENE_WORK", "demo")
+  @env.set_env_var("MONEXUS_SCENE_PAGE", "today")
+  @env.set_env_var("MONEXUS_SCENE_DECISION", "dec_scene_sites")
+  defer @env.unset_env_var("MONEXUS_LANG")
+  defer @env.unset_env_var("MONEXUS_SCENE_WORK")
+  defer @env.unset_env_var("MONEXUS_SCENE_PAGE")
+  defer @env.unset_env_var("MONEXUS_SCENE_DECISION")
+  let model = Model::new()
+  assert_true(model.page == Today)
+  assert_eq(model.inbox.open_decision, "dec_scene_sites")
+  assert_true(inbox_decision_by_id(model, "dec_scene_sites") is Some(_))
+  let harness = work_test_harness(model)
+  assert_false(scene_fixture_has_loading_placeholder(harness))
+  assert_true(harness.has_text("Decision details"))
+  assert_true(harness.has_text("Open three paid pricing pages"))
+  assert_true(
+    harness.has_text(
+      "Chat · Pricing pages behind a login · agent Research · reviewer",
+    ),
+  )
+  assert_true(harness.has_text("Answer with text"))
+  let zh = update(model, SetLanguage(Chinese))
+  let zh_harness = work_test_harness(zh)
+  assert_true(zh_harness.has_text("决策详情"))
+  assert_true(
+    zh_harness.has_text(
+      "对话 · Pricing pages behind a login · 智能体 Research · reviewer",
+    ),
+  )
+  assert_true(zh_harness.has_text("用文本回答"))
 }
