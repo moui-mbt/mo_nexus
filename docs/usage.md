@@ -494,6 +494,12 @@ monexus host rpc --method task.get --params '{"task_id":"tsk_..."}'
   queued/running Run rather than launching a second one.
 - Evidence rows (pass/fail, exit code, output excerpt), artifacts (including
   the run output log) and the worktree diff are attached to the Run.
+- A Chat-originated Task records `chat_id` and the canonical `agent_session_id`
+  it was created under; its Runs record `chat_id` plus the Chat's current
+  active canonical `agent_session_id`. A Run's `session_id` remains its
+  runtime handle; Task/Run/Artifact links map that handle to the canonical
+  Chat AgentSession. Run-owned artifacts carry `run_id` (and the runtime
+  handle), while evidence, artifacts and Run settlement stay host-owned.
 - A failed verify raises a verify Decision with `waive`, `retry`, `fail`
   (see below). `task.get` rolls up multiple Runs, e.g. `2/2 runs succeeded`.
 
@@ -530,8 +536,28 @@ Decision kinds and answers:
 | `environment_approval` | environment create/start plan (A2) | `approve`, `deny` |
 | `project_access_revoked` | Project membership removal ended a Chat AgentSession | `regrant`, `add_participant`, `archive_chat` |
 
+Decision records carry the host-bound approval scope when applicable:
+`project_id`, `bot_id`, `chat_id`, `agent_session_id` and `risk`; only
+populated fields are serialized, so older records stay compatible. Approval,
+permission, recovery and verify Decisions inherit scope from their Run/Task/Chat
+and canonical AgentSession boundary, and approval Decisions also carry the
+policy `risk` label. Desktop Decision cards and the sheet show Project, Bot,
+canonical AgentSession, state and Risk, with explicit History-only wording for
+expired or old-session approvals that cannot authorize a new AgentSession.
+
 A duplicate answer is rejected as a conflict (`decision is already
-answered`). The answer, actor, option and target are audited. For
+answered`). `decision.respond` consumes a Decision atomically: a pending
+approval is re-checked under the host lock against its Run
+(`waiting_approval`), bound AgentSession (`active`/`waiting`) and Chat
+(`active`); a stale approval is marked `expired` and returns `conflict`
+without queueing or failing its Run. Concurrent answers conflict (`decision
+answer is already in progress`), and replaying an already answered Decision
+conflicts and never re-executes the approved command or repeats the approval
+audit. Switching or revoking an AgentSession expires its pending
+approvals/permissions even when the runtime process is already gone; old
+approvals stay readable as history but cannot authorize a new AgentSession.
+The owner `project_access_revoked` Decision is kept across host restarts.
+The answer, actor, option and target are audited. For
 `project_access_revoked`, `regrant` restores Project membership and
 `archive_chat` archives the Chat read-only; `add_participant` records intent
 only in V1.
@@ -1723,7 +1749,7 @@ no orphan can ever exist.
 | `MONEXUS_RECOVERY_POLL_MS` | durable Run poll interval |
 | `MONEXUS_RECOVERY_UNVERIFIABLE_MS` | transport-error window before `unverifiable` |
 | `MONEXUS_LINK_TRACE=1` | desktop stdout trace of link connecting/online/offline |
-| `MONEXUS_SCENE_PAGE`, `MONEXUS_SCENE_HOST`, `MONEXUS_SCENE_MACHINES`, `MONEXUS_SCENE_FLOAT`, `MONEXUS_SCENE_TERMINAL`, `MONEXUS_SCENE_DECISION`, `MONEXUS_SCENE_WORK`, `MONEXUS_SCENE_BOTS`, `MONEXUS_SCENE_BOT_TAB`, `MONEXUS_SCENE_CHAT`, `MONEXUS_SCENE_CHAT_SWITCH`, `MONEXUS_SCENE_CHAT_REVOCATION` | deterministic `moui screenshot` scenes (tests); `MONEXUS_SCENE_TERMINAL=running` injects a live PTY transcript for focused or floating terminal captures; `MONEXUS_SCENE_DECISION=<decision id>` opens the Decision detail sheet over the page in the demo work scene; `MONEXUS_SCENE_WORK=demo` seeds the Bot home work feed, recent output and shared memory, and `MONEXUS_SCENE_BOT_TAB=memory` opens the Bot Memory tab editor on that seeded memory; `MONEXUS_SCENE_CHAT=demo` seeds a live Chat with two switchable Agents, `MONEXUS_SCENE_CHAT_SWITCH=switching|handoff` paints the in-flight switch or the settled handoff boundary, and `MONEXUS_SCENE_CHAT_REVOCATION=revoked|archived` paints the membership-revoked Chat with its owner Decision or the archived Chat (combine with `MONEXUS_SCENE_CHAT=demo`; `MONEXUS_SCENE_DECISION=dec_scene_revoke` opens the revocation Decision sheet over **Today**) |
+| `MONEXUS_SCENE_PAGE`, `MONEXUS_SCENE_HOST`, `MONEXUS_SCENE_MACHINES`, `MONEXUS_SCENE_FLOAT`, `MONEXUS_SCENE_TERMINAL`, `MONEXUS_SCENE_DECISION`, `MONEXUS_SCENE_WORK`, `MONEXUS_SCENE_BOTS`, `MONEXUS_SCENE_BOT_TAB`, `MONEXUS_SCENE_CHAT`, `MONEXUS_SCENE_CHAT_SWITCH`, `MONEXUS_SCENE_CHAT_REVOCATION`, `MONEXUS_SCENE_RUN` | deterministic `moui screenshot` scenes (tests); `MONEXUS_SCENE_TERMINAL=running` injects a live PTY transcript for focused or floating terminal captures; `MONEXUS_SCENE_DECISION=<decision id>` opens the Decision detail sheet over the page in the demo work scene; `MONEXUS_SCENE_WORK=demo` seeds the Bot home work feed, recent output and shared memory, and `MONEXUS_SCENE_BOT_TAB=memory` opens the Bot Memory tab editor on that seeded memory; `MONEXUS_SCENE_CHAT=demo` seeds a live Chat with two switchable Agents, `MONEXUS_SCENE_CHAT_SWITCH=switching|handoff` paints the in-flight switch or the settled handoff boundary, and `MONEXUS_SCENE_CHAT_REVOCATION=revoked|archived` paints the membership-revoked Chat with its owner Decision or the archived Chat (combine with `MONEXUS_SCENE_CHAT=demo`; `MONEXUS_SCENE_DECISION=dec_scene_revoke` opens the revocation Decision sheet over **Today**); `MONEXUS_SCENE_RUN=demo` combined with `MONEXUS_SCENE_WORK=demo` opens Tasks at a succeeded Chat-linked Run whose runtime `session_id` maps to a canonical AgentSession and whose run-owned Artifact carries only `run_id` and the runtime handle |
 | `TMUX_TMPDIR` | isolate the tmux server used by tests |
 | `ACCEPTANCE_SKIP_PACKAGE=1` | acceptance uses repo binaries instead of a tarball |
 | `M7_REAL_ACP=1` | acceptance also probes a real ACP adapter |
