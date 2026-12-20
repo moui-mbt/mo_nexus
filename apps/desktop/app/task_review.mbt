@@ -554,6 +554,11 @@ fn task_review_submit(
         let deliver = outcome == @contracts.TASK_REVIEW_CHANGES &&
           task.chat_id == model.selected_chat &&
           chat_session_active(model.chat_session_state)
+        let recipient = if deliver && selected_chat_multi_active(model) {
+          selected_chat_recipient_bot(model)
+        } else {
+          ""
+        }
         let input = if outcome == @contracts.TASK_REVIEW_CHANGES &&
           task.chat_id == model.selected_chat &&
           !deliver {
@@ -579,6 +584,7 @@ fn task_review_submit(
               note,
               task.chat_id,
               deliver,
+              recipient,
             ),
           ],
         )

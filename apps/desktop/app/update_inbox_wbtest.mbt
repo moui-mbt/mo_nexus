@@ -9,11 +9,12 @@ test "a free-text Decision answer needs text and clears the draft after sending"
   let (next, commands) = update_full(model, InboxSubmitText("dec_1"))
   assert_eq(commands.length(), 2)
   match commands[0] {
-    DecisionRespond(decision_id, option_id, text, actor) => {
+    DecisionRespond(decision_id, option_id, text, actor, target_bot_id) => {
       assert_eq(decision_id, "dec_1")
       assert_eq(option_id, "")
       assert_eq(text, "Ship it")
       assert_eq(actor, "owner")
+      assert_eq(target_bot_id, "")
     }
     _ => fail("expected DecisionRespond")
   }
@@ -31,11 +32,12 @@ test "choosing an option does not leak the free-text draft into the answer" {
   let (next, commands) = update_full(model, InboxAnswer("dec_2", "allow_once"))
   assert_eq(commands.length(), 2)
   match commands[0] {
-    DecisionRespond(decision_id, option_id, text, actor) => {
+    DecisionRespond(decision_id, option_id, text, actor, target_bot_id) => {
       assert_eq(decision_id, "dec_2")
       assert_eq(option_id, "allow_once")
       assert_eq(text, "")
       assert_eq(actor, "owner")
+      assert_eq(target_bot_id, "")
     }
     _ => fail("expected DecisionRespond")
   }

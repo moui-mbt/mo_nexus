@@ -357,8 +357,9 @@ test "opening a Chat loads messages and appends chat.read cursor without duplica
     _ => fail("expected initial chat.messages")
   }
   match open_commands[1] {
-    ChatRead(chat_id, cursor, routine) => {
+    ChatRead(chat_id, session_id, cursor, routine) => {
       assert_eq(chat_id, "chat_a")
+      assert_eq(session_id, "asn_chat_a")
       assert_eq(cursor, 0L)
       assert_false(routine)
     }
@@ -1159,9 +1160,10 @@ test "composer sends to the selected Chat and stops its AgentSession" {
   assert_eq(sent.agent.input, "")
   assert_eq(send_commands.length(), 1)
   match send_commands[0] {
-    ChatSend(chat_id, text) => {
+    ChatSend(chat_id, text, recipient_bot_id) => {
       assert_eq(chat_id, "chat_a")
       assert_eq(text, "ship it")
+      assert_eq(recipient_bot_id, "")
     }
     _ => fail("expected chat.send")
   }
@@ -1227,9 +1229,10 @@ test "sending from an inactive chat starts the Agent and then sends the queued p
   assert_eq(replied.chat_session_state, @contracts.AGENT_SESSION_STATE_ACTIVE)
   assert_eq(send_commands.length(), 5)
   match send_commands[4] {
-    ChatSend(chat_id, text) => {
+    ChatSend(chat_id, text, recipient_bot_id) => {
       assert_eq(chat_id, "chat_a")
       assert_eq(text, "ship it")
+      assert_eq(recipient_bot_id, "")
     }
     _ => fail("expected the queued chat.send after the session starts")
   }
@@ -1547,8 +1550,9 @@ test "ChatAgentSwitched projects the new Agent session and drains the boundary" 
   assert_eq(switched.chats[0].agent_state, @contracts.AGENT_SESSION_STATE_ACTIVE)
   assert_eq(commands.length(), 5)
   match commands[0] {
-    ChatRead(chat_id, cursor, false) => {
+    ChatRead(chat_id, session_id, cursor, false) => {
       assert_eq(chat_id, "chat_a")
+      assert_eq(session_id, "asn_chat_a_next")
       assert_eq(cursor, 0L)
     }
     _ => fail("expected chat.read from cursor 0 after the handoff")
@@ -2921,8 +2925,9 @@ test "a revoked Chat projects its ended session and resolves its Decision to the
   // commands are the transcript page, the read, and the Bot Agent list.
   assert_eq(open_commands.length(), 3)
   match open_commands[1] {
-    ChatRead(chat_id, cursor, routine) => {
+    ChatRead(chat_id, session_id, cursor, routine) => {
       assert_eq(chat_id, "chat_a")
+      assert_eq(session_id, "asn_chat_a")
       assert_eq(cursor, 0L)
       assert_false(routine)
     }

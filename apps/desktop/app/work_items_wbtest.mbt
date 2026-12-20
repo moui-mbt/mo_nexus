@@ -217,11 +217,12 @@ test "answering from a row sends the option and no text" {
   let (next, commands) = update_full(model, WorkAnswer("dec_1", "allow_once"))
   assert_eq(commands.length(), 2)
   match commands[0] {
-    DecisionRespond(decision_id, option_id, text, actor) => {
+    DecisionRespond(decision_id, option_id, text, actor, target_bot_id) => {
       assert_eq(decision_id, "dec_1")
       assert_eq(option_id, "allow_once")
       assert_eq(text, "")
       assert_eq(actor, "owner")
+      assert_eq(target_bot_id, "")
     }
     _ => fail("expected DecisionRespond")
   }

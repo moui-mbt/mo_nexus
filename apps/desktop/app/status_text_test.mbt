@@ -79,6 +79,10 @@ test "revocation Decisions and terminal session reasons translate" {
     "Regrant access",
   )
   assert_eq(
+    decision_option_label_in("add_participant", "", English),
+    "Add authorized participant",
+  )
+  assert_eq(
     session_end_reason_label_in(
       @contracts.AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED,
       English,

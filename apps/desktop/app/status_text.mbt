@@ -23,6 +23,7 @@ pub fn status_label_in(status : String, lang : Lang) -> String {
     "expired" => tr(lang, "Expired", "已过期")
     "disabled" => tr(lang, "Disabled", "已停用")
     "active" => tr(lang, "Active", "活跃")
+    "removed" => tr(lang, "Removed", "已移除")
     "starting" => tr(lang, "Starting", "启动中")
     "idle" => tr(lang, "Idle", "空闲")
     "stopped" => tr(lang, "Stopped", "已停止")
@@ -72,6 +73,8 @@ pub fn session_end_reason_label_in(reason : String, lang : Lang) -> String {
       tr(lang, "Project access revoked", "项目访问已撤销")
     @contracts.AGENT_SESSION_END_REASON_CHAT_ARCHIVED =>
       tr(lang, "Chat archived", "对话已归档")
+    @contracts.AGENT_SESSION_END_REASON_PARTICIPANT_REMOVED =>
+      tr(lang, "Participant removed", "参与者已移除")
     @contracts.AGENT_SESSION_END_REASON_AGENT_SWITCH =>
       tr(lang, "Agent switched", "已切换智能体")
     @contracts.AGENT_SESSION_END_REASON_HOST_RESTART =>
@@ -171,7 +174,31 @@ pub fn decision_option_label_in(
   lang : Lang,
 ) -> String {
   if lang == English {
-    return if name.trim() == "" { option_id } else { name }
+    if name.trim() != "" {
+      return name
+    }
+    // Answered Decision records carry option_id without the option's display
+    // name. Keep the card meta readable in English instead of printing the
+    // raw wire token.
+    return match option_id {
+      "allow" | "allow_once" | "allow_always" => "Allow"
+      "reject" | "reject_once" | "reject_always" => "Reject"
+      "approve" => "Approve"
+      "request_changes" => "Request changes"
+      "retry" => "Retry"
+      "cancel" => "Cancel"
+      "acknowledge" => "Acknowledge"
+      "accept" => "Accept"
+      "deny" => "Deny"
+      "waive" => "Waive"
+      "fail" => "Fail"
+      "yes" => "Yes"
+      "no" => "No"
+      "regrant" => "Regrant access"
+      "add_participant" => "Add authorized participant"
+      "archive_chat" => "Archive Chat"
+      _ => option_id
+    }
   }
   match option_id {
     "allow" | "allow_once" | "allow_always" => "允许"

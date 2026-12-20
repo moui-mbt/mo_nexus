@@ -480,7 +480,8 @@ fn desk_composer_height(model : Model) -> Double {
   let feedback = model.chat_error != "" ||
     model.chat_notice != "" ||
     selected_chat_archived(model) ||
-    selected_chat_access_revoked(model)
+    selected_chat_access_revoked(model) ||
+    selected_chat_recipient_needs_start(model)
   137.0 + (if feedback { 16.0 } else { 0.0 })
 }
 
@@ -526,7 +527,8 @@ fn desk_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
   } else {
     tools.push(ui_mono(tr(model.lang, "↵ send", "↵ 发送"), 8.5))
   }
-  tools.push(workroom_send_button(disabled=switching || blocked))
+  let needs_start = selected_chat_recipient_needs_start(model)
+  tools.push(workroom_send_button(disabled=switching || blocked || needs_start))
   let feedback : Array[@moui.View[Msg]] = []
   if model.chat_error != "" {
     feedback.push(
@@ -579,6 +581,17 @@ fn desk_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
           inner,
           9.5,
         ),
+        width=inner,
+        align=@core.TextAlign::TextStart,
+        wrap=false,
+      )
+      .font(ui_font(9.5, 500))
+      .foreground(ui_warning()),
+    )
+  } else if needs_start {
+    feedback.push(
+      @views.text(
+        ui_truncate(recipient_start_session_hint(model.lang), inner, 9.5),
         width=inner,
         align=@core.TextAlign::TextStart,
         wrap=false,

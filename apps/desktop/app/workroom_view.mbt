@@ -51,7 +51,8 @@ fn workroom_composer_height(model : Model) -> Double {
   let has_feedback = model.chat_error != "" ||
     model.chat_notice != "" ||
     selected_chat_archived(model) ||
-    selected_chat_access_revoked(model)
+    selected_chat_access_revoked(model) ||
+    selected_chat_recipient_needs_start(model)
   workroom_composer_base_height +
   (if has_feedback { workroom_composer_feedback_height } else { 0.0 })
 }
@@ -290,29 +291,179 @@ fn ui_task_step_pill(label : String, state : String) -> @moui.View[Msg] {
 }
 
 ///|
-fn workroom_bot_items(model : Model) -> Array[@views.MenuItem[Msg]] {
+/// Active Bot participants a multi-Bot Chat recipient selector may address.
+/// Legacy single-participant payloads synthesize one state, but the selector is
+/// hidden for that case and sends through the legacy default instead.
+fn workroom_recipient_items(model : Model) -> Array[@views.MenuItem[Msg]] {
   let items : Array[@views.MenuItem[Msg]] = []
-  if model.bots.is_empty() {
-    let bot = active_bot_identity(model)
-    items.push(
-      @views.MenuItem::new(
-        id=bot.id,
-        label=bot.name,
-        message=SelectComposerBot(bot.id),
-      ),
-    )
-  } else {
-    for record in model.bots {
-      items.push(
-        @views.MenuItem::new(
-          id=record.id,
-          label=bot_name(record),
-          message=SelectComposerBot(record.id),
-        ),
-      )
-    }
+  match chat_detail_by_id(model.chat_details, model.selected_chat) {
+    Some(detail) =>
+      for state in chat_active_participant_states(detail) {
+        let bot_id = state.participant.bot_id
+        items.push(
+          @views.MenuItem::new(
+            id=bot_id,
+            label=decision_target_bot_label(model, bot_id),
+            message=SelectChatRecipient(bot_id),
+          ),
+        )
+      }
+    None =>
+      match chat_by_id(model.chats, model.selected_chat) {
+        Some(chat) =>
+          for bot_id in chat.participants {
+            items.push(
+              @views.MenuItem::new(
+                id=bot_id,
+                label=decision_target_bot_label(model, bot_id),
+                message=SelectChatRecipient(bot_id),
+              ),
+            )
+          }
+        None => ()
+      }
   }
   items
+}
+
+///|
+/// Compact participant + AgentSession state for the details rail. Status labels
+/// are short so the 200pt role line never risks a wrap-edge clip.
+fn participant_state_display_label(
+  model : Model,
+  state : @contracts.ChatParticipantState,
+) -> String {
+  let participant_label = status_label_in(state.participant.state, model.lang)
+  let session_state = participant_state_state(state)
+  let reason = participant_state_end_reason(state)
+  let reason_label = session_end_reason_label_in(reason, model.lang)
+  let active_participant = state.participant.state ==
+    @contracts.PARTICIPANT_STATE_ACTIVE
+  if !active_participant && session_state != "" {
+    // Removed participants show why their session ended instead of a bare
+    // "Ended"; explicit participant removal is already named by "Removed".
+    return if reason == @contracts.AGENT_SESSION_END_REASON_PARTICIPANT_REMOVED {
+      tr(model.lang, "Removed · Session ended", "已移除 · 会话已结束")
+    } else if reason_label != "" && participant_label != "" {
+      participant_label + " · " + reason_label
+    } else {
+      let base = if session_state == "" {
+        tr(model.lang, "No AgentSession", "无智能体会话")
+      } else {
+        status_label_in(session_state, model.lang)
+      }
+      if participant_label == "" {
+        base
+      } else {
+        participant_label + " · " + base
+      }
+    }
+  }
+  let session_label = if session_state == "" {
+    tr(model.lang, "No AgentSession", "无智能体会话")
+  } else if session_state == @contracts.AGENT_SESSION_STATE_ACTIVE {
+    tr(model.lang, "Session active", "会话活跃")
+  } else {
+    let base = status_label_in(session_state, model.lang)
+    if reason_label == "" {
+      base
+    } else {
+      base + " · " + reason_label
+    }
+  }
+  if participant_label == "" {
+    session_label
+  } else {
+    participant_label + " · " + session_label
+  }
+}
+
+///|
+fn selected_recipient_label(model : Model, fallback : String) -> String {
+  let recipient = selected_chat_recipient_bot(model)
+  if recipient == "" {
+    fallback
+  } else {
+    match bot_by_id(model.bots, recipient) {
+      Some(record) => bot_name(record)
+      None => fallback
+    }
+  }
+}
+
+///|
+/// Bot name for an assistant transcript entry, resolved by its AgentSession id
+/// through the Chat participant states. A legacy entry with no matching session
+/// keeps the header Bot fallback name.
+fn chat_message_bot_label(
+  model : Model,
+  message : @contracts.ChatMessage,
+  fallback : String,
+) -> String {
+  if message.agent_session_id != "" {
+    match chat_detail_by_id(model.chat_details, model.chat_messages_chat) {
+      Some(detail) =>
+        for state in chat_participant_states(detail) {
+          let active_match = match state.active_agent_session {
+            Some(session) => session.id == message.agent_session_id
+            None => false
+          }
+          let latest_match = match state.latest_agent_session {
+            Some(session) => session.id == message.agent_session_id
+            None => false
+          }
+          if active_match || latest_match {
+            return decision_target_bot_label(model, state.participant.bot_id)
+          }
+        }
+      None => ()
+    }
+  }
+  fallback
+}
+
+///|
+fn workroom_participant_members(
+  model : Model,
+  chat_id : String,
+) -> Array[@moui.View[Msg]] {
+  let rows : Array[@moui.View[Msg]] = []
+  match chat_detail_by_id(model.chat_details, chat_id) {
+    Some(detail) =>
+      for state in chat_participant_states(detail) {
+        let bot_id = state.participant.bot_id
+        let current = bot_id == selected_chat_recipient_bot(model) &&
+          state.participant.state == @contracts.PARTICIPANT_STATE_ACTIVE
+        rows.push(
+          detail_member(
+            decision_target_bot_label(model, bot_id),
+            participant_state_display_label(model, state),
+            current,
+            msg=OpenBotDetail(bot_id),
+          ),
+        )
+      }
+    None =>
+      match chat_by_id(model.chats, chat_id) {
+        Some(chat) =>
+          for bot_id in chat.participants {
+            rows.push(
+              detail_member(
+                decision_target_bot_label(model, bot_id),
+                tr(
+                  model.lang,
+                  "Active · session not loaded",
+                  "活跃 · 会话未加载",
+                ),
+                bot_id == selected_chat_recipient_bot(model),
+                msg=OpenBotDetail(bot_id),
+              ),
+            )
+          }
+        None => ()
+      }
+  }
+  rows
 }
 
 ///|
@@ -598,6 +749,7 @@ fn workroom_user_entry(
   model : Model,
   prompt : String,
   when : String,
+  recipient~ : String = "",
 ) -> @moui.View[Msg] {
   let body = @views.text(
       prompt,
@@ -620,7 +772,12 @@ fn workroom_user_entry(
               .font(ui_font(11.0, 620))
               .foreground(ui_text_color()),
               @views.text(
-                tr(model.lang, "started the work", "发起工作"),
+                tr(model.lang, "started the work", "发起工作") +
+                (if recipient == "" {
+                  ""
+                } else {
+                  tr(model.lang, " to ", "，发给 ") + recipient
+                }),
                 align=@core.TextAlign::TextStart,
               )
               .font(ui_font(9.5, 400))
@@ -1003,7 +1160,16 @@ fn workroom_chat_message_entry(
 ) -> @moui.View[Msg] {
   let when = workroom_clock(message.created_at)
   if message.role == @contracts.CHAT_MESSAGE_ROLE_USER {
-    workroom_user_entry(model, message.body, when)
+    let recipient = if message.recipient_bot_id == "" {
+      ""
+    } else {
+      ui_truncate(
+        decision_target_bot_label(model, message.recipient_bot_id),
+        110.0,
+        9.5,
+      )
+    }
+    workroom_user_entry(model, message.body, when, recipient~)
   } else if message.role == @contracts.CHAT_MESSAGE_ROLE_ASSISTANT {
     let thinking = if show_thinking {
       workroom_thinking_block(model)
@@ -1014,7 +1180,7 @@ fn workroom_chat_message_entry(
       model.chat_reveal_count >= message.body.char_length()
     workroom_assistant_body_entry(
       model,
-      bot.name,
+      chat_message_bot_label(model, message, bot.name),
       chat_visible_body(model, message.id, message.body),
       when,
       false,
@@ -1450,7 +1616,7 @@ fn workroom_thread(
         entries.push(
           workroom_assistant_body_entry(
             model,
-            bot.name,
+            selected_recipient_label(model, bot.name),
             chat_visible_body(
               model,
               chat_reveal_live_key(model.chat_messages_chat),
@@ -1493,6 +1659,12 @@ fn workroom_thread(
           "The previous runtime was interrupted; its records were kept. Start an Agent session to continue in this same Chat.",
           "上一次运行时已中断，记录已保留。启动智能体会话即可在此 Chat 继续。",
         )
+      } else if selected_chat_recipient_needs_start(model) {
+        tr(
+          model.lang,
+          "Selected recipient Bot has no active session here. Start its session before replying.",
+          "所选接收 Bot 在此对话中没有活动会话。请先启动其会话再回复。",
+        )
       } else {
         tr(
           model.lang,
@@ -1526,6 +1698,12 @@ fn workroom_thread(
                     model.lang,
                     "Continue Agent session",
                     "继续智能体会话",
+                  )
+                } else if selected_chat_recipient_needs_start(model) {
+                  tr(
+                    model.lang,
+                    "Start recipient session",
+                    "启动接收者会话",
                   )
                 } else {
                   tr(
@@ -2022,30 +2200,47 @@ fn workroom_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
   if desk_is_open(model) {
     return desk_composer(model, bot)
   }
-  let bot_items = workroom_bot_items(model)
   let switching = chat_agent_switching(model)
   let archived = selected_chat_archived(model)
   let revoked = selected_chat_access_revoked(model)
   let blocked = archived || revoked
-  // Three context pickers share the row evenly so long Bot/Agent names keep
-  // readable labels. The 16pt gutter keeps Reply and Agent visibly apart.
+  let existing_chat = model.selected_chat != ""
+  // ADR-0024 §6: a single-participant Chat keeps the legacy default send and
+  // hides the recipient selector; only a multi-active Chat shows one.
+  let show_recipient = !existing_chat || selected_chat_multi_active(model)
+  let recipient_bot = if existing_chat {
+    selected_chat_recipient_bot(model)
+  } else {
+    bot.id
+  }
+  let needs_start = selected_chat_recipient_needs_start(model)
+  // Context pickers share the row evenly so long Bot/Agent names keep readable
+  // labels. The 16pt gutter keeps adjacent pickers visibly apart.
   let meta_gap = 16.0
-  let meta_field_width = ((workroom_inner_width() - 2.0 * meta_gap) / 3.0)
-    .max(96.0)
-  let meta : Array[@moui.View[Msg]] = [
-    ui_select_field(
-      tr(model.lang, "Reply", "回复"),
-      bot_items,
-      bot.id,
-      model.composer_bot_picker_open,
-      fn(open) { ComposerBotPicker(open) },
-      tr(model.lang, "Select a Bot", "选择 Bot"),
-      meta_field_width,
-      disabled=switching || blocked,
-    ),
+  let meta_field_count = if show_recipient { 3.0 } else { 2.0 }
+  let meta_field_width = ((workroom_inner_width() -
+    (meta_field_count - 1.0) * meta_gap) / meta_field_count).max(96.0)
+  let meta : Array[@moui.View[Msg]] = []
+  if show_recipient {
+    meta.push(
+      ui_select_field(
+        tr(model.lang, "Recipient", "接收 Bot"),
+        workroom_recipient_items(model),
+        recipient_bot,
+        model.composer_bot_picker_open,
+        fn(open) { ComposerBotPicker(open) },
+        tr(model.lang, "Select a participant", "选择参与者"),
+        meta_field_width,
+        disabled=switching || blocked,
+      ),
+    )
+  }
+  meta.push(
     ui_select_field(
       tr(model.lang, "Agent", "智能体"),
-      chat_agent_menu_items(model, bot.id, fn(value) { ComposerAgent(value) }),
+      chat_agent_menu_items(model, recipient_bot, fn(value) {
+        ComposerAgent(value)
+      }),
       composer_agent_id(model),
       model.composer_agent_picker_open,
       fn(open) { ComposerAgentPicker(open) },
@@ -2053,11 +2248,11 @@ fn workroom_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
         tr(model.lang, "Loading Bots...", "正在加载 Bot...")
       } else if model.bots.is_empty() {
         tr(model.lang, "Create a Bot first", "请先创建 Bot")
-      } else if !bot_projection_exists(model, bot.id) {
+      } else if !bot_projection_exists(model, recipient_bot) {
         tr(model.lang, "Select a Bot first", "请先选择 Bot")
-      } else if !bot_agents_loaded_for(model, bot.id) {
+      } else if !bot_agents_loaded_for(model, recipient_bot) {
         tr(model.lang, "Loading Agents...", "正在加载智能体...")
-      } else if !bot_has_selectable_agents(model, bot.id) {
+      } else if !bot_has_selectable_agents(model, recipient_bot) {
         tr(model.lang, "No Agents yet", "还没有 Agent")
       } else {
         tr(model.lang, "Select an Agent", "选择智能体")
@@ -2065,6 +2260,8 @@ fn workroom_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
       meta_field_width,
       disabled=switching || blocked,
     ),
+  )
+  meta.push(
     ui_select_field(
       tr(model.lang, "Project", "项目"),
       workspace_menu_items(model, fn(value) { AgentWorkspaceSelect(value) }),
@@ -2075,7 +2272,7 @@ fn workroom_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
       meta_field_width,
       disabled=switching || blocked,
     ),
-  ]
+  )
   let tools : Array[@moui.View[Msg]] = [
     workroom_tool("paperclip", SelectManageTab(ManageProjects)),
     workroom_tool("terminal", ProjectTerminalFocus),
@@ -2142,7 +2339,7 @@ fn workroom_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
   } else {
     tools.push(ui_mono(tr(model.lang, "↵ send", "↵ 发送"), 8.5))
   }
-  tools.push(workroom_send_button(disabled=switching || blocked))
+  tools.push(workroom_send_button(disabled=switching || blocked || needs_start))
   let feedback : Array[@moui.View[Msg]] = []
   if model.chat_error != "" {
     feedback.push(
@@ -2192,6 +2389,21 @@ fn workroom_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
               "项目访问已撤销，在所有者处理该决策前无法继续回复。",
             )
           },
+          workroom_inner_width(),
+          9.5,
+        ),
+        width=workroom_inner_width(),
+        align=@core.TextAlign::TextStart,
+        wrap=false,
+      )
+      .font(ui_font(9.5, 500))
+      .foreground(ui_warning()),
+    )
+  } else if needs_start {
+    feedback.push(
+      @views.text(
+        ui_truncate(
+          recipient_start_session_hint(model.lang),
           workroom_inner_width(),
           9.5,
         ),
@@ -2335,7 +2547,7 @@ fn detail_member(
       @views.column(
         [
           @views.text(
-            name,
+            ui_truncate(name, 196.0, 9.5),
             width=200.0,
             align=@core.TextAlign::TextStart,
             wrap=false,
@@ -2343,7 +2555,7 @@ fn detail_member(
           .font(ui_font(9.5, 570))
           .foreground(ui_text_color()),
           @views.text(
-            role,
+            ui_truncate(role, 196.0, 8.5),
             width=200.0,
             align=@core.TextAlign::TextStart,
             wrap=false,
@@ -2522,6 +2734,83 @@ fn file_extension(name : String) -> String {
 }
 
 ///|
+fn executor_agent_label(agent : @contracts.AgentRecord) -> String {
+  let software = agent.runtime_binding.software_id
+  agent.name +
+  (if software == "" {
+    ""
+  } else {
+    " · " + software
+  })
+}
+
+///|
+fn legacy_workroom_executor_label(
+  model : Model,
+  chat : ChatIdentity?,
+) -> String {
+  match chat {
+    Some(record) =>
+      if record.is_fallback || record.agent_name == "" {
+        agent_name_for(model, model.agent.agent_id) +
+        (if model.agent.mode == "" { "" } else { " · " + model.agent.mode })
+      } else {
+        record.agent_name +
+        (if record.software_id == "" {
+          ""
+        } else {
+          " · " + record.software_id
+        })
+      }
+    None =>
+      agent_name_for(model, model.agent.agent_id) +
+      (if model.agent.mode == "" { "" } else { " · " + model.agent.mode })
+  }
+}
+
+///|
+/// Executor shown in the details rail. A multi-Bot Chat resolves the Agent of
+/// the selected recipient's participant state instead of the Chat summary,
+/// which may name another Bot (ADR-0024 §6). A recipient that has not started
+/// a session yet uses its chosen Agent when one is available and otherwise says
+/// no Agent is bound rather than borrowing the Chat's primary Bot.
+fn workroom_executor_label(
+  model : Model,
+  chat : ChatIdentity?,
+) -> String {
+  let recipient = if model.selected_chat != "" {
+    selected_chat_recipient_bot(model)
+  } else {
+    ""
+  }
+  match chat_detail_by_id(model.chat_details, model.selected_chat) {
+    Some(detail) =>
+      match participant_state_for_bot(detail, recipient) {
+        Some(state) =>
+          match state.agent {
+            Some(agent) if agent.name.trim() != "" =>
+              executor_agent_label(agent)
+            _ => {
+              let chosen = composer_agent_id(model)
+              match agent_record_by_id(model.bot_agents, chosen) {
+                Some(agent) if agent.name.trim() != "" =>
+                  executor_agent_label(agent)
+                _ =>
+                  if selected_chat_multi_active(model) {
+                    tr(model.lang, "No Agent bound", "未绑定 Agent")
+                  } else {
+                    legacy_workroom_executor_label(model, chat)
+                  }
+              }
+            }
+          }
+        None => legacy_workroom_executor_label(model, chat)
+      }
+    None => legacy_workroom_executor_label(model, chat)
+  }
+}
+
+///|
 fn workroom_detail_rail(
   model : Model,
   chat : ChatIdentity?,
@@ -2552,23 +2841,7 @@ fn workroom_detail_rail(
       }
     None => ()
   }
-  let executor = match chat {
-    Some(record) =>
-      if record.is_fallback || record.agent_name == "" {
-        agent_name_for(model, model.agent.agent_id) +
-        (if model.agent.mode == "" { "" } else { " · " + model.agent.mode })
-      } else {
-        record.agent_name +
-        (if record.software_id == "" {
-          ""
-        } else {
-          " · " + record.software_id
-        })
-      }
-    None =>
-      agent_name_for(model, model.agent.agent_id) +
-      (if model.agent.mode == "" { "" } else { " · " + model.agent.mode })
-  }
+  let executor = workroom_executor_label(model, chat)
   let session_id = match model.agent.session {
     Some(record) => record.id
     None => ""
@@ -2847,9 +3120,20 @@ fn workroom_detail_rail(
     ).frame(width=250.0),
     bottom=11.0,
   )
-  let participants_section = @views.column(
-    [
-      detail_label(tr(model.lang, "Participants", "参与者")),
+  let participant_chat_id = if model.selected_chat != "" {
+    model.selected_chat
+  } else {
+    match chat {
+      Some(record) => record.id
+      None => ""
+    }
+  }
+  let participant_rows = workroom_participant_members(model, participant_chat_id)
+  let participant_children : Array[@moui.View[Msg]] = [
+    detail_label(tr(model.lang, "Participants", "参与者")),
+  ]
+  if participant_rows.is_empty() {
+    participant_children.push(
       detail_member(
         bot.name,
         if bot.status == "" {
@@ -2860,12 +3144,21 @@ fn workroom_detail_rail(
         true,
         msg=OpenBotDetail(bot.id),
       ),
-      detail_member(
-        tr(model.lang, "Owner", "所有者"),
-        tr(model.lang, "decisions · approval", "决策 · 审批"),
-        false,
-      ),
-    ],
+    )
+  } else {
+    for row in participant_rows {
+      participant_children.push(row)
+    }
+  }
+  participant_children.push(
+    detail_member(
+      tr(model.lang, "Owner", "所有者"),
+      tr(model.lang, "decisions · approval", "决策 · 审批"),
+      false,
+    ),
+  )
+  let participants_section = @views.column(
+    participant_children,
     spacing=0.0,
     align=@style.CrossAlign::Start,
   ).frame(width=250.0)

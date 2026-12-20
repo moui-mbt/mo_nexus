@@ -305,8 +305,9 @@ test "the wizard closes once the first conversation has started" {
   let mut sent = ""
   for command in commands {
     match command {
-      ChatSend(chat_id, prompt) => {
+      ChatSend(chat_id, prompt, recipient_bot_id) => {
         assert_eq(chat_id, "cht_scout")
+        assert_eq(recipient_bot_id, "")
         sent = prompt
       }
       _ => ()

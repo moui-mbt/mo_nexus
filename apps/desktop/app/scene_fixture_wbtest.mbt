@@ -16,6 +16,7 @@ fn scene_fixture_env_off() -> Unit {
     "MONEXUS_SCENE_BOTS",
     "MONEXUS_SCENE_TEAM",
     "MONEXUS_SCENE_CHAT",
+    "MONEXUS_SCENE_CHAT_MULTIBOT",
     "MONEXUS_SCENE_CHAT_SWITCH",
     "MONEXUS_SCENE_CHAT_REVOCATION",
     "MONEXUS_SCENE_WORK",
@@ -144,6 +145,132 @@ test "the chat scene settles its project and Git review projections" {
   assert_false(scene_fixture_has_loading_placeholder(harness))
   assert_true(harness.has_text("Ship the 0.1.0 desktop build"))
   assert_true(harness.has_text("branch main"))
+  // The single-Bot scene keeps its legacy baseline: no recipient selector and
+  // no recipient name on owner transcript entries.
+  assert_false(harness.has_text("Recipient"))
+  assert_false(harness.has_text("接收 Bot"))
+  assert_true(harness.has_text("started the work"))
+  assert_false(harness.has_text("started the work to "))
+  assert_true(wb_has_contains(harness, "Active · Session active"))
+}
+
+///|
+test "the multi-Bot chat scene shows participant states, recipient selector and routed labels" {
+  scene_fixture_env_off()
+  @env.set_env_var("MONEXUS_SCENE_CHAT", "demo")
+  @env.set_env_var("MONEXUS_SCENE_CHAT_MULTIBOT", "demo")
+  @env.set_env_var("MONEXUS_SCENE_PAGE", "Workroom")
+  defer @env.unset_env_var("MONEXUS_SCENE_CHAT")
+  defer @env.unset_env_var("MONEXUS_SCENE_CHAT_MULTIBOT")
+  defer @env.unset_env_var("MONEXUS_SCENE_PAGE")
+  let model = Model::new()
+  assert_true(model.page == Workroom)
+  assert_eq(model.selected_chat, "cht_scene_chat")
+  assert_true(selected_chat_multi_active(model))
+  assert_eq(selected_chat_recipient_bot(model), "bot_scene_builder")
+  assert_eq(
+    model.chat_session_state,
+    @contracts.AGENT_SESSION_STATE_WAITING,
+  )
+  assert_eq(composer_agent_id(model), "agn_scene_builder")
+  // The rail executor follows the selected recipient's participant state, not
+  // the Chat summary's legacy Agent (ADR-0024 §6).
+  assert_eq(
+    workroom_executor_label(model, active_chat_identity(model)),
+    "Builder · reviewer · claude-code",
+  )
+  assert_false(model.chat_git_status_loading)
+  assert_false(model.chat_git_diff_loading)
+  assert_eq(model.chat_git_status_text, scene_git_status_text())
+  assert_eq(model.chat_git_diff_text, scene_git_diff_text())
+  match chat_detail_by_id(model.chat_details, "cht_scene_chat") {
+    Some(detail) => {
+      assert_eq(detail.participants.length(), 2)
+      assert_eq(detail.participant_states.length(), 2)
+      match detail.participant_states[0].active_agent_session {
+        Some(session) =>
+          assert_eq(session.state, @contracts.AGENT_SESSION_STATE_ACTIVE)
+        None => fail("scene participant A lost its active session")
+      }
+      match detail.participant_states[1].active_agent_session {
+        Some(session) =>
+          assert_eq(session.state, @contracts.AGENT_SESSION_STATE_WAITING)
+        None => fail("scene participant B lost its waiting session")
+      }
+    }
+    None => fail("multi-Bot scene lost its Chat detail")
+  }
+  let harness = work_test_harness(model)
+  assert_false(scene_fixture_has_loading_placeholder(harness))
+  assert_true(harness.has_text("Recipient"))
+  assert_true(harness.has_text("Builder"))
+  assert_true(wb_has_contains(harness, "Active · Session active"))
+  assert_true(wb_has_contains(harness, "Active · Waiting"))
+  assert_true(harness.has_text("started the work to Research"))
+  assert_true(harness.has_text("started the work to Builder"))
+  assert_eq(model.chat_messages.length(), 4)
+  match mb_message_by_id(model.chat_messages, "msg_scene_assistant_builder") {
+    Some(message) =>
+      assert_eq(chat_message_bot_label(model, message, "fallback"), "Builder")
+    None => fail("multi-Bot scene lost assistant message B")
+  }
+  let zh = update(model, SetLanguage(Chinese))
+  let zh_harness = work_test_harness(zh)
+  assert_true(zh_harness.has_text("接收 Bot"))
+  assert_true(zh_harness.has_text("Builder"))
+  assert_true(wb_has_contains(zh_harness, "活跃 · 会话活跃"))
+  assert_true(wb_has_contains(zh_harness, "活跃 · 等待中"))
+  assert_true(zh_harness.has_text("发起工作，发给 Research"))
+  assert_true(zh_harness.has_text("发起工作，发给 Builder"))
+}
+
+///|
+test "the multi-Bot no-session scene hints start and disables sending" {
+  scene_fixture_env_off()
+  @env.set_env_var("MONEXUS_SCENE_CHAT", "demo")
+  @env.set_env_var("MONEXUS_SCENE_CHAT_MULTIBOT", "no-session")
+  @env.set_env_var("MONEXUS_SCENE_PAGE", "Workroom")
+  defer @env.unset_env_var("MONEXUS_SCENE_CHAT")
+  defer @env.unset_env_var("MONEXUS_SCENE_CHAT_MULTIBOT")
+  defer @env.unset_env_var("MONEXUS_SCENE_PAGE")
+  let model = Model::new()
+  assert_eq(model.selected_chat, "cht_scene_chat")
+  assert_true(selected_chat_multi_active(model))
+  assert_eq(selected_chat_recipient_bot(model), "bot_scene_builder")
+  assert_eq(model.chat_session_state, "")
+  assert_true(selected_chat_recipient_needs_start(model))
+  assert_eq(composer_agent_id(model), "agn_scene_builder")
+  // The no-session recipient's rail executor still names Builder's Agent, not
+  // the legacy primary Agent the old Chat summary pointed at.
+  assert_eq(
+    workroom_executor_label(model, active_chat_identity(model)),
+    "Builder · reviewer · claude-code",
+  )
+  assert_eq(model.chat_messages.length(), 3)
+  match chat_detail_by_id(model.chat_details, "cht_scene_chat") {
+    Some(detail) =>
+      match detail.participant_states[1].active_agent_session {
+        None => assert_true(detail.participant_states[1].latest_agent_session is None)
+        Some(_) => fail("no-session scene invented a participant B session")
+      }
+    None => fail("no-session scene lost its Chat detail")
+  }
+  let harness = work_test_harness(model)
+  assert_false(scene_fixture_has_loading_placeholder(harness))
+  assert_true(wb_has_contains(harness, recipient_start_session_hint(English)))
+  assert_true(harness.has_text("Start session"))
+  assert_true(harness.has_text("Start recipient session"))
+  assert_true(harness.has_text("started the work to Builder"))
+  let drafted = update(model, AgentInputDraft("blocked until start"))
+  let (blocked, commands) = update_full(drafted, ComposerSend)
+  assert_eq(commands.length(), 0)
+  assert_true(blocked.chat_notice.contains("no active session"))
+  let zh = update(model, SetLanguage(Chinese))
+  let zh_harness = work_test_harness(zh)
+  assert_true(wb_has_contains(zh_harness, recipient_start_session_hint(Chinese)))
+  assert_true(zh_harness.has_text("启动会话"))
+  assert_true(zh_harness.has_text("启动接收者会话"))
+  assert_true(zh_harness.has_text("发起工作，发给 Builder"))
 }
 
 ///|

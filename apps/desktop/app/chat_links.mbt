@@ -13,6 +13,18 @@ fn canonical_session_for_runtime(model : Model, runtime_id : String) -> String {
     return ""
   }
   for detail in model.chat_details {
+    for state in chat_participant_states(detail) {
+      match state.active_agent_session {
+        Some(session) if session.runtime_session_id == runtime_id =>
+          return session.id
+        _ => ()
+      }
+      match state.latest_agent_session {
+        Some(session) if session.runtime_session_id == runtime_id =>
+          return session.id
+        _ => ()
+      }
+    }
     match detail.active_agent_session {
       Some(session) if session.runtime_session_id == runtime_id =>
         return session.id
@@ -35,15 +47,30 @@ fn chat_for_runtime_session(model : Model, runtime_id : String) -> ChatProjectio
     return None
   }
   for detail in model.chat_details {
-    let matches_active = match detail.active_agent_session {
-      Some(session) => session.runtime_session_id == runtime_id
-      None => false
+    let mut matched = false
+    for state in chat_participant_states(detail) {
+      match state.active_agent_session {
+        Some(session) if session.runtime_session_id == runtime_id =>
+          matched = true
+        _ => ()
+      }
+      match state.latest_agent_session {
+        Some(session) if session.runtime_session_id == runtime_id =>
+          matched = true
+        _ => ()
+      }
     }
-    let matches_latest = match detail.latest_agent_session {
-      Some(session) => session.runtime_session_id == runtime_id
-      None => false
+    match detail.active_agent_session {
+      Some(session) if session.runtime_session_id == runtime_id =>
+        matched = true
+      _ => ()
     }
-    if matches_active || matches_latest {
+    match detail.latest_agent_session {
+      Some(session) if session.runtime_session_id == runtime_id =>
+        matched = true
+      _ => ()
+    }
+    if matched {
       return Some(chat_projection_from_detail(detail))
     }
   }
@@ -66,9 +93,9 @@ fn chat_title_for_id(model : Model, chat_id : String) -> String {
 }
 
 ///|
-/// Canonical AgentSession for a Chat link. A Chat detail's active/latest
-/// session wins over the projection's copy when the detail is loaded; a
-/// supplied session id is never rewritten.
+/// Canonical AgentSession for a Chat link. A loaded Chat detail's primary
+/// session (participant-derived for multi-Bot Chats, ADR-0024 §6) wins over the
+/// projection's copy; a supplied session id is never rewritten.
 fn chat_link_session(
   model : Model,
   chat_id : String,
@@ -80,7 +107,7 @@ fn chat_link_session(
   if chat_id != "" {
     match chat_detail_by_id(model.chat_details, chat_id) {
       Some(detail) => {
-        let id = detail_session_id(detail)
+        let id = chat_projection_from_detail(detail).agent_session_id
         if id != "" {
           return id
         }
@@ -102,6 +129,16 @@ fn chat_session_state_for(model : Model, session_id : String) -> String {
     return ""
   }
   for detail in model.chat_details {
+    for state in chat_participant_states(detail) {
+      match state.active_agent_session {
+        Some(session) if session.id == session_id => return session.state
+        _ => ()
+      }
+      match state.latest_agent_session {
+        Some(session) if session.id == session_id => return session.state
+        _ => ()
+      }
+    }
     match detail.active_agent_session {
       Some(session) if session.id == session_id => return session.state
       _ => ()

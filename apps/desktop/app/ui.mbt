@@ -537,8 +537,13 @@ fn ui_danger_ghost(label : String, msg : Msg) -> @moui.View[Msg] {
 ///|
 /// Small caption action (artifact reads, answer options) that still reads as a
 /// control: ghost, 28pt tall.
-fn ui_ghost_small(label : String, msg : Msg) -> @moui.View[Msg] {
+fn ui_ghost_small(
+  label : String,
+  msg : Msg,
+  disabled~ : Bool = false,
+) -> @moui.View[Msg] {
   @views.button(label, on_click=msg, style=ghost_button_style(), height=28.0)
+  .disabled(disabled=disabled)
 }
 
 ///|

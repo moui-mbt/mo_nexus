@@ -28,6 +28,7 @@ priv struct ChatPollState {
   chat_id : String
   cursor : String
   read_cursor : Int64
+  read_session_id : String
   session_active : Bool
   settle : Bool
   request_in_flight : Bool
@@ -39,6 +40,7 @@ let chat_poll_state : Ref[ChatPollState] = Ref({
   chat_id: "",
   cursor: "",
   read_cursor: 0L,
+  read_session_id: "",
   session_active: false,
   settle: false,
   request_in_flight: false,
@@ -51,6 +53,7 @@ let chat_poll_state : Ref[ChatPollState] = Ref({
 /// dispatch a no-op rebuild.
 priv struct ChatReadSeen {
   chat_id : String
+  session_id : String
   cursor : Int64
   thinking : String
   answer : String
@@ -62,6 +65,7 @@ priv struct ChatReadSeen {
 ///|
 let chat_read_seen : Ref[ChatReadSeen] = Ref({
   chat_id: "",
+  session_id: "",
   cursor: 0L,
   thinking: "",
   answer: "",
@@ -92,9 +96,19 @@ fn chat_poll_settle_pending(model : Model) -> Bool {
 pub fn chat_poll_sync(model : Model) -> Unit {
   let previous = chat_poll_state.val
   let chat_id = model.chat_messages_chat
-  if previous.chat_id != chat_id {
+  let session_active = chat_session_active(model.chat_session_state)
+  let read_session_id = if session_active {
+    selected_chat_recipient_session_id(model)
+  } else {
+    ""
+  }
+  if previous.chat_id != chat_id ||
+    previous.read_session_id != read_session_id ||
+    (previous.chat_id == chat_id && chat_id != "" &&
+    previous.session_active != session_active) {
     chat_read_seen.val = {
       chat_id,
+      session_id: read_session_id,
       cursor: 0L,
       thinking: "",
       answer: "",
@@ -108,7 +122,8 @@ pub fn chat_poll_sync(model : Model) -> Unit {
     chat_id,
     cursor: model.chat_messages_after,
     read_cursor: model.chat_read_cursor,
-    session_active: chat_session_active(model.chat_session_state),
+    read_session_id,
+    session_active,
     settle: chat_poll_settle_pending(model),
     request_in_flight: if previous.chat_id == chat_id {
       previous.request_in_flight
@@ -147,6 +162,7 @@ pub fn chat_poll_read_unchanged(
 ) -> Bool {
   let seen = chat_read_seen.val
   seen.chat_id == chat_id &&
+  seen.session_id == read.session_id &&
   seen.cursor == read.cursor &&
   read.text == "" &&
   seen.thinking == read.thinking &&
@@ -163,6 +179,7 @@ pub fn chat_poll_note_read(
 ) -> Unit {
   chat_read_seen.val = {
     chat_id,
+    session_id: read.session_id,
     cursor: read.cursor,
     thinking: read.thinking,
     answer: read.answer,
@@ -205,7 +222,12 @@ pub async fn chat_poll_loop() -> Unit {
               )
               if current.session_active {
                 enqueue_machine_command(
-                  ChatRead(current.chat_id, current.read_cursor, true),
+                  ChatRead(
+                    current.chat_id,
+                    current.read_session_id,
+                    current.read_cursor,
+                    true,
+                  ),
                 )
               }
             }

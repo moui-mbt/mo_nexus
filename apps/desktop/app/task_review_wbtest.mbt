@@ -20,10 +20,11 @@ test "交活 turns the draft into a tracked task and sends it" {
   assert_eq(next.agent.input, "")
   assert_eq(commands.length(), 1)
   match commands[0] {
-    ChatHandoff(chat_id, title, text) => {
+    ChatHandoff(chat_id, title, text, recipient_bot_id) => {
       assert_eq(chat_id, "cht_scene_compare")
       assert_eq(title, "Compare the three pricing pages")
       assert_eq(text, "Compare the three pricing pages\nand hand over.")
+      assert_eq(recipient_bot_id, "")
     }
     _ => fail("expected a ChatHandoff")
   }
@@ -55,12 +56,13 @@ test "a review requires a reason for changes and reject" {
   )
   assert_eq(accept.length(), 1)
   match accept[0] {
-    TaskReviewRpc(task_id, outcome, note, chat_id, deliver) => {
+    TaskReviewRpc(task_id, outcome, note, chat_id, deliver, recipient_bot_id) => {
       assert_eq(task_id, "tsk_scene_handoff")
       assert_eq(outcome, @contracts.TASK_REVIEW_ACCEPT)
       assert_eq(note, "")
       assert_eq(chat_id, "cht_scene_compare")
       assert_eq(deliver, false)
+      assert_eq(recipient_bot_id, "")
     }
     _ => fail("expected a TaskReviewRpc")
   }
@@ -96,11 +98,12 @@ test "a review requires a reason for changes and reject" {
   )
   assert_eq(next.task.review_note, "")
   match changes[0] {
-    TaskReviewRpc(_, outcome, note, chat_id, deliver) => {
+    TaskReviewRpc(_, outcome, note, chat_id, deliver, recipient_bot_id) => {
       assert_eq(outcome, @contracts.TASK_REVIEW_CHANGES)
       assert_eq(note, "Tighten the table")
       assert_eq(chat_id, "cht_scene_compare")
       assert_eq(deliver, true)
+      assert_eq(recipient_bot_id, "")
     }
     _ => fail("expected a TaskReviewRpc")
   }
@@ -124,7 +127,7 @@ test "a reason for a stopped Chat waits in the composer" {
   )
   assert_eq(next.agent.input, "Tighten the table")
   match changes[0] {
-    TaskReviewRpc(_, _, _, _, deliver) => assert_eq(deliver, false)
+    TaskReviewRpc(_, _, _, _, deliver, _) => assert_eq(deliver, false)
     _ => fail("expected a TaskReviewRpc")
   }
 }

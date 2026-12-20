@@ -911,9 +911,10 @@ test "floating Agent paints the selected P1 Chat and reuses its composer" {
   let (_, commands) = update_full(drafted, ComposerSend)
   assert_eq(commands.length(), 1)
   match commands[0] {
-    ChatSend(chat_id, prompt) => {
+    ChatSend(chat_id, prompt, recipient_bot_id) => {
       assert_eq(chat_id, "chat_a")
       assert_eq(prompt, "ship it")
+      assert_eq(recipient_bot_id, "")
     }
     _ => fail("expected chat.send from the floating Agent composer")
   }

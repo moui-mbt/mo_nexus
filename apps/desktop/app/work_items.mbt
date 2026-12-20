@@ -290,7 +290,17 @@ fn work_items_for(
       Some(value) => value
       None => continue
     }
-    if !in_scope(chat.bot_id) {
+    // A Chat-scoped Decision belongs to the Bot named on the record, not the
+    // Chat's primary participant. Multi-Bot Chats can hold Decisions from a
+    // non-primary Bot (for example a revoked Builder); using chat.bot_id would
+    // file that attention row under whichever Bot happens to lead the Chat and
+    // hide it from the Bot that actually needs the owner.
+    let owner_bot = if record.bot_id != "" {
+      record.bot_id
+    } else {
+      chat.bot_id
+    }
+    if !in_scope(owner_bot) {
       continue
     }
     blocked_chats.push(chat.id)
@@ -302,7 +312,7 @@ fn work_items_for(
         group: NeedsYou,
         title,
         detail: work_chat_title(model, chat),
-        bot_id: chat.bot_id,
+        bot_id: owner_bot,
         chat_id: chat.id,
         agent_session_id: decision_boundary_session(model, record),
         task_id: "",

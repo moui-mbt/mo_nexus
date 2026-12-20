@@ -22,16 +22,81 @@ fn inbox_decision_by_id(
 
 ///|
 ///|
-/// Agent label for a Decision. The Chat that owns its session already carries
-/// the agent name the host returned; fall back to the agent id lookup only when
-/// that Chat is not loaded.
+/// Loaded Chat detail behind a Decision, resolved by `chat_id` or the legacy
+/// session link.
+fn decision_chat_detail(
+  model : Model,
+  decision : @contracts.DecisionRecord,
+) -> @contracts.ChatDetail? {
+  let chat_id = if decision.chat_id != "" {
+    decision.chat_id
+  } else {
+    match chat_for_decision(model, decision) {
+      Some(chat) => chat.id
+      None => ""
+    }
+  }
+  if chat_id == "" {
+    None
+  } else {
+    chat_detail_by_id(model.chat_details, chat_id)
+  }
+}
+
+///|
+/// Agent label for a Decision. Resolve the Decision's own `agent_id` through
+/// the loaded Bot Agents, the owning Chat's participant states and the recent
+/// Agent catalog before falling back to the Chat summary. In a multi-Bot Chat
+/// that summary names the Chat's primary participant, which may be a different
+/// Bot than the Agent that raised the Decision.
 fn decision_agent_name(
   model : Model,
   decision : @contracts.DecisionRecord,
 ) -> String? {
+  let agent_id = decision.agent_id
+  if agent_id != "" {
+    match agent_record_by_id(model.bot_agents, agent_id) {
+      Some(agent) if agent.name.trim() != "" => return Some(agent.name)
+      _ => ()
+    }
+    match decision_chat_detail(model, decision) {
+      Some(detail) => {
+        for state in chat_participant_states(detail) {
+          match state.agent {
+            Some(agent) if agent.id == agent_id &&
+              agent.name.trim() != "" =>
+              return Some(agent.name)
+            _ => ()
+          }
+        }
+        match detail.agent {
+          Some(agent) if agent.id == agent_id &&
+            agent.name.trim() != "" =>
+            return Some(agent.name)
+          _ => ()
+        }
+      }
+      None => ()
+    }
+    match agent_by_id_for_label(model, agent_id) {
+      Some(label) => return Some(label)
+      None => ()
+    }
+  }
   match chat_for_decision(model, decision) {
-    Some(chat) if chat.agent_name != "" => Some(chat.agent_name)
-    _ => agent_by_id_for_label(model, decision.agent_id)
+    Some(chat) if chat.agent_name != "" &&
+      (
+        agent_id == "" ||
+        decision.bot_id == "" ||
+        chat.bot_id == decision.bot_id
+      ) =>
+      Some(chat.agent_name)
+    _ =>
+      if agent_id != "" {
+        agent_by_id_for_label(model, agent_id)
+      } else {
+        None
+      }
   }
 }
 
@@ -205,6 +270,24 @@ let decision_sheet_height : Double = 680.0
 
 ///|
 let decision_sheet_header_height : Double = 52.0
+
+///|
+fn decision_sheet_target_items(
+  model : Model,
+  decision : @contracts.DecisionRecord,
+) -> Array[@views.MenuItem[Msg]] {
+  let items : Array[@views.MenuItem[Msg]] = []
+  for bot_id in project_access_target_candidates(model, decision) {
+    items.push(
+      @views.MenuItem::new(
+        id=bot_id,
+        label=decision_target_bot_label(model, bot_id),
+        message=InboxTargetBot(bot_id),
+      ),
+    )
+  }
+  items
+}
 
 ///|
 fn decision_sheet_meta(
@@ -386,10 +469,17 @@ fn decision_sheet_option_buttons(
         model.lang,
       )
       let msg = InboxAnswer(decision.id, option.option_id)
-      if work_option_allows(option.option_id) {
-        buttons.push(ui_primary(label, msg))
+      let needs_target = decision_is_project_access_revoked(decision) &&
+        option.option_id == "add_participant"
+      let disabled = if needs_target {
+        !project_access_target_valid(model, decision, model.inbox.target_bot)
       } else {
-        buttons.push(ui_ghost_small(label, msg))
+        false
+      }
+      if work_option_allows(option.option_id) {
+        buttons.push(ui_primary(label, msg, disabled~))
+      } else {
+        buttons.push(ui_ghost_small(label, msg, disabled~))
       }
       index = index + 1
     }
@@ -459,6 +549,12 @@ fn decision_sheet_body(
         } else {
           " · " + decision_option_label_in(decision.option_id, "", lang)
         }) +
+        (if decision.routed_bot_id == "" {
+          ""
+        } else {
+          tr(lang, " · routed to ", " · 路由至 ") +
+          decision_target_bot_label(model, decision.routed_bot_id)
+        }) +
         (if decision.answer_text == "" {
           ""
         } else {
@@ -469,6 +565,74 @@ fn decision_sheet_body(
   }
   if actionable {
     lines.push(ui_section(tr(lang, "Answer", "回答")))
+    let mut has_add_option = false
+    for option in decision.options {
+      if option.option_id == "add_participant" {
+        has_add_option = true
+      }
+    }
+    if decision_is_project_access_revoked(decision) && has_add_option {
+      let candidates = project_access_target_candidates(model, decision)
+      if candidates.is_empty() {
+        lines.push(
+          ui_field_label(tr(lang, "Target Bot", "目标 Bot")),
+        )
+        lines.push(
+          ui_meta(
+            tr(
+              lang,
+              "No authorized target Bot is available.",
+              "没有可用的授权目标 Bot。",
+            ),
+          ),
+        )
+        lines.push(
+          ui_meta(
+            tr(
+              lang,
+              "Add an active Project membership for another Bot,",
+              "请为另一个 Bot 添加有效的项目成员资格、",
+            ),
+          ),
+        )
+        lines.push(
+          ui_meta(
+            tr(
+              lang,
+              "archive the Chat, or regrant access.",
+              "归档对话，或恢复访问权限。",
+            ),
+          ),
+        )
+      } else {
+        lines.push(
+          ui_select_field(
+            tr(lang, "Target Bot", "目标 Bot"),
+            decision_sheet_target_items(model, decision),
+            model.inbox.target_bot,
+            model.inbox.target_picker_open,
+            fn(open) { InboxTargetPicker(open) },
+            tr(lang, "Choose an authorized Bot", "选择已授权的 Bot"),
+            width,
+          ),
+        )
+        if !project_access_target_valid(
+          model,
+          decision,
+          model.inbox.target_bot,
+        ) {
+          lines.push(
+            ui_meta(
+              tr(
+                lang,
+                "Choose an authorized target Bot before pressing add_participant.",
+                "点击“添加有权限的参与者”前请先选择一个已授权的目标 Bot。",
+              ),
+            ),
+          )
+        }
+      }
+    }
     let buttons = decision_sheet_option_buttons(model, decision, width)
     if buttons.is_empty() {
       lines.push(

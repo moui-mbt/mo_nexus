@@ -49,13 +49,13 @@ fn machine_notice(command : MachineCommand, detail : String) -> String {
     ChatList(_, _) => "chats loaded"
     ChatGet(_) => "chat loaded"
     ChatMessages(_, _, _, _, _) => "chat messages loaded"
-    ChatRead(_, _, _) => "chat read"
+    ChatRead(_, _, _, _) => "chat read"
     ChatCreate(_, title, _, _, _, _, _, _, _) => "chat created: " + title
     ChatAgentSessionStart(_, _, _, _) => "chat agent session started"
     ChatAgentSwitch(_, _, _, _) => "chat agent switched"
     ChatGitStatus(_, _) => "chat git status updated"
     ChatGitDiff(_, _, _) => "chat diff updated"
-    ChatSend(_, _) => "chat message sent"
+    ChatSend(_, _, _) => "chat message sent"
     ChatStop(_, _) => "chat stopped"
     BotAgentList(_) => "bot agents loaded"
     BotAgentCreate(_, _, name, _, _, _, _, _, _, _, _) => "agent created: " + name
@@ -70,15 +70,15 @@ fn machine_notice(command : MachineCommand, detail : String) -> String {
     CopyText(_, _) => "clipboard updated"
     AgentList => detail
     DecisionList(_) => detail
-    DecisionRespond(_, _, _, _) => "decision answered"
+    DecisionRespond(_, _, _, _, _) => "decision answered"
     TaskRefresh(_) => detail
     RecentOutputs => "recent outputs loaded"
     BotRecentOutputs(bot_id) => "recent outputs for " + bot_id
     BotMemoryRead(bot_id) => "memory loaded: " + bot_id
     BotMemoryWrite(bot_id, _, _) => "memory saved: " + bot_id
     TaskCreate(title, _, _, _) => "task created: " + title
-    ChatHandoff(_, title, _) => "chat task created: " + title
-    TaskReviewRpc(_, outcome, _, _, _) => "task reviewed: " + outcome
+    ChatHandoff(_, title, _, _) => "chat task created: " + title
+    TaskReviewRpc(_, outcome, _, _, _, _) => "task reviewed: " + outcome
     DeskArtifactList(task_id) => "outputs for " + task_id
     DeskArtifactRead(_, artifact_id) => "output " + artifact_id
     DeskArtifactSave(task_id, _, _, _) => "output saved for " + task_id
@@ -181,6 +181,36 @@ pub fn rpc_params(
 ) -> Map[String, @json.Json] {
   fields.set("id", @contracts.json_string(id))
   @contracts.with_client_request_id(fields, id)
+}
+
+///|
+/// `task.create` payload for a Chat handoff. ADR-0024 §1/§6: a multi-Bot Chat
+/// handoff carries the selected recipient Bot so the host can attribute the
+/// Task and bind the recipient's own AgentSession. A single-Bot handoff keeps
+/// the legacy payload with no recipient field.
+pub fn chat_handoff_task_params(
+  chat_id~ : String,
+  title~ : String,
+  text~ : String,
+  recipient_bot_id~ : String,
+) -> Map[String, @json.Json] {
+  let fields : Map[String, @json.Json] = Map([
+    ("title", @contracts.json_string(title)),
+    ("goal", @contracts.json_string(text)),
+    ("status", @contracts.json_string(@contracts.TASK_STATUS_RUNNING)),
+    ("chat_id", @contracts.json_string(chat_id)),
+    (
+      "accept_mode",
+      @contracts.json_string(@contracts.TASK_ACCEPT_MODE_HUMAN),
+    ),
+  ])
+  if recipient_bot_id != "" {
+    fields.set(
+      "recipient_bot_id",
+      @contracts.json_string(recipient_bot_id),
+    )
+  }
+  fields
 }
 
 ///|
@@ -1368,13 +1398,18 @@ async fn execute_machine_command(
         }
       }
     }
-    ChatRead(chat_id, cursor, routine) => {
+    ChatRead(chat_id, session_id, cursor, routine) => {
       let id = request_id("cmd")
       match
         client.call_json(
           id,
           @contracts.METHOD_CHAT_READ,
-          @contracts.chat_read_params(id, chat_id, cursor),
+          @contracts.chat_read_params(
+            id,
+            chat_id,
+            cursor,
+            session_id=session_id,
+          ),
         ) {
         Ok(json) =>
           match @contracts.chat_read_result_from_json(json) {
@@ -1605,13 +1640,18 @@ async fn execute_machine_command(
           )
       }
     }
-    ChatSend(chat_id, text) => {
+    ChatSend(chat_id, text, recipient_bot_id) => {
       let id = request_id("cmd")
       match
         client.call_json(
           id,
           @contracts.METHOD_CHAT_SEND,
-          @contracts.chat_send_params(id, chat_id, text),
+          @contracts.chat_send_params(
+            id,
+            chat_id,
+            text,
+            recipient_bot_id~,
+          ),
         ) {
         Ok(json) =>
           match @contracts.chat_send_result_from_json(json) {
@@ -1964,7 +2004,13 @@ async fn execute_machine_command(
         Err(message) => dispatch(AgentError("decision.list: " + message))
       }
     }
-    DecisionRespond(decision_id, option_id, text, answered_by) => {
+    DecisionRespond(
+      decision_id,
+      option_id,
+      text,
+      answered_by,
+      target_bot_id,
+    ) => {
       let id = request_id("cmd")
       match
         client.call_json(
@@ -1976,6 +2022,7 @@ async fn execute_machine_command(
             option_id,
             text,
             answered_by,
+            target_bot_id~,
           ),
         ) {
         Ok(json) =>
@@ -2126,25 +2173,21 @@ async fn execute_machine_command(
         Err(message) => dispatch(TaskError("task.create: " + message))
       }
     }
-    ChatHandoff(chat_id, title, text) => {
+    ChatHandoff(chat_id, title, text, recipient_bot_id) => {
       let id = request_id("cmd")
       match
         client.call_json(
           id,
           @contracts.METHOD_TASK_CREATE,
-          rpc_params(id, Map([
-            ("title", @contracts.json_string(title)),
-            ("goal", @contracts.json_string(text)),
-            (
-              "status",
-              @contracts.json_string(@contracts.TASK_STATUS_RUNNING),
+          rpc_params(
+            id,
+            chat_handoff_task_params(
+              chat_id~,
+              title~,
+              text~,
+              recipient_bot_id~,
             ),
-            ("chat_id", @contracts.json_string(chat_id)),
-            (
-              "accept_mode",
-              @contracts.json_string(@contracts.TASK_ACCEPT_MODE_HUMAN),
-            ),
-          ])),
+          ),
         ) {
         Ok(json) => {
           let object = match @contracts.as_object(json) {
@@ -2164,7 +2207,9 @@ async fn execute_machine_command(
                   dispatch(TasksRefresh)
                   // The same text is the handoff: send it once the Task
                   // exists, so the reply settles this Task (ADR-0022 §1).
-                  enqueue_machine_command(ChatSend(chat_id, text))
+                  enqueue_machine_command(
+                    ChatSend(chat_id, text, recipient_bot_id),
+                  )
                 }
                 None => dispatch(TaskError("task.create: corrupt task record"))
               }
@@ -2174,7 +2219,14 @@ async fn execute_machine_command(
         Err(message) => dispatch(TaskError("task.create: " + message))
       }
     }
-    TaskReviewRpc(task_id, outcome, note, chat_id, deliver) => {
+    TaskReviewRpc(
+      task_id,
+      outcome,
+      note,
+      chat_id,
+      deliver,
+      recipient_bot_id,
+    ) => {
       let id = request_id("cmd")
       match
         client.call_json(
@@ -2203,7 +2255,9 @@ async fn execute_machine_command(
                   )
                   dispatch(TasksRefresh)
                   if deliver && chat_id != "" && note != "" {
-                    enqueue_machine_command(ChatSend(chat_id, note))
+                    enqueue_machine_command(
+                      ChatSend(chat_id, note, recipient_bot_id),
+                    )
                   }
                 }
                 None => dispatch(TaskError("task.review: corrupt task record"))
@@ -2491,6 +2545,7 @@ async fn execute_machine_command(
             option_id,
             text,
             "owner",
+            target_bot_id="",
           ),
         ) {
         Ok(json) =>

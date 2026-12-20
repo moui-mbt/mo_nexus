@@ -3334,6 +3334,12 @@ fn inbox_decision_card(
         } else {
           " · " + decision_option_label_in(decision.option_id, "", model.lang)
         }) +
+        (if decision.routed_bot_id == "" {
+          ""
+        } else {
+          tr(model.lang, " · routed to ", " · 路由至 ") +
+          decision_target_bot_label(model, decision.routed_bot_id)
+        }) +
         (if decision.answer_text == "" {
           ""
         } else {

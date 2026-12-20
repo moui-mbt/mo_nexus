@@ -694,11 +694,23 @@ pub(all) struct InboxState {
   /// sheet lives over Today, a Bot home, the Workroom or a Team cockpit so the
   /// owner never leaves the work surface to read the whole Decision.
   open_decision : String
+  /// ADR-0024 §6: authorized target Bot chosen for the open
+  /// `project_access_revoked` Decision's `add_participant` option. The host
+  /// requires `target_bot_id` in P4; the client never sends an empty target.
+  target_bot : String
+  target_picker_open : Bool
 }
 
 ///|
 pub fn InboxState::new() -> InboxState {
-  { decisions: [], text: "", message: "", open_decision: "", }
+  {
+    decisions: [],
+    text: "",
+    message: "",
+    open_decision: "",
+    target_bot: "",
+    target_picker_open: false,
+  }
 }
 
 ///|
@@ -969,6 +981,10 @@ pub struct Model {
   automations : Array[BotAutomation]
   selected_bot : String
   selected_chat : String
+  /// ADR-0024 §6: active participant Bot currently addressed by the composer
+  /// for the selected Chat. Single-Bot Chats keep their legacy default; a
+  /// multi-Bot Chat uses this recipient for send, start and stop.
+  chat_recipient_bot : String
   composer_bot_picker_open : Bool
   /// Agent chosen for this Chat's next session; "" means the bound Agent.
   chat_agent_choice : String
@@ -1495,6 +1511,7 @@ pub fn Model::new_with_preferences(
     automations: [],
     selected_bot: "",
     selected_chat: "",
+    chat_recipient_bot: "",
     composer_bot_picker_open: false,
     chat_agent_choice: "",
     composer_agent_picker_open: false,
@@ -1552,6 +1569,10 @@ pub fn Model::new_with_preferences(
   }
   let model = match @env.get_env_var("MONEXUS_SCENE_CHAT") {
     Some(value) if value.to_lower() == "demo" => scene_chat_model(model)
+    _ => model
+  }
+  let model = match @env.get_env_var("MONEXUS_SCENE_CHAT_MULTIBOT") {
+    Some(value) => scene_chat_multibot_model(model, value.to_lower())
     _ => model
   }
   let model = match @env.get_env_var("MONEXUS_SCENE_CHAT_SWITCH") {
@@ -1820,6 +1841,215 @@ fn scene_chat_model(model : Model) -> Model {
   {
     ..model,
     project: { ..model.project, workspace: Some(workspace), root: workspace.root },
+    team: { ..model.team, teams_loaded: true, teams_error: "" },
+  }
+}
+
+///|
+/// Deterministic multi-Bot Chat for `MONEXUS_SCENE_CHAT_MULTIBOT=demo|no-session`
+/// screenshots. It extends the `MONEXUS_SCENE_CHAT=demo` fixture with a second
+/// active participant, each Bot's own `participant_states`, a recipient
+/// selector, routed owner messages and session-resolved assistant labels.
+/// `no-session` leaves the second Bot participant active without a session so
+/// the composer paints the start-session hint, disables Send and offers Start
+/// session for the recipient's Agent. It never writes to a host.
+fn scene_chat_multibot_model(model : Model, kind : String) -> Model {
+  if kind != "demo" && kind != "no-session" {
+    return model
+  }
+  let base = update(scene_chat_model(model), SelectPage(Workroom))
+  let detail = match chat_detail_by_id(base.chat_details, "cht_scene_chat") {
+    Some(value) => value
+    None => return base
+  }
+  if detail.participants.is_empty() || detail.agent is None {
+    return base
+  }
+  let bot_a_id = detail.participants[0].bot_id
+  let bot_a = match bot_by_id(base.bots, bot_a_id) {
+    Some(value) => value
+    None =>
+      match base.bots {
+        [value, ..] => value
+        [] => scene_bot("bot_scene_chat", "Research", @contracts.BOT_CREATE_POLICY_ASK, "")
+      }
+  }
+  let builder = if base.bots.length() > 1 && base.bots[1].id != bot_a.id {
+    base.bots[1]
+  } else {
+    scene_team_bots()[1]
+  }
+  let first = match detail.agent {
+    Some(value) => value
+    None => scene_agent("agn_scene_first", bot_a.id, "Research · planner")
+  }
+  let session_a = match detail.active_agent_session {
+    Some(value) => value
+    None => return base
+  }
+  let builder_agent = scene_agent("agn_scene_builder", builder.id, "Builder · reviewer")
+  let workspace_id = session_a.workspace_id
+  let with_session = kind == "demo"
+  let session_b = if with_session {
+    Some(
+      @contracts.AgentSession::new(
+        id="asn_scene_chat_b",
+        chat_id=detail.chat.id,
+        agent_id=builder_agent.id,
+        permission_snapshot_hash="sha256:scene-builder",
+        started_at="2026-01-02T00:04:00Z",
+        workspace_id~,
+        state=@contracts.AGENT_SESSION_STATE_WAITING,
+        worktree_id="",
+      ),
+    )
+  } else {
+    None
+  }
+  let participant_a = detail.participants[0]
+  let participant_b = @contracts.ChatParticipant::new(
+    chat_id=detail.chat.id,
+    bot_id=builder.id,
+    added_at="2026-01-02T00:04:00Z",
+    state=@contracts.PARTICIPANT_STATE_ACTIVE,
+  )
+  let state_a = @contracts.ChatParticipantState::new(
+    participant=participant_a,
+    active_agent_session=Some(session_a),
+    latest_agent_session=Some(session_a),
+    agent=Some(first),
+  )
+  let state_b = @contracts.ChatParticipantState::new(
+    participant=participant_b,
+    active_agent_session=session_b,
+    latest_agent_session=session_b,
+    agent=Some(builder_agent),
+  )
+  let legacy_active = if session_b is Some(_) {
+    None
+  } else {
+    Some(session_a)
+  }
+  let legacy_agent = if session_b is Some(_) {
+    Some(builder_agent)
+  } else {
+    Some(first)
+  }
+  let legacy_latest = if session_b is Some(_) {
+    session_b
+  } else {
+    Some(session_a)
+  }
+  let chat = {
+    ..detail.chat,
+    updated_at: if with_session { "2026-01-02T00:06:00Z" } else { "2026-01-02T00:05:00Z" },
+  }
+  let current = @contracts.ChatDetail::new(
+    chat~,
+    participants=[participant_a, participant_b],
+    active_agent_session=legacy_active,
+    agent=legacy_agent,
+    latest_agent_session=legacy_latest,
+    participant_states=[state_a, state_b],
+  )
+  let details = base.chat_details.map(fn(existing) {
+    if existing.chat.id == "cht_scene_chat" {
+      current
+    } else {
+      existing
+    }
+  })
+  let user_a = @contracts.ChatMessage::new(
+    id="msg_scene_user",
+    chat_id=chat.id,
+    role=@contracts.CHAT_MESSAGE_ROLE_USER,
+    body_ref="",
+    body="Ship the release notes and verify the desktop build.",
+    digest="",
+    created_at="2026-01-02T00:00:00Z",
+    recipient_bot_id=bot_a.id,
+  )
+  let assistant_a = @contracts.ChatMessage::new(
+    id="msg_scene_assistant",
+    chat_id=chat.id,
+    role=@contracts.CHAT_MESSAGE_ROLE_ASSISTANT,
+    body_ref="",
+    body="Release notes are drafted and the desktop build is green. I am checking the remaining UI defects now.",
+    digest="",
+    created_at="2026-01-02T00:01:00Z",
+    agent_session_id=session_a.id,
+  )
+  let user_b = @contracts.ChatMessage::new(
+    id="msg_scene_user_builder",
+    chat_id=chat.id,
+    role=@contracts.CHAT_MESSAGE_ROLE_USER,
+    body_ref="",
+    body="Builder, review the macOS packaging diff and hand over the result.",
+    digest="",
+    created_at="2026-01-02T00:05:00Z",
+    recipient_bot_id=builder.id,
+  )
+  let messages : Array[@contracts.ChatMessage] = [user_a, assistant_a, user_b]
+  if with_session {
+    let assistant_b = @contracts.ChatMessage::new(
+      id="msg_scene_assistant_builder",
+      chat_id=chat.id,
+      role=@contracts.CHAT_MESSAGE_ROLE_ASSISTANT,
+      body_ref="",
+      body="Builder reviewed the macOS packaging diff and is waiting for the next check.",
+      digest="",
+      created_at="2026-01-02T00:06:00Z",
+      agent_session_id="asn_scene_chat_b",
+    )
+    messages.push(assistant_b)
+  }
+  let memberships = [
+    @contracts.ProjectMembership::new(
+      project_id="prj_scene",
+      bot_id=bot_a.id,
+      added_at="2026-01-01T00:00:00Z",
+    ),
+    @contracts.ProjectMembership::new(
+      project_id="prj_scene",
+      bot_id=builder.id,
+      added_at="2026-01-02T00:04:00Z",
+    ),
+  ]
+  let model = update(base, BotsLoaded([bot_a, builder]))
+  let model = update(model, ProjectMembershipsLoaded(memberships))
+  let model = update(model, ChatsLoaded(details))
+  let model = update(model, ChatOpened(current))
+  let model = update(model, SelectChatRecipient(builder.id))
+  let model = update(model, BotAgentsLoaded(builder.id, [builder_agent]))
+  let review_workspace = model.chat_git_review_workspace
+  let review_worktree = model.chat_git_review_worktree
+  let model = update(
+    model,
+    ChatGitStatusLoaded(review_workspace, review_worktree, scene_git_status_text()),
+  )
+  let model = update(
+    model,
+    ChatGitDiffLoaded(review_workspace, review_worktree, "", scene_git_diff_text()),
+  )
+  // scene_chat_model already loaded its legacy single-Bot messages. The
+  // metadata-refresh path in ChatOpened keeps them, so clear the transcript
+  // before loading the multi-Bot records; otherwise merge_chat_messages keeps
+  // the legacy copies of msg_scene_user/msg_scene_assistant without recipients.
+  let cleared = {
+    ..model,
+    chat_messages: [],
+    chat_messages_chat: chat.id,
+    chat_messages_after: "",
+    chat_messages_loaded: false,
+    chat_history_exhausted: false,
+  }
+  let model = update(
+    cleared,
+    ChatMessagesLoaded(chat.id, messages, false, ChatPageLatest),
+  )
+  {
+    ..model,
+    project: { ..model.project, workspace: Some(scene_terminal_workspace()), root: scene_terminal_workspace().root },
     team: { ..model.team, teams_loaded: true, teams_error: "" },
   }
 }
@@ -2154,6 +2384,9 @@ pub(all) enum Msg {
   OpenBotAgents(String)
   /// Select the Bot whose identity owns the next Chat from the composer.
   SelectComposerBot(String)
+  /// Select the active participant Bot that receives the next turn in a
+  /// multi-Bot Chat (ADR-0024 §6). Single-Bot Chats never show this selector.
+  SelectChatRecipient(String)
   ComposerBotPicker(Bool)
   /// Choose an Agent. With an inactive session this selects the Agent for the
   /// next session; with a live ACTIVE or WAITING session it dispatches the
@@ -2406,6 +2639,8 @@ pub(all) enum Msg {
   InboxDecisions(Array[@contracts.DecisionRecord])
   InboxText(String)
   InboxAnswer(String, String)
+  InboxTargetBot(String)
+  InboxTargetPicker(Bool)
   InboxSubmitText(String)
   /// Open the full Decision detail sheet for one record, and close it.
   InboxOpenDecision(String)
@@ -2621,7 +2856,9 @@ pub(all) enum MachineCommand {
   ChatList(String, String)
   ChatGet(String)
   ChatMessages(String, String, String, Bool, Int32)
-  ChatRead(String, Int64, Bool)
+  /// Read the active/latest turn of one participant's AgentSession
+  /// (`session_id`) in the Chat (ADR-0024 §3); empty keeps the legacy lookup.
+  ChatRead(String, String, Int64, Bool)
   ChatCreate(
     String,
     String,
@@ -2637,7 +2874,9 @@ pub(all) enum MachineCommand {
   ChatAgentSwitch(String, String, String, String)
   ChatGitStatus(String, String)
   ChatGitDiff(String, String, String)
-  ChatSend(String, String)
+  /// Send one owner turn addressed to `recipient_bot_id` (empty for the
+  /// legacy single-Bot default path).
+  ChatSend(String, String, String)
   ChatStop(String, String)
   BotAgentList(String)
   BotAgentCreate(
@@ -2664,7 +2903,7 @@ pub(all) enum MachineCommand {
   CopyText(String, String)
   AgentList
   DecisionList(String)
-  DecisionRespond(String, String, String, String)
+  DecisionRespond(String, String, String, String, String)
   // M5 Tasks board, Run detail and Activity event cursor.
   TaskRefresh(Int64)
   /// `artifact.recent`: latest saved output per Task for Today's rail.
@@ -2676,11 +2915,12 @@ pub(all) enum MachineCommand {
   BotMemoryRead(String)
   BotMemoryWrite(String, String, String)
   TaskCreate(String, String, String, String)
-  /// ADR-0022: create a chat Task from the composer text, then send it.
-  ChatHandoff(String, String, String)
+  /// ADR-0022: create a chat Task from the composer text, then send it to the
+  /// Chat's current recipient Bot.
+  ChatHandoff(String, String, String, String)
   /// Owner review: task id, outcome, note, Chat id, deliver the note to the
-  /// Bot when the Chat session is live.
-  TaskReviewRpc(String, String, String, String, Bool)
+  /// Bot when the Chat session is live, and the Chat's current recipient Bot.
+  TaskReviewRpc(String, String, String, String, Bool, String)
   /// ADR-0023: load a Task's outputs, read one saved version, and append a
   /// new immutable version (task id, body, base version, media type).
   DeskArtifactList(String)
@@ -3288,39 +3528,387 @@ fn detail_session_end_reason(detail : @contracts.ChatDetail) -> String {
 }
 
 ///|
+/// Per-participant states (ADR-0024 §3). Multi-Bot host payloads carry
+/// `participant_states`; legacy single-Bot payloads omit it and keep their
+/// state in `active_agent_session`/`latest_agent_session`/`agent`, so synthesize
+/// one participant state to keep old scenes and clients compatible.
+fn chat_participant_states(
+  detail : @contracts.ChatDetail,
+) -> Array[@contracts.ChatParticipantState] {
+  if !detail.participant_states.is_empty() {
+    return detail.participant_states
+  }
+  if detail.participants.length() == 1 {
+    return [
+      @contracts.ChatParticipantState::new(
+        participant=detail.participants[0],
+        active_agent_session=detail.active_agent_session,
+        latest_agent_session=detail.latest_agent_session,
+        agent=detail.agent,
+      ),
+    ]
+  }
+  []
+}
+
+///|
+fn participant_state_session_id(
+  state : @contracts.ChatParticipantState,
+) -> String {
+  match state.active_agent_session {
+    Some(session) => session.id
+    None =>
+      match state.latest_agent_session {
+        Some(session) => session.id
+        None => ""
+      }
+  }
+}
+
+///|
+fn participant_state_state(state : @contracts.ChatParticipantState) -> String {
+  match state.active_agent_session {
+    Some(session) => session.state
+    None =>
+      match state.latest_agent_session {
+        Some(session) => session.state
+        None => ""
+      }
+  }
+}
+
+///|
+fn participant_state_end_reason(
+  state : @contracts.ChatParticipantState,
+) -> String {
+  match state.active_agent_session {
+    Some(session) if session.end_reason != "" => session.end_reason
+    _ =>
+      match state.latest_agent_session {
+        Some(session) => session.end_reason
+        None => ""
+      }
+  }
+}
+
+///|
+fn chat_active_participant_states(
+  detail : @contracts.ChatDetail,
+) -> Array[@contracts.ChatParticipantState] {
+  let out : Array[@contracts.ChatParticipantState] = []
+  for state in chat_participant_states(detail) {
+    if state.participant.state == @contracts.PARTICIPANT_STATE_ACTIVE {
+      out.push(state)
+    }
+  }
+  out
+}
+
+///|
+fn participant_state_for_bot(
+  detail : @contracts.ChatDetail,
+  bot_id : String,
+) -> @contracts.ChatParticipantState? {
+  if bot_id == "" {
+    return None
+  }
+  for state in chat_participant_states(detail) {
+    if state.participant.bot_id == bot_id {
+      return Some(state)
+    }
+  }
+  None
+}
+
+///|
+/// Pick the active recipient for a Chat detail: preserve the owner's current
+/// recipient, then the Bot selector fallback, otherwise the first active
+/// participant. An owner-blocked Chat with no active participant keeps a known
+/// participant state so its ended session and revocation reason stay readable.
+fn detail_recipient_bot(
+  detail : @contracts.ChatDetail,
+  preferred_recipient : String,
+  fallback_bot : String,
+) -> String {
+  let active = chat_active_participant_states(detail)
+  if preferred_recipient != "" {
+    for state in active {
+      if state.participant.bot_id == preferred_recipient {
+        return preferred_recipient
+      }
+    }
+  }
+  if fallback_bot != "" {
+    for state in active {
+      if state.participant.bot_id == fallback_bot {
+        return fallback_bot
+      }
+    }
+  }
+  if !active.is_empty() {
+    return active[0].participant.bot_id
+  }
+  let states = chat_participant_states(detail)
+  if preferred_recipient != "" {
+    for state in states {
+      if state.participant.bot_id == preferred_recipient {
+        return preferred_recipient
+      }
+    }
+  }
+  if fallback_bot != "" {
+    for state in states {
+      if state.participant.bot_id == fallback_bot {
+        return fallback_bot
+      }
+    }
+  }
+  if !states.is_empty() {
+    return states[0].participant.bot_id
+  }
+  ""
+}
+
+///|
+fn selected_chat_recipient_bot(model : Model) -> String {
+  if model.selected_chat == "" {
+    return ""
+  }
+  match chat_detail_by_id(model.chat_details, model.selected_chat) {
+    Some(detail) => {
+      let preferred = if model.chat_recipient_bot != "" {
+        model.chat_recipient_bot
+      } else {
+        model.selected_bot
+      }
+      detail_recipient_bot(detail, preferred, model.selected_bot)
+    }
+    None => {
+      if model.chat_recipient_bot != "" {
+        model.chat_recipient_bot
+      } else {
+        match chat_by_id(model.chats, model.selected_chat) {
+          Some(chat) => chat.bot_id
+          None => model.selected_bot
+        }
+      }
+    }
+  }
+}
+
+///|
+fn selected_chat_recipient_state(model : Model) -> @contracts.ChatParticipantState? {
+  if model.selected_chat == "" {
+    return None
+  }
+  let bot_id = selected_chat_recipient_bot(model)
+  match chat_detail_by_id(model.chat_details, model.selected_chat) {
+    Some(detail) => participant_state_for_bot(detail, bot_id)
+    None => None
+  }
+}
+
+///|
+fn selected_chat_recipient_session_id(model : Model) -> String {
+  match selected_chat_recipient_state(model) {
+    Some(state) => participant_state_session_id(state)
+    None =>
+      match chat_detail_by_id(model.chat_details, model.selected_chat) {
+        Some(detail) => detail_session_id(detail)
+        None =>
+          match chat_by_id(model.chats, model.selected_chat) {
+            Some(chat) => chat.agent_session_id
+            None => ""
+          }
+      }
+  }
+}
+
+///|
+fn selected_chat_recipient_active_session_id(model : Model) -> String {
+  match selected_chat_recipient_state(model) {
+    Some(state) =>
+      match state.active_agent_session {
+        Some(session) => session.id
+        None => ""
+      }
+    None =>
+      match chat_detail_by_id(model.chat_details, model.selected_chat) {
+        Some(detail) =>
+          match detail.active_agent_session {
+            Some(session) => session.id
+            None => ""
+          }
+        None =>
+          match chat_by_id(model.chats, model.selected_chat) {
+            Some(chat) => chat.agent_session_id
+            None => ""
+          }
+      }
+  }
+}
+
+///|
+fn selected_chat_active_participant_count(model : Model) -> Int {
+  if model.selected_chat == "" {
+    return 0
+  }
+  match chat_detail_by_id(model.chat_details, model.selected_chat) {
+    Some(detail) => chat_active_participant_states(detail).length()
+    None =>
+      match chat_by_id(model.chats, model.selected_chat) {
+        Some(chat) => chat.participants.length()
+        None => 0
+      }
+  }
+}
+
+///|
+fn selected_chat_multi_active(model : Model) -> Bool {
+  selected_chat_active_participant_count(model) > 1
+}
+
+///|
+fn selected_chat_recipient_needs_start(model : Model) -> Bool {
+  model.selected_chat != "" &&
+  selected_chat_multi_active(model) &&
+  !chat_session_active(model.chat_session_state)
+}
+
+///|
+fn recipient_start_session_hint(lang : Lang) -> String {
+  tr(
+    lang,
+    "This Bot has no active session in this Chat. Start its session before sending a message.",
+    "此 Bot 在此对话中没有活动会话。请先启动其会话再发送消息。",
+  )
+}
+
+///|
+fn participant_state_workspace_id(
+  model : Model,
+  state : @contracts.ChatParticipantState,
+) -> String {
+  match state.active_agent_session {
+    Some(session) if session.workspace_id != "" => session.workspace_id
+    _ => chat_default_workspace_id(model)
+  }
+}
+
+///|
+fn participant_state_worktree_id(
+  state : @contracts.ChatParticipantState,
+) -> String {
+  match state.active_agent_session {
+    Some(session) => session.worktree_id
+    None => ""
+  }
+}
+
+///|
+/// Primary participant state for a multi-Bot Chat summary. The Chat's legacy
+/// single-session fields describe whichever AgentSession happens to be newest,
+/// which can name a different Bot than the participant that owns the summary
+/// (ADR-0024 §6). Pick one state and take every field from it: a Bot waiting
+/// for the owner first, then an active participant whose session failed or was
+/// lost, then the first active participant with a live session, then the first
+/// active participant. Every chosen field agrees on Bot, Agent and session.
+fn primary_chat_participant_state(
+  states : Array[@contracts.ChatParticipantState],
+) -> @contracts.ChatParticipantState? {
+  for state in states {
+    if state.participant.state == @contracts.PARTICIPANT_STATE_ACTIVE &&
+      participant_state_state(state) == @contracts.AGENT_SESSION_STATE_WAITING {
+      return Some(state)
+    }
+  }
+  for state in states {
+    if state.participant.state == @contracts.PARTICIPANT_STATE_ACTIVE {
+      let session_state = participant_state_state(state)
+      if session_state == @contracts.AGENT_SESSION_STATE_FAILED ||
+        session_state == @contracts.AGENT_SESSION_STATE_LOST {
+        return Some(state)
+      }
+    }
+  }
+  for state in states {
+    if state.participant.state == @contracts.PARTICIPANT_STATE_ACTIVE &&
+      chat_session_active(participant_state_state(state)) {
+      return Some(state)
+    }
+  }
+  for state in states {
+    if state.participant.state == @contracts.PARTICIPANT_STATE_ACTIVE {
+      return Some(state)
+    }
+  }
+  None
+}
+
+///|
 fn chat_projection_from_detail(
   detail : @contracts.ChatDetail,
 ) -> ChatProjection {
   let chat = detail.chat
-  let agent_name = match detail.agent {
-    Some(agent) => agent.name
-    None => ""
-  }
-  let software_id = match detail.agent {
-    Some(agent) => agent.runtime_binding.software_id
-    None => ""
-  }
-  let session = match detail.active_agent_session {
-    Some(session) => Some(session)
-    None => detail.latest_agent_session
-  }
-  let session_id = match session {
-    Some(session) => session.id
-    None => ""
-  }
-  let session_state = detail_session_state(detail)
   let participants : Array[String] = []
   for participant in detail.participants {
     if participant.state == @contracts.PARTICIPANT_STATE_ACTIVE {
       participants.push(participant.bot_id)
     }
   }
+  // ADR-0024 §6: multi-Bot payloads summarize from participant_states, while a
+  // single-Bot Chat keeps reading the legacy active_agent_session/agent fields.
+  let (bot_id, agent_name, software_id, session_id, session_state) = if
+    detail.participant_states.length() > 1 {
+    match primary_chat_participant_state(detail.participant_states) {
+      Some(state) => (
+        state.participant.bot_id,
+        match state.agent {
+          Some(agent) => agent.name
+          None => ""
+        },
+        match state.agent {
+          Some(agent) => agent.runtime_binding.software_id
+          None => ""
+        },
+        participant_state_session_id(state),
+        participant_state_state(state),
+      )
+      None => (
+        "",
+        match detail.agent {
+          Some(agent) => agent.name
+          None => ""
+        },
+        match detail.agent {
+          Some(agent) => agent.runtime_binding.software_id
+          None => ""
+        },
+        detail_session_id(detail),
+        detail_session_state(detail),
+      )
+    }
+  } else {
+    (
+      match participants {
+        [bot_id, ..] => bot_id
+        [] => ""
+      },
+      match detail.agent {
+        Some(agent) => agent.name
+        None => ""
+      },
+      match detail.agent {
+        Some(agent) => agent.runtime_binding.software_id
+        None => ""
+      },
+      detail_session_id(detail),
+      detail_session_state(detail),
+    )
+  }
   {
     id: chat.id,
-    bot_id: match participants {
-      [bot_id, ..] => bot_id
-      [] => ""
-    },
+    bot_id,
     title: chat.title,
     state: chat.state,
     updated_at: chat.updated_at,
@@ -3401,6 +3989,19 @@ fn chat_for_session(model : Model, session_id : String) -> ChatProjection? {
     }
   }
   for detail in model.chat_details {
+    for state in chat_participant_states(detail) {
+      let matches_active = match state.active_agent_session {
+        Some(session) => session.id == session_id
+        None => false
+      }
+      let matches_latest = match state.latest_agent_session {
+        Some(session) => session.id == session_id
+        None => false
+      }
+      if matches_active || matches_latest {
+        return Some(chat_projection_from_detail(detail))
+      }
+    }
     let matches_active = match detail.active_agent_session {
       Some(session) => session.id == session_id
       None => false
@@ -3438,27 +4039,90 @@ fn chat_for_decision(
 }
 
 ///|
-fn chat_agent_id_for(model : Model, chat_id : String) -> String {
+fn chat_agent_id_for_bot(
+  model : Model,
+  chat_id : String,
+  bot_id : String,
+) -> String {
   match chat_detail_by_id(model.chat_details, chat_id) {
-    Some(detail) =>
-      match detail.agent {
-        Some(agent) => agent.id
-        None => ""
+    Some(detail) => {
+      if bot_id != "" {
+        match participant_state_for_bot(detail, bot_id) {
+          Some(state) =>
+            match state.agent {
+              Some(agent) => agent.id
+              None => ""
+            }
+          None => ""
+        }
+      } else {
+        let active = chat_active_participant_states(detail)
+        if !active.is_empty() {
+          match active[0].agent {
+            Some(agent) => agent.id
+            None => ""
+          }
+        } else {
+          match detail.agent {
+            Some(agent) => agent.id
+            None => ""
+          }
+        }
       }
+    }
     None => ""
   }
 }
 
 ///|
+fn chat_agent_id_for(model : Model, chat_id : String) -> String {
+  if chat_id == model.selected_chat && chat_id != "" {
+    chat_agent_id_for_bot(model, chat_id, selected_chat_recipient_bot(model))
+  } else {
+    chat_agent_id_for_bot(model, chat_id, "")
+  }
+}
+
+///|
 /// Agent the composer would start: an explicit choice wins over the Chat's
-/// bound Agent so the owner can switch after a session has ended.
+/// bound Agent so the owner can switch after a session has ended. A choice from
+/// another recipient Bot is ignored so multi-Bot selection never cross-wires
+/// an Agent into the wrong Bot's session.
 fn composer_agent_id(model : Model) -> String {
   if model.chat_agent_choice != "" {
-    model.chat_agent_choice
+    let recipient = if model.selected_chat != "" {
+      selected_chat_recipient_bot(model)
+    } else {
+      ""
+    }
+    match agent_record_by_id(model.bot_agents, model.chat_agent_choice) {
+      Some(agent) =>
+        if recipient != "" && agent.bot_id != "" && agent.bot_id != recipient {
+          ""
+        } else {
+          model.chat_agent_choice
+        }
+      // An unknown choice on a Chat with a recipient cannot be verified against
+      // that recipient's Agent catalog; ignore it instead of cross-wiring.
+      None => if recipient != "" { "" } else { model.chat_agent_choice }
+    }
   } else if model.selected_chat == "" {
     ""
   } else {
-    chat_agent_id_for(model, model.selected_chat)
+    let bound = chat_agent_id_for(model, model.selected_chat)
+    if bound != "" {
+      bound
+    } else {
+      // A participant joined without a session has no bound Agent yet. When
+      // its loaded catalog has exactly one runnable Agent, preselect it so
+      // Start session can bind it; multiple Agents still require a choice.
+      let recipient = selected_chat_recipient_bot(model)
+      if recipient != "" && bot_agents_loaded_for(model, recipient) {
+        sole_selectable_agent_id(model.bot_agents)
+      } else {
+        ""
+      }
+    }
   }
 }
 
@@ -3545,6 +4209,110 @@ fn project_membership_active(
     }
   }
   false
+}
+
+///|
+///|
+fn decision_is_project_access_revoked(
+  decision : @contracts.DecisionRecord,
+) -> Bool {
+  decision.kind == @contracts.DECISION_KIND_PROJECT_ACCESS_REVOKED
+}
+
+///|
+fn decision_chat_active_participant_ids(
+  model : Model,
+  chat_id : String,
+) -> Array[String] {
+  let out : Array[String] = []
+  match chat_detail_by_id(model.chat_details, chat_id) {
+    Some(detail) =>
+      for state in chat_active_participant_states(detail) {
+        out.push(state.participant.bot_id)
+      }
+    None =>
+      match chat_by_id(model.chats, chat_id) {
+        Some(chat) => {
+          for bot_id in chat.participants {
+            out.push(bot_id)
+          }
+        }
+        None => ()
+      }
+  }
+  out
+}
+
+///|
+/// ADR-0024 §6: authorized targets for `add_participant` on a
+/// `project_access_revoked` Decision. Candidates are owner-visible active
+/// non-revoked Bots that are active Project memberships, from either existing
+/// active Chat participants or other active Project members. The revoked Bot is
+/// never offered, and an archived Chat offers none.
+fn project_access_target_candidates(
+  model : Model,
+  decision : @contracts.DecisionRecord,
+) -> Array[String] {
+  let out : Array[String] = []
+  if decision.project_id == "" || decision.chat_id == "" ||
+    !model.project_memberships_loaded {
+    return out
+  }
+  match chat_by_id(model.chats, decision.chat_id) {
+    Some(chat) if chat.state == @contracts.CHAT_STATE_ARCHIVED => return out
+    _ => ()
+  }
+  let sources = decision_chat_active_participant_ids(
+    model,
+    decision.chat_id,
+  )
+  for membership in model.project_memberships {
+    if membership.project_id == decision.project_id &&
+      project_membership_is_active(membership) {
+      sources.push(membership.bot_id)
+    }
+  }
+  let seen : Array[String] = []
+  for bot_id in sources {
+    if bot_id == "" || bot_id == decision.bot_id ||
+      seen.contains(bot_id) ||
+      @contracts.is_agent_id(bot_id) ||
+      @contracts.is_legacy_agent_id(bot_id) ||
+      !@contracts.is_bot_id(bot_id) {
+      continue
+    }
+    match bot_by_id(model.bots, bot_id) {
+      Some(bot) if bot.state == @contracts.BOT_STATE_ACTIVE =>
+        if project_membership_active(model, decision.project_id, bot_id) {
+          seen.push(bot_id)
+          out.push(bot_id)
+        }
+      _ => ()
+    }
+  }
+  out
+}
+
+///|
+fn project_access_target_valid(
+  model : Model,
+  decision : @contracts.DecisionRecord,
+  target_bot_id : String,
+) -> Bool {
+  target_bot_id != "" &&
+  target_bot_id != decision.bot_id &&
+  project_access_target_candidates(model, decision).contains(target_bot_id)
+}
+
+///|
+fn decision_target_bot_label(
+  model : Model,
+  bot_id : String,
+) -> String {
+  match bot_by_id(model.bots, bot_id) {
+    Some(bot) => bot_name(bot)
+    None => membership_bot_label(model, bot_id)
+  }
 }
 
 ///|
@@ -3899,44 +4667,74 @@ fn selected_chat_archived(model : Model) -> Bool {
 
 ///|
 fn selected_chat_session_revoked(model : Model) -> Bool {
-  model.selected_chat != "" &&
-  model.chat_session_end_reason ==
-  @contracts.AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED
+  if model.selected_chat == "" {
+    return false
+  }
+  match selected_chat_recipient_state(model) {
+    Some(state) =>
+      participant_state_end_reason(state) ==
+      @contracts.AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED
+    None =>
+      model.chat_session_end_reason ==
+      @contracts.AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED
+  }
 }
 
 ///|
-/// True when the selected Chat's bound Agent Bot has active membership in the
+/// True when the selected Chat's recipient Bot has active membership in the
 /// loaded Project projection. A regranted membership lets the owner start a
 /// fresh AgentSession without reviving the ended one.
-fn chat_project_membership_active(
+fn chat_project_membership_active_for_bot(
   model : Model,
   chat : ChatProjection,
+  bot_id : String,
 ) -> Bool {
   if chat.project_id == "" || !model.project_memberships_loaded {
     return false
   }
-  if chat.bot_id != "" &&
-    project_membership_active(model, chat.project_id, chat.bot_id) {
+  bot_id != "" && project_membership_active(model, chat.project_id, bot_id)
+}
+
+///|
+fn chat_project_membership_active(
+  model : Model,
+  chat : ChatProjection,
+) -> Bool {
+  let recipient = selected_chat_recipient_bot(model)
+  if recipient != "" &&
+    chat_project_membership_active_for_bot(model, chat, recipient) {
     return true
   }
+  if chat.bot_id != "" &&
+    chat_project_membership_active_for_bot(model, chat, chat.bot_id) {
+    return true
+  }
+  // Legacy single-Bot payloads may only carry the bound Agent without a Chat
+  // projection bot id; a multi-Bot Chat never falls back to the legacy Agent,
+  // which may belong to a different Bot than the selected recipient.
   match chat_detail_by_id(model.chat_details, chat.id) {
-    Some(detail) =>
+    Some(detail) if detail.participants.length() <= 1 =>
       match detail.agent {
         Some(agent) =>
-          project_membership_active(model, chat.project_id, agent.bot_id)
+          chat_project_membership_active_for_bot(model, chat, agent.bot_id)
         None => false
       }
-    None => false
+    _ => false
   }
 }
 
 ///|
-/// The selected Chat is blocked because its latest AgentSession ended with
+/// The selected Chat is blocked because its recipient AgentSession ended with
 /// project_access_revoked and the loaded membership projection does not show
-/// the Bot restored in that Project.
+/// the Bot restored in that Project. An owner-blocked Chat with every
+/// participant removed stays blocked until regrant/add_participant restores an
+/// active participant.
 fn selected_chat_access_revoked(model : Model) -> Bool {
-  if !selected_chat_session_revoked(model) {
+  if selected_chat_archived(model) || !selected_chat_session_revoked(model) {
     return false
+  }
+  if selected_chat_active_participant_count(model) == 0 {
+    return true
   }
   match chat_by_id(model.chats, model.selected_chat) {
     Some(chat) => !chat_project_membership_active(model, chat)
@@ -4633,6 +5431,350 @@ fn chat_by_id(records : Array[ChatProjection], id : String) -> ChatProjection? {
 }
 
 ///|
+fn chat_record_for_projection(
+  chat : ChatProjection,
+  updated_at : String,
+) -> @contracts.ChatRecord {
+  {
+    id: chat.id,
+    org_id: "",
+    title: chat.title,
+    project_id: chat.project_id,
+    summary_ref: "",
+    state: chat.state,
+    created_at: chat.created_at,
+    updated_at,
+    archived_at: "",
+  }
+}
+
+///|
+fn chat_detail_base(
+  model : Model,
+  chat_id : String,
+) -> @contracts.ChatDetail? {
+  match chat_detail_by_id(model.chat_details, chat_id) {
+    Some(detail) => Some(detail)
+    None =>
+      match chat_by_id(model.chats, chat_id) {
+        Some(chat) =>
+          Some(
+            @contracts.ChatDetail::new(
+              chat=chat_record_for_projection(chat, chat.updated_at),
+              participants=chat.participants.map(fn(bot_id) {
+                @contracts.ChatParticipant::new(
+                  chat_id=chat.id,
+                  bot_id~,
+                  added_at="",
+                )
+              }),
+              active_agent_session=None,
+              agent=None,
+            ),
+          )
+        None => None
+      }
+  }
+}
+
+///|
+fn chat_session_agent(
+  model : Model,
+  detail : @contracts.ChatDetail,
+  session : @contracts.AgentSession,
+) -> @contracts.AgentRecord? {
+  match agent_record_by_id(model.bot_agents, session.agent_id) {
+    Some(agent) => Some(agent)
+    None => {
+      match detail.agent {
+        Some(agent) if agent.id == session.agent_id => return Some(agent)
+        _ => ()
+      }
+      for state in chat_participant_states(detail) {
+        match state.agent {
+          Some(agent) if agent.id == session.agent_id => return Some(agent)
+          _ => ()
+        }
+        match state.active_agent_session {
+          Some(active) if active.agent_id == session.agent_id =>
+            match state.agent {
+              Some(agent) => return Some(agent)
+              None => ()
+            }
+          _ => ()
+        }
+        match state.latest_agent_session {
+          Some(latest) if latest.agent_id == session.agent_id =>
+            match state.agent {
+              Some(agent) => return Some(agent)
+              None => ()
+            }
+          _ => ()
+        }
+      }
+      None
+    }
+  }
+}
+
+///|
+fn chat_session_bot_id(
+  model : Model,
+  detail : @contracts.ChatDetail,
+  session : @contracts.AgentSession,
+) -> String {
+  match chat_session_agent(model, detail, session) {
+    Some(agent) => agent.bot_id
+    None => {
+      let states = chat_participant_states(detail)
+      for state in states {
+        match state.agent {
+          Some(agent) if agent.id == session.agent_id =>
+            return state.participant.bot_id
+          _ => ()
+        }
+        match state.active_agent_session {
+          Some(active) if active.agent_id == session.agent_id ||
+            active.id == session.id =>
+            return state.participant.bot_id
+          _ => ()
+        }
+        match state.latest_agent_session {
+          Some(latest) if latest.agent_id == session.agent_id ||
+            latest.id == session.id =>
+            return state.participant.bot_id
+          _ => ()
+        }
+      }
+      if states.length() == 1 {
+        states[0].participant.bot_id
+      } else {
+        ""
+      }
+    }
+  }
+}
+
+///|
+/// Optimistically fold a ChatSent / ChatStopped / ChatAgentSessionStarted
+/// result into `participant_states` and recompute the legacy ChatDetail fields
+/// with ADR-0024 §3 rules (legacy payloads keep `participant_states` omitted).
+fn chat_detail_with_session_update(
+  model : Model,
+  detail : @contracts.ChatDetail,
+  session : @contracts.AgentSession,
+  target_bot_id : String,
+  active : Bool,
+  updated_at : String,
+) -> @contracts.ChatDetail {
+  let updated_chat = {
+    ..detail.chat,
+    updated_at,
+  }
+  let session_agent = chat_session_agent(model, detail, session)
+  let states = chat_participant_states(detail)
+  let updated_states : Array[@contracts.ChatParticipantState] = []
+  let mut matched = false
+  for state in states {
+    let is_target = if target_bot_id != "" {
+      state.participant.bot_id == target_bot_id
+    } else {
+      states.length() == 1
+    }
+    if !is_target {
+      updated_states.push(state)
+    } else {
+      matched = true
+      let active_session = if active && !chat_session_terminal(session.state) {
+        Some(session)
+      } else {
+        None
+      }
+      let state_agent = match session_agent {
+        Some(agent) => Some(agent)
+        None => state.agent
+      }
+      updated_states.push(
+        @contracts.ChatParticipantState::new(
+          participant=state.participant,
+          active_agent_session=active_session,
+          latest_agent_session=Some(session),
+          agent=state_agent,
+        ),
+      )
+    }
+  }
+  if !matched {
+    let active_session = if active && !chat_session_terminal(session.state) {
+      Some(session)
+    } else {
+      None
+    }
+    let legacy_agent = match session_agent {
+      Some(agent) => Some(agent)
+      None => detail.agent
+    }
+    return @contracts.ChatDetail::new(
+      chat=updated_chat,
+      participants=detail.participants,
+      active_agent_session=active_session,
+      agent=legacy_agent,
+      latest_agent_session=Some(session),
+      participant_states=detail.participant_states,
+    )
+  }
+  let mut active_count = 0
+  let mut active_session : @contracts.AgentSession? = None
+  let mut active_agent : @contracts.AgentRecord? = None
+  for state in updated_states {
+    match state.active_agent_session {
+      Some(value) if !chat_session_terminal(value.state) => {
+        active_count = active_count + 1
+        active_session = Some(value)
+        active_agent = state.agent
+      }
+      _ => ()
+    }
+  }
+  let legacy_active = if active_count == 1 {
+    active_session
+  } else {
+    None
+  }
+  let legacy_agent = if active_count == 1 {
+    match active_agent {
+      Some(agent) => Some(agent)
+      None => session_agent
+    }
+  } else {
+    match session_agent {
+      Some(agent) => Some(agent)
+      None => detail.agent
+    }
+  }
+  @contracts.ChatDetail::new(
+    chat=updated_chat,
+    participants=detail.participants,
+    active_agent_session=legacy_active,
+    agent=legacy_agent,
+    latest_agent_session=Some(session),
+    participant_states=if detail.participant_states.is_empty() {
+      []
+    } else {
+      updated_states
+    },
+  )
+}
+
+///|
+/// Fold a live `chat.read` snapshot into the recipient's participant state so
+/// the participant rail follows session state without waiting for chat.get.
+fn chat_detail_with_recipient_read_state(
+  detail : @contracts.ChatDetail,
+  session_id : String,
+  state : String,
+  end_reason : String,
+) -> @contracts.ChatDetail {
+  if session_id == "" || state == "" {
+    return detail
+  }
+  let updated_states : Array[@contracts.ChatParticipantState] = []
+  for participant_state in chat_participant_states(detail) {
+    let updated = match participant_state.active_agent_session {
+      Some(active) if active.id == session_id =>
+        if chat_session_terminal(state) {
+          @contracts.ChatParticipantState::new(
+            participant=participant_state.participant,
+            active_agent_session=None,
+            latest_agent_session=Some({
+              ..active,
+              state,
+              end_reason,
+            }),
+            agent=participant_state.agent,
+          )
+        } else {
+          @contracts.ChatParticipantState::new(
+            participant=participant_state.participant,
+            active_agent_session=Some({
+              ..active,
+              state,
+              end_reason,
+            }),
+            latest_agent_session=match participant_state.latest_agent_session {
+              Some(latest) if latest.id == session_id =>
+                Some({
+                  ..latest,
+                  state,
+                  end_reason,
+                })
+              _ => participant_state.latest_agent_session
+            },
+            agent=participant_state.agent,
+          )
+        }
+      _ =>
+        match participant_state.latest_agent_session {
+          Some(latest) if latest.id == session_id =>
+            @contracts.ChatParticipantState::new(
+              participant=participant_state.participant,
+              active_agent_session=participant_state.active_agent_session,
+              latest_agent_session=Some({
+                ..latest,
+                state,
+                end_reason,
+              }),
+              agent=participant_state.agent,
+            )
+          _ => participant_state
+        }
+    }
+    updated_states.push(updated)
+  }
+  if detail.participant_states.is_empty() {
+    return detail
+  }
+  let mut active_count = 0
+  let mut active_session : @contracts.AgentSession? = None
+  let mut active_agent : @contracts.AgentRecord? = None
+  let mut latest_session : @contracts.AgentSession? = detail.latest_agent_session
+  let mut latest_agent : @contracts.AgentRecord? = detail.agent
+  for participant_state in updated_states {
+    match participant_state.active_agent_session {
+      Some(value) if !chat_session_terminal(value.state) => {
+        active_count = active_count + 1
+        active_session = Some(value)
+        active_agent = participant_state.agent
+      }
+      _ => ()
+    }
+    match participant_state.latest_agent_session {
+      Some(value) if value.id == session_id => {
+        latest_session = Some(value)
+        latest_agent = participant_state.agent
+      }
+      _ => ()
+    }
+  }
+  @contracts.ChatDetail::new(
+    chat=detail.chat,
+    participants=detail.participants,
+    active_agent_session=if active_count == 1 {
+      active_session
+    } else {
+      None
+    },
+    agent=if active_count == 1 {
+      active_agent
+    } else {
+      latest_agent
+    },
+    latest_agent_session=latest_session,
+    participant_states=updated_states,
+  )
+}
+
+///|
 fn latest_chat_for_bot(
   records : Array[ChatProjection],
   bot_id : String,
@@ -5272,6 +6414,139 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           bot_agent_list_commands(model, bot_id),
         )
       }
+    SelectChatRecipient(bot_id) => {
+      if chat_agent_switching(model) || model.selected_chat == "" {
+        (
+          {
+            ..model,
+            composer_bot_picker_open: false,
+          },
+          none,
+        )
+      } else {
+        match chat_detail_by_id(model.chat_details, model.selected_chat) {
+          Some(detail) => {
+            let active = chat_active_participant_states(detail)
+            let mut allowed = false
+            for state in active {
+              if state.participant.bot_id == bot_id {
+                allowed = true
+              }
+            }
+            if !allowed {
+              (
+                {
+                  ..model,
+                  composer_bot_picker_open: false,
+                  chat_error: tr(
+                    model.lang,
+                    "This Bot is not an active participant in the Chat.",
+                    "此 Bot 不是该对话的活跃参与者。",
+                  ),
+                },
+                none,
+              )
+            } else {
+              let state = participant_state_for_bot(detail, bot_id)
+              let host_state = match state {
+                Some(value) => participant_state_state(value)
+                None => ""
+              }
+              let host_end_reason = match state {
+                Some(value) => participant_state_end_reason(value)
+                None => ""
+              }
+              let workspace_id = match state {
+                Some(value) =>
+                  participant_state_workspace_id(model, value)
+                None => chat_default_workspace_id(model)
+              }
+              let worktree_id = match state {
+                Some(value) => participant_state_worktree_id(value)
+                None => ""
+              }
+              let session_id = match state {
+                Some(value) => participant_state_session_id(value)
+                None => ""
+              }
+              let old_recipient = selected_chat_recipient_bot(model)
+              let commands : Array[MachineCommand] = []
+              if bot_projection_exists(model, bot_id) {
+                commands.push(BotAgentList(bot_id))
+              }
+              if session_id != "" {
+                commands.push(ChatRead(model.selected_chat, session_id, 0L, false))
+              }
+              if workspace_id != "" {
+                commands.push(ProjectListWorktrees(workspace_id))
+                commands.push(ChatGitStatus(workspace_id, worktree_id))
+                commands.push(ChatGitDiff(workspace_id, "", worktree_id))
+              }
+              (
+                {
+                  ..model,
+                  selected_bot: bot_id,
+                  chat_recipient_bot: bot_id,
+                  composer_bot_picker_open: false,
+                  composer_agent_picker_open: false,
+                  // The chosen Agent belongs to the previous recipient Bot;
+                  // never launch it for a different participant.
+                  chat_agent_choice: if bot_id == old_recipient {
+                    model.chat_agent_choice
+                  } else {
+                    ""
+                  },
+                  chat_session_state: host_state,
+                  chat_session_end_reason: host_end_reason,
+                  chat_workspace_id: workspace_id,
+                  chat_worktree_id: worktree_id,
+                  chat_git_status_text: "",
+                  chat_git_diff_text: "",
+                  chat_git_status_loading: workspace_id != "",
+                  chat_git_diff_loading: workspace_id != "",
+                  chat_git_review_workspace: workspace_id,
+                  chat_git_review_worktree: worktree_id,
+                  chat_read_cursor: 0L,
+                  chat_live_text: "",
+                  chat_live_thinking: "",
+                  chat_live_answer: "",
+                  chat_thinking_open: false,
+                  chat_thinking_phase: "done",
+                  chat_reveal_key: "",
+                  chat_reveal_count: 0,
+                  chat_thinking_reveal_count: 0,
+                  chat_pending_decision: "",
+                  chat_pending_prompt: "",
+                  chat_error: "",
+                  chat_notice: "",
+                  chat_focus_session: "",
+                  agent: {
+                    ..model.agent,
+                    workspace_id,
+                    state_text: host_state,
+                    stop_reason: "",
+                  },
+                },
+                commands,
+              )
+            }
+          }
+          None =>
+            (
+              {
+                ..model,
+                composer_bot_picker_open: false,
+                chat_error: tr(
+                  model.lang,
+                  "Chat details are not loaded yet.",
+                  "对话详情尚未加载。",
+                ),
+              },
+              none,
+            )
+        }
+      }
+    }
     ComposerBotPicker(open) =>
       (
         {
@@ -5316,9 +6591,24 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           none,
         )
       } else if switching_to_other && chat_exists && live_switchable {
+        let recipient_bot = selected_chat_recipient_bot(model)
         match agent_record_by_id(model.bot_agents, agent_id) {
           Some(target) =>
-            if model.chat_workspace_id == "" {
+            if recipient_bot != "" && target.bot_id != "" &&
+              target.bot_id != recipient_bot {
+              (
+                {
+                  ..model,
+                  composer_agent_picker_open: false,
+                  chat_error: tr(
+                    model.lang,
+                    "This Agent belongs to another Bot and cannot run in the selected recipient's session.",
+                    "此智能体属于其他 Bot，不能在当前收件人的会话中运行。",
+                  ),
+                },
+                none,
+              )
+            } else if model.chat_workspace_id == "" {
               (
                 {
                   ..model,
@@ -5382,24 +6672,59 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           none,
         )
       } else {
-        (
-          {
-            ..model,
-            chat_agent_choice: agent_id,
-            composer_agent_picker_open: false,
-            chat_error: "",
-            chat_notice: if switching_to_other {
-              tr(
-                model.lang,
-                "Agent chosen for the next session. Start it to run this Agent.",
-                "已为下一个会话选择智能体。启动会话即可运行。",
-              )
-            } else {
-              model.chat_notice
+        let recipient_bot = if chat_exists {
+          selected_chat_recipient_bot(model)
+        } else {
+          ""
+        }
+        let target = agent_record_by_id(model.bot_agents, agent_id)
+        let wrong_bot = match target {
+          Some(record) =>
+            recipient_bot != "" && record.bot_id != "" &&
+            record.bot_id != recipient_bot
+          None => recipient_bot != "" && model.bot_agents_loaded
+        }
+        if wrong_bot {
+          (
+            {
+              ..model,
+              composer_agent_picker_open: false,
+              chat_error: if target is Some(_) {
+                tr(
+                  model.lang,
+                  "This Agent belongs to another Bot and cannot run in the selected recipient's session.",
+                  "此智能体属于其他 Bot，不能在当前收件人的会话中运行。",
+                )
+              } else {
+                tr(
+                  model.lang,
+                  "This Agent is not available for the selected recipient Bot.",
+                  "所选接收 Bot 没有这个智能体。",
+                )
+              },
             },
-          },
-          none,
-        )
+            none,
+          )
+        } else {
+          (
+            {
+              ..model,
+              chat_agent_choice: agent_id,
+              composer_agent_picker_open: false,
+              chat_error: "",
+              chat_notice: if switching_to_other {
+                tr(
+                  model.lang,
+                  "Agent chosen for the next session. Start it to run this Agent.",
+                  "已为下一个会话选择智能体。启动会话即可运行。",
+                )
+              } else {
+                model.chat_notice
+              },
+            },
+            none,
+          )
+        }
       }
     }
     ComposerAgentPicker(open) =>
@@ -5418,13 +6743,54 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
       match chat_by_id(model.chats, chat_id) {
         Some(chat) => {
           let detail = chat_detail_by_id(model.chat_details, chat.id)
-          let session = match detail {
-            Some(value) => value.active_agent_session
+          let recipient = match detail {
+            Some(value) =>
+              detail_recipient_bot(
+                value,
+                if model.selected_chat == chat.id {
+                  model.chat_recipient_bot
+                } else {
+                  ""
+                },
+                if model.selected_chat == chat.id || chat.bot_id == "" {
+                  model.selected_bot
+                } else {
+                  ""
+                },
+              )
+            None =>
+              if chat.bot_id != "" {
+                chat.bot_id
+              } else if model.selected_chat == chat.id {
+                model.chat_recipient_bot
+              } else {
+                model.selected_bot
+              }
+          }
+          let recipient_state = match detail {
+            Some(value) => participant_state_for_bot(value, recipient)
             None => None
           }
-          let session_id = match session {
-            Some(record) => record.id
-            None => chat.agent_session_id
+          let session = match recipient_state {
+            Some(value) => value.active_agent_session
+            None =>
+              match detail {
+                Some(value) => value.active_agent_session
+                None => None
+              }
+          }
+          let session_id = match recipient_state {
+            Some(value) => participant_state_session_id(value)
+            None =>
+              match detail {
+                Some(value) =>
+                  if detail_session_id(value) != "" {
+                    detail_session_id(value)
+                  } else {
+                    chat.agent_session_id
+                  }
+                None => chat.agent_session_id
+              }
           }
           let workspace_id = match session {
             Some(record) =>
@@ -5433,11 +6799,52 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
               } else {
                 record.workspace_id
               }
-            None => chat_default_workspace_id(model)
+            None =>
+              match recipient_state {
+                Some(value) =>
+                  match value.latest_agent_session {
+                    Some(record) =>
+                      if record.workspace_id == "" {
+                        chat_default_workspace_id(model)
+                      } else {
+                        record.workspace_id
+                      }
+                    None => chat_default_workspace_id(model)
+                  }
+                None => chat_default_workspace_id(model)
+              }
           }
           let worktree_id = match session {
             Some(record) => record.worktree_id
             None => ""
+          }
+          let host_state = match recipient_state {
+            Some(value) => participant_state_state(value)
+            None =>
+              match detail {
+                Some(value) =>
+                  if detail_session_state(value) != "" {
+                    detail_session_state(value)
+                  } else if session_id == "" {
+                    chat.state
+                  } else {
+                    chat.agent_state
+                  }
+                None =>
+                  if session_id == "" {
+                    chat.state
+                  } else {
+                    chat.agent_state
+                  }
+              }
+          }
+          let host_end_reason = match recipient_state {
+            Some(value) => participant_state_end_reason(value)
+            None =>
+              match detail {
+                Some(value) => detail_session_end_reason(value)
+                None => ""
+              }
           }
           let agent = {
             ..model.agent,
@@ -5445,19 +6852,21 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
             transcript: "",
             cursor: 0L,
             pending_decision: "",
-            state_text: if session_id == "" {
-              chat.state
-            } else {
-              chat.agent_state
-            },
+            state_text: host_state,
             stop_reason: "",
           }
           (
             {
               ..model,
               page: Workroom,
-              inbox: { ..model.inbox, open_decision: "" },
-              selected_bot: chat.bot_id,
+              inbox: {
+                ..model.inbox,
+                open_decision: "",
+                target_bot: "",
+                target_picker_open: false,
+              },
+              selected_bot: if recipient != "" { recipient } else { chat.bot_id },
+              chat_recipient_bot: recipient,
               selected_chat: chat.id,
               composing_new_chat: false,
               agent,
@@ -5477,11 +6886,8 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
               chat_thinking_reveal_count: 0,
               chat_follow_latest: false,
               chat_scroll_offset: 0.0,
-              chat_session_state: if session_id == "" {
-                chat.state
-              } else {
-                chat.agent_state
-              },
+              chat_session_state: host_state,
+              chat_session_end_reason: host_end_reason,
               chat_pending_decision: chat.pending_decision,
               chat_workspace_id: workspace_id,
               chat_worktree_id: worktree_id,
@@ -6103,34 +7509,123 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
       // without cancelling an optimistic start, ending or Agent switch.
       let selected_record = chat_by_id(chats, selected_chat)
       let selected_detail = chat_detail_by_id(details, selected_chat)
-      let host_state = match selected_record {
-        Some(record) => record.agent_state
-        None => ""
+      let previous_recipient = selected_chat_recipient_bot(model)
+      let selected_recipient = match selected_detail {
+        Some(detail) =>
+          detail_recipient_bot(
+            detail,
+            if selected_chat == model.selected_chat {
+              model.chat_recipient_bot
+            } else {
+              ""
+            },
+            if selected_chat == model.selected_chat ||
+              model.composing_new_chat ||
+              selected_chat == "" {
+              model.selected_bot
+            } else {
+              ""
+            },
+          )
+        None =>
+          match selected_record {
+            Some(record) => record.bot_id
+            None => ""
+          }
       }
-      let host_end_reason = match selected_detail {
-        Some(detail) => detail_session_end_reason(detail)
-        None => ""
+      let recipient_state = match selected_detail {
+        Some(detail) => participant_state_for_bot(detail, selected_recipient)
+        None => None
       }
-      let preserve_optimistic = model.chat_agent_switching_chat == selected_chat ||
+      let host_state = match recipient_state {
+        Some(state) => participant_state_state(state)
+        None =>
+          match selected_detail {
+            Some(detail) =>
+              if detail_session_state(detail) != "" {
+                detail_session_state(detail)
+              } else {
+                match selected_record {
+                  Some(record) => record.agent_state
+                  None => ""
+                }
+              }
+            None =>
+              match selected_record {
+                Some(record) => record.agent_state
+                None => ""
+              }
+          }
+      }
+      let host_end_reason = match recipient_state {
+        Some(state) => participant_state_end_reason(state)
+        None =>
+          match selected_detail {
+            Some(detail) => detail_session_end_reason(detail)
+            None => ""
+          }
+      }
+      let recipient_changed = selected_chat != "" &&
+        selected_chat == model.selected_chat &&
+        selected_recipient != previous_recipient
+      let preserve_optimistic = !recipient_changed &&
         (
-          model.chat_session_state == @contracts.AGENT_SESSION_STATE_STARTING &&
-          host_state == ""
-        ) ||
-        (
-          model.chat_session_state == @contracts.AGENT_SESSION_STATE_ENDING &&
+          model.chat_agent_switching_chat == selected_chat ||
           (
-            host_state == @contracts.AGENT_SESSION_STATE_ACTIVE ||
-            host_state == @contracts.AGENT_SESSION_STATE_WAITING
+            model.chat_session_state == @contracts.AGENT_SESSION_STATE_STARTING &&
+            host_state == ""
+          ) ||
+          (
+            model.chat_session_state == @contracts.AGENT_SESSION_STATE_ENDING &&
+            (
+              host_state == @contracts.AGENT_SESSION_STATE_ACTIVE ||
+              host_state == @contracts.AGENT_SESSION_STATE_WAITING
+            )
           )
         )
       let reconcile = selected_chat != "" &&
         selected_chat == model.selected_chat &&
         !model.composing_new_chat &&
         !preserve_optimistic
+      let recipient_session_id = match recipient_state {
+        Some(state) => participant_state_session_id(state)
+        None =>
+          match selected_detail {
+            Some(detail) => detail_session_id(detail)
+            None => ""
+          }
+      }
+      let recipient_workspace_id = match recipient_state {
+        Some(state) => participant_state_workspace_id(model, state)
+        None => chat_default_workspace_id(model)
+      }
+      let recipient_worktree_id = match recipient_state {
+        Some(state) => participant_state_worktree_id(state)
+        None => ""
+      }
       let commands : Array[MachineCommand] = []
       if open_chat != "" && chat_get_chat != open_chat {
         chat_get_chat = open_chat
         commands.push(ChatGet(open_chat))
+      }
+      if recipient_changed {
+        if recipient_session_id != "" {
+          commands.push(
+            ChatRead(selected_chat, recipient_session_id, 0L, false),
+          )
+        }
+        if bot_projection_exists(model, selected_recipient) {
+          commands.push(BotAgentList(selected_recipient))
+        }
+        if recipient_workspace_id != "" {
+          commands.push(ProjectListWorktrees(recipient_workspace_id))
+          commands.push(
+            ChatGitStatus(recipient_workspace_id, recipient_worktree_id),
+          )
+          commands.push(
+            ChatGitDiff(recipient_workspace_id, "", recipient_worktree_id),
+          )
+        }
       }
       (
         {
@@ -6139,6 +7634,16 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           chat_details: details,
           chats_loaded: true,
           selected_chat,
+          selected_bot: if selected_chat != "" && selected_recipient != "" {
+            selected_recipient
+          } else {
+            model.selected_bot
+          },
+          chat_recipient_bot: if selected_chat != "" && selected_recipient != "" {
+            selected_recipient
+          } else {
+            model.chat_recipient_bot
+          },
           page,
           route_target,
           route_note,
@@ -6153,8 +7658,113 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           } else {
             model.chat_session_end_reason
           },
+          chat_workspace_id: if recipient_changed {
+            recipient_workspace_id
+          } else {
+            model.chat_workspace_id
+          },
+          chat_worktree_id: if recipient_changed {
+            recipient_worktree_id
+          } else {
+            model.chat_worktree_id
+          },
+          chat_git_status_text: if recipient_changed {
+            ""
+          } else {
+            model.chat_git_status_text
+          },
+          chat_git_diff_text: if recipient_changed {
+            ""
+          } else {
+            model.chat_git_diff_text
+          },
+          chat_git_status_loading: if recipient_changed {
+            recipient_workspace_id != ""
+          } else {
+            model.chat_git_status_loading
+          },
+          chat_git_diff_loading: if recipient_changed {
+            recipient_workspace_id != ""
+          } else {
+            model.chat_git_diff_loading
+          },
+          chat_git_review_workspace: if recipient_changed {
+            recipient_workspace_id
+          } else {
+            model.chat_git_review_workspace
+          },
+          chat_git_review_worktree: if recipient_changed {
+            recipient_worktree_id
+          } else {
+            model.chat_git_review_worktree
+          },
+          chat_read_cursor: if recipient_changed {
+            0L
+          } else {
+            model.chat_read_cursor
+          },
+          chat_live_text: if recipient_changed {
+            ""
+          } else {
+            model.chat_live_text
+          },
+          chat_live_thinking: if recipient_changed {
+            ""
+          } else {
+            model.chat_live_thinking
+          },
+          chat_live_answer: if recipient_changed {
+            ""
+          } else {
+            model.chat_live_answer
+          },
+          chat_thinking_open: if recipient_changed {
+            false
+          } else {
+            model.chat_thinking_open
+          },
+          chat_thinking_phase: if recipient_changed {
+            "done"
+          } else {
+            model.chat_thinking_phase
+          },
+          chat_reveal_key: if recipient_changed {
+            ""
+          } else {
+            model.chat_reveal_key
+          },
+          chat_reveal_count: if recipient_changed {
+            0
+          } else {
+            model.chat_reveal_count
+          },
+          chat_thinking_reveal_count: if recipient_changed {
+            0
+          } else {
+            model.chat_thinking_reveal_count
+          },
+          chat_pending_prompt: if recipient_changed {
+            ""
+          } else {
+            model.chat_pending_prompt
+          },
+          chat_agent_choice: if recipient_changed {
+            ""
+          } else {
+            model.chat_agent_choice
+          },
+          agent: if recipient_changed {
+            {
+              ..model.agent,
+              workspace_id: recipient_workspace_id,
+              state_text: host_state,
+              stop_reason: "",
+            }
+          } else {
+            model.agent
+          },
           chat_pending_decision: if reconcile &&
-            chat_session_terminal(host_state) {
+            (chat_session_terminal(host_state) || recipient_changed) {
             ""
           } else {
             model.chat_pending_decision
@@ -6174,19 +7784,50 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
         let chats = chats_with_detail(model.chats, detail)
         let details = details_with(model.chat_details, detail)
         let chat = chat_projection_from_detail(detail)
-        let session_id = detail_session_id(detail)
-        let workspace_id = match detail.active_agent_session {
-          Some(session) =>
-            if session.workspace_id == "" {
-              chat_default_workspace_id(model)
-            } else {
-              session.workspace_id
-            }
+        let preferred = if model.selected_chat == chat.id {
+          model.chat_recipient_bot
+        } else {
+          ""
+        }
+        let fallback = if model.selected_chat == chat.id ||
+          model.composing_new_chat ||
+          chat.bot_id == "" {
+          model.selected_bot
+        } else {
+          ""
+        }
+        let recipient = detail_recipient_bot(detail, preferred, fallback)
+        let recipient_bot = if recipient != "" {
+          recipient
+        } else if chat.bot_id != "" {
+          chat.bot_id
+        } else {
+          model.selected_bot
+        }
+        let recipient_state = participant_state_for_bot(detail, recipient_bot)
+        let recipient_session_id = match recipient_state {
+          Some(state) => participant_state_session_id(state)
+          None => detail_session_id(detail)
+        }
+        let host_state = match recipient_state {
+          Some(state) => participant_state_state(state)
+          None => chat.agent_state
+        }
+        let host_end_reason = match recipient_state {
+          Some(state) => participant_state_end_reason(state)
+          None => detail_session_end_reason(detail)
+        }
+        let workspace_id = match recipient_state {
+          Some(state) => participant_state_workspace_id(model, state)
           None => chat_default_workspace_id(model)
         }
-        let worktree_id = match detail.active_agent_session {
-          Some(session) => session.worktree_id
-          None => ""
+        let worktree_id = match recipient_state {
+          Some(state) => participant_state_worktree_id(state)
+          None =>
+            match detail.active_agent_session {
+              Some(session) => session.worktree_id
+              None => ""
+            }
         }
         // A chat.get for the Chat that is already open is a metadata refresh,
         // not a navigation. Replaying the initial load here would clear the
@@ -6197,6 +7838,36 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           model.chat_messages_chat == chat.id &&
           (model.chat_messages_loaded || !model.chat_messages.is_empty())
         if already_open {
+          let previous_recipient = selected_chat_recipient_bot(model)
+          let recipient_changed = recipient_bot != "" &&
+            recipient_bot != previous_recipient
+          let preserve_switch = model.chat_agent_switching_chat == chat.id
+          let preserve_start = host_state == "" &&
+            model.chat_session_state ==
+            @contracts.AGENT_SESSION_STATE_STARTING
+          let preserve_ending = model.chat_session_state ==
+            @contracts.AGENT_SESSION_STATE_ENDING &&
+            (
+              host_state == @contracts.AGENT_SESSION_STATE_ACTIVE ||
+              host_state == @contracts.AGENT_SESSION_STATE_WAITING
+            )
+          let keep_optimistic = preserve_switch || preserve_start || preserve_ending
+          let commands : Array[MachineCommand] = []
+          if recipient_changed {
+            if recipient_session_id != "" {
+              commands.push(
+                ChatRead(chat.id, recipient_session_id, 0L, false),
+              )
+            }
+            if bot_projection_exists(model, recipient_bot) {
+              commands.push(BotAgentList(recipient_bot))
+            }
+            if workspace_id != "" {
+              commands.push(ProjectListWorktrees(workspace_id))
+              commands.push(ChatGitStatus(workspace_id, worktree_id))
+              commands.push(ChatGitDiff(workspace_id, "", worktree_id))
+            }
+          }
           return (
             {
               ..model,
@@ -6205,49 +7876,129 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
               chat_details: details,
               chats_loaded: true,
               selected_chat: chat.id,
-              selected_bot: if chat.bot_id == "" {
+              selected_bot: if recipient_bot == "" {
                 model.selected_bot
               } else {
-                chat.bot_id
+                recipient_bot
+              },
+              chat_recipient_bot: if recipient_bot == "" {
+                model.chat_recipient_bot
+              } else {
+                recipient_bot
               },
               composing_new_chat: false,
               route_target: RouteChat(chat.id),
               route_note: "",
               // A metadata refresh must not cancel an in-flight session start
               // or Agent switch just because chat.get raced ahead of it.
-              chat_session_state: if model.chat_agent_switching_chat == chat.id {
-                model.chat_session_state
-              } else if chat.agent_state == "" &&
-                model.chat_session_state ==
-                @contracts.AGENT_SESSION_STATE_STARTING {
+              chat_session_state: if keep_optimistic {
                 model.chat_session_state
               } else {
-                chat.agent_state
+                host_state
               },
-              chat_session_end_reason: if model.chat_agent_switching_chat ==
-                chat.id {
-                model.chat_session_end_reason
-              } else if chat.agent_state == "" &&
-                model.chat_session_state ==
-                @contracts.AGENT_SESSION_STATE_STARTING {
+              chat_session_end_reason: if keep_optimistic {
                 model.chat_session_end_reason
               } else {
-                detail_session_end_reason(detail)
+                host_end_reason
               },
-              chat_pending_decision: if chat_session_terminal(
-                chat.agent_state
-              ) {
+              chat_pending_decision: if recipient_changed ||
+                chat_session_terminal(host_state) {
                 ""
               } else {
                 model.chat_pending_decision
               },
               chat_workspace_id: workspace_id,
               chat_worktree_id: worktree_id,
+              chat_git_status_text: if recipient_changed {
+                ""
+              } else {
+                model.chat_git_status_text
+              },
+              chat_git_diff_text: if recipient_changed {
+                ""
+              } else {
+                model.chat_git_diff_text
+              },
+              chat_git_status_loading: if recipient_changed {
+                workspace_id != ""
+              } else {
+                model.chat_git_status_loading
+              },
+              chat_git_diff_loading: if recipient_changed {
+                workspace_id != ""
+              } else {
+                model.chat_git_diff_loading
+              },
               chat_git_review_workspace: workspace_id,
               chat_git_review_worktree: worktree_id,
+              chat_read_cursor: if recipient_changed {
+                0L
+              } else {
+                model.chat_read_cursor
+              },
+              chat_live_text: if recipient_changed {
+                ""
+              } else {
+                model.chat_live_text
+              },
+              chat_live_thinking: if recipient_changed {
+                ""
+              } else {
+                model.chat_live_thinking
+              },
+              chat_live_answer: if recipient_changed {
+                ""
+              } else {
+                model.chat_live_answer
+              },
+              chat_thinking_open: if recipient_changed {
+                false
+              } else {
+                model.chat_thinking_open
+              },
+              chat_thinking_phase: if recipient_changed {
+                "done"
+              } else {
+                model.chat_thinking_phase
+              },
+              chat_reveal_key: if recipient_changed {
+                ""
+              } else {
+                model.chat_reveal_key
+              },
+              chat_reveal_count: if recipient_changed {
+                0
+              } else {
+                model.chat_reveal_count
+              },
+              chat_thinking_reveal_count: if recipient_changed {
+                0
+              } else {
+                model.chat_thinking_reveal_count
+              },
+              chat_pending_prompt: if recipient_changed {
+                ""
+              } else {
+                model.chat_pending_prompt
+              },
+              chat_agent_choice: if recipient_changed {
+                ""
+              } else {
+                model.chat_agent_choice
+              },
+              agent: {
+                ..model.agent,
+                workspace_id,
+                state_text: host_state,
+                stop_reason: if recipient_changed {
+                  ""
+                } else {
+                  model.agent.stop_reason
+                },
+              },
               chat_get_chat: "",
             },
-            none,
+            commands,
           )
         }
         // Open on the newest page instead of walking the whole history from
@@ -6256,19 +8007,19 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
         let commands : Array[MachineCommand] = [
           ChatMessages(chat.id, "", "", true, 50),
         ]
-        if session_id != "" {
-          commands.push(ChatRead(chat.id, 0L, false))
+        if recipient_session_id != "" {
+          commands.push(ChatRead(chat.id, recipient_session_id, 0L, false))
         }
         if workspace_id != "" {
           commands.push(ProjectListWorktrees(workspace_id))
           commands.push(ChatGitStatus(workspace_id, worktree_id))
           commands.push(ChatGitDiff(workspace_id, "", worktree_id))
         }
-        if bot_projection_exists(model, chat.bot_id) {
-          // The composer's Agent control lists this Bot's Agents; load them
-          // with the Chat instead of relying on whichever Bot was selected
-          // last in the sidebar.
-          commands.push(BotAgentList(chat.bot_id))
+        if bot_projection_exists(model, recipient_bot) {
+          // The composer's Agent control lists the recipient Bot's Agents;
+          // load them with the Chat instead of relying on whichever Bot was
+          // selected last in the sidebar.
+          commands.push(BotAgentList(recipient_bot))
         }
         (
           {
@@ -6278,11 +8029,12 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
             chat_details: details,
             chats_loaded: true,
             selected_chat: chat.id,
-            selected_bot: if chat.bot_id == "" {
+            selected_bot: if recipient_bot == "" {
               model.selected_bot
             } else {
-              chat.bot_id
+              recipient_bot
             },
+            chat_recipient_bot: recipient_bot,
             composing_new_chat: false,
             chat_messages_chat: chat.id,
             chat_messages_after: "",
@@ -6306,8 +8058,8 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
             chat_scroll_request_id: (model.chat_scroll_request_id + 1).max(
               model.scroll_epoch + 102,
             ),
-            chat_session_state: chat.agent_state,
-            chat_session_end_reason: detail_session_end_reason(detail),
+            chat_session_state: host_state,
+            chat_session_end_reason: host_end_reason,
             chat_pending_decision: "",
             chat_workspace_id: workspace_id,
             chat_worktree_id: worktree_id,
@@ -6341,6 +8093,12 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
             route_note: "",
             chat_draft: { ..model.chat_draft, busy: false, message: "", },
             scroll_epoch: model.scroll_epoch + 1,
+            agent: {
+              ..model.agent,
+              workspace_id,
+              state_text: host_state,
+              stop_reason: "",
+            },
           },
           commands,
         )
@@ -6489,7 +8247,13 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           model.page == Workroom &&
           model.selected_chat != "" &&
           chat_id != model.selected_chat
+        ) ||
+        (
+          read.session_id != "" &&
+          read.session_id != selected_chat_recipient_session_id(model)
         ) {
+        // A late read from a previously selected participant or an ended
+        // session must not overwrite the current recipient's live state.
         (model, none)
       } else {
         let live = if read.cursor > model.chat_read_cursor {
@@ -6569,9 +8333,35 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           session_state != model.chat_session_state ||
           end_reason != model.chat_session_end_reason ||
           pending != model.chat_pending_decision
+        let updated_detail = match chat_detail_by_id(model.chat_details, chat_id) {
+          Some(detail) =>
+            if read.session_id != "" && read.state != "" {
+              Some(
+                chat_detail_with_recipient_read_state(
+                  detail,
+                  read.session_id,
+                  session_state,
+                  end_reason,
+                ),
+              )
+            } else {
+              None
+            }
+          None => None
+        }
+        let chats = match updated_detail {
+          Some(detail) => chats_with_detail(model.chats, detail)
+          None => model.chats
+        }
+        let details = match updated_detail {
+          Some(detail) => details_with(model.chat_details, detail)
+          None => model.chat_details
+        }
         (
           {
             ..model,
+            chats,
+            chat_details: details,
             chat_read_cursor: if read.cursor > model.chat_read_cursor {
               read.cursor
             } else {
@@ -6622,33 +8412,53 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
       }
     ChatSent(message, session) => {
       let messages = merge_chat_messages(model.chat_messages, [message])
-      let chats = match chat_by_id(model.chats, message.chat_id) {
-        Some(chat) =>
-          chats_with_detail(model.chats, {
-            chat: {
-              id: chat.id,
-              org_id: "",
-              title: chat.title,
-              project_id: chat.project_id,
-              summary_ref: "",
-              state: chat.state,
-              created_at: chat.created_at,
-              updated_at: message.created_at,
-              archived_at: "",
-            },
-            participants: match chat_detail_by_id(model.chat_details, chat.id) {
-              Some(detail) => detail.participants
-              None => []
-            },
-            active_agent_session: Some(session),
-            agent: match chat_detail_by_id(model.chat_details, chat.id) {
-              Some(detail) => detail.agent
-              None => None
-            },
-            latest_agent_session: Some(session),
-          })
+      let detail_base = chat_detail_base(model, message.chat_id)
+      let session_bot = match detail_base {
+        Some(detail) => chat_session_bot_id(model, detail, session)
+        None =>
+          match agent_record_by_id(model.bot_agents, session.agent_id) {
+            Some(agent) => agent.bot_id
+            None => message.recipient_bot_id
+          }
+      }
+      let target_bot = if session_bot != "" {
+        session_bot
+      } else if message.recipient_bot_id != "" {
+        message.recipient_bot_id
+      } else if message.chat_id == model.selected_chat &&
+        selected_chat_recipient_bot(model) != "" {
+        selected_chat_recipient_bot(model)
+      } else {
+        ""
+      }
+      let updated_detail = match detail_base {
+        Some(detail) =>
+          Some(
+            chat_detail_with_session_update(
+              model,
+              detail,
+              session,
+              target_bot,
+              true,
+              message.created_at,
+            ),
+          )
+        None => None
+      }
+      let chats = match updated_detail {
+        Some(detail) => chats_with_detail(model.chats, detail)
         None => model.chats
       }
+      let details = match updated_detail {
+        Some(detail) => details_with(model.chat_details, detail)
+        None => model.chat_details
+      }
+      let recipient_matches = message.chat_id == model.selected_chat &&
+        (
+          target_bot == "" ||
+          target_bot == selected_chat_recipient_bot(model) ||
+          !selected_chat_multi_active(model)
+        )
       (
         {
           ..model,
@@ -6656,21 +8466,79 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           chat_messages_chat: message.chat_id,
           chat_messages_after: last_chat_message_id(messages),
           chats,
-          chat_session_state: session.state,
-          chat_session_end_reason: "",
-          chat_live_thinking: "",
-          chat_live_answer: "",
-          chat_reveal_key: chat_reveal_live_key(message.chat_id),
-          chat_reveal_count: 0,
-          chat_thinking_reveal_count: 0,
-          chat_follow_latest: true,
+          chat_details: details,
+          chat_session_state: if recipient_matches {
+            session.state
+          } else {
+            model.chat_session_state
+          },
+          chat_session_end_reason: if recipient_matches {
+            ""
+          } else {
+            model.chat_session_end_reason
+          },
+          chat_live_thinking: if recipient_matches {
+            ""
+          } else {
+            model.chat_live_thinking
+          },
+          chat_live_answer: if recipient_matches {
+            ""
+          } else {
+            model.chat_live_answer
+          },
+          chat_reveal_key: if recipient_matches {
+            chat_reveal_live_key(message.chat_id)
+          } else {
+            model.chat_reveal_key
+          },
+          chat_reveal_count: if recipient_matches {
+            0
+          } else {
+            model.chat_reveal_count
+          },
+          chat_thinking_reveal_count: if recipient_matches {
+            0
+          } else {
+            model.chat_thinking_reveal_count
+          },
+          chat_follow_latest: if recipient_matches {
+            true
+          } else {
+            model.chat_follow_latest
+          },
           chat_scroll_request_id: model.chat_scroll_request_id + 1,
-          chat_thinking_phase: "thinking",
-          chat_thinking_open: true,
-          chat_messages_in_flight: true,
-          chat_loading_older: false,
-          chat_notice: tr(model.lang, "Message sent", "消息已发送"),
-          chat_error: "",
+          chat_thinking_phase: if recipient_matches {
+            "thinking"
+          } else {
+            model.chat_thinking_phase
+          },
+          chat_thinking_open: if recipient_matches {
+            true
+          } else {
+            model.chat_thinking_open
+          },
+          chat_messages_in_flight: if recipient_matches {
+            true
+          } else {
+            model.chat_messages_in_flight
+          },
+          chat_loading_older: if recipient_matches {
+            false
+          } else {
+            model.chat_loading_older
+          },
+          chat_notice: if recipient_matches {
+            tr(model.lang, "Message sent", "消息已发送")
+          } else {
+            model.chat_notice
+          },
+          chat_error: if recipient_matches { "" } else { model.chat_error },
+          chat_pending_prompt: if recipient_matches {
+            ""
+          } else {
+            model.chat_pending_prompt
+          },
         },
         [
           // Drain anything newer than the sent message; the optimistic copy
@@ -6687,188 +8555,347 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
       )
     }
     ChatStopped(session, stopped) => {
-      let mut chats = model.chats
-      match chat_by_id(model.chats, session.chat_id) {
-        Some(chat) =>
-          chats = chats_with_detail(model.chats, {
-            chat: {
-              id: chat.id,
-              org_id: "",
-              title: chat.title,
-              project_id: chat.project_id,
-              summary_ref: "",
-              state: chat.state,
-              created_at: chat.created_at,
-              updated_at: session.updated_at,
-              archived_at: "",
-            },
-            participants: chat.participants.map(fn(bot_id) {
-              @contracts.ChatParticipant::new(
-                chat_id=chat.id,
-                bot_id~,
-                added_at="",
-              )
-            }),
-            active_agent_session: Some(session),
-            agent: match chat_detail_by_id(model.chat_details, chat.id) {
-              Some(detail) => detail.agent
-              None => None
-            },
-            latest_agent_session: Some(session),
-          })
-        None => ()
+      let detail_base = chat_detail_base(model, session.chat_id)
+      let session_bot = match detail_base {
+        Some(detail) => chat_session_bot_id(model, detail, session)
+        None =>
+          match agent_record_by_id(model.bot_agents, session.agent_id) {
+            Some(agent) => agent.bot_id
+            None => ""
+          }
       }
+      let target_bot = if session_bot != "" {
+        session_bot
+      } else if session.chat_id == model.selected_chat {
+        selected_chat_recipient_bot(model)
+      } else {
+        ""
+      }
+      let updated_detail = match detail_base {
+        Some(detail) =>
+          Some(
+            chat_detail_with_session_update(
+              model,
+              detail,
+              session,
+              target_bot,
+              false,
+              session.updated_at,
+            ),
+          )
+        None => None
+      }
+      let chats = match updated_detail {
+        Some(detail) => chats_with_detail(model.chats, detail)
+        None => model.chats
+      }
+      let details = match updated_detail {
+        Some(detail) => details_with(model.chat_details, detail)
+        None => model.chat_details
+      }
+      let selected = session.chat_id == model.selected_chat
+      let recipient_matches = selected &&
+        (
+          target_bot == "" ||
+          target_bot == selected_chat_recipient_bot(model) ||
+          !selected_chat_multi_active(model)
+        )
       (
         {
           ..model,
           chats,
-          chat_session_state: session.state,
-          chat_session_end_reason: session.end_reason,
-          chat_thinking_phase: "done",
-          chat_thinking_open: false,
-          chat_messages_in_flight: false,
-          chat_loading_older: false,
-          chat_get_chat: session.chat_id,
-          chat_notice: if stopped {
-            tr(model.lang, "Agent session stopped", "智能体会话已停止")
+          chat_details: details,
+          chat_session_state: if recipient_matches {
+            session.state
           } else {
-            tr(
-              model.lang,
-              "Agent session was already closed",
-              "智能体会话此前已关闭",
-            )
+            model.chat_session_state
           },
-          chat_error: "",
+          chat_session_end_reason: if recipient_matches {
+            session.end_reason
+          } else {
+            model.chat_session_end_reason
+          },
+          chat_thinking_phase: if recipient_matches {
+            "done"
+          } else {
+            model.chat_thinking_phase
+          },
+          chat_thinking_open: if recipient_matches {
+            false
+          } else {
+            model.chat_thinking_open
+          },
+          chat_messages_in_flight: if recipient_matches {
+            false
+          } else {
+            model.chat_messages_in_flight
+          },
+          chat_loading_older: if recipient_matches {
+            false
+          } else {
+            model.chat_loading_older
+          },
+          chat_get_chat: session.chat_id,
+          chat_notice: if recipient_matches {
+            if stopped {
+              tr(model.lang, "Agent session stopped", "智能体会话已停止")
+            } else {
+              tr(
+                model.lang,
+                "Agent session was already closed",
+                "智能体会话此前已关闭",
+              )
+            }
+          } else {
+            model.chat_notice
+          },
+          chat_error: if recipient_matches { "" } else { model.chat_error },
         },
         [ChatGet(session.chat_id)],
       )
     }
     ChatAgentSessionStarted(session) => {
-      let mut chats = model.chats
-      let mut details = model.chat_details
-      match chat_by_id(model.chats, session.chat_id) {
-        Some(chat) => {
-          // `chat.create` returns before its AgentSession exists, so the first
-          // `chat.agent_session.start` result is the point where the newly
-          // created Chat learns which projected Agent it is running.
-          let detail = @contracts.ChatDetail::new(
-            chat={
-              id: chat.id,
-              org_id: "",
-              title: chat.title,
-              project_id: chat.project_id,
-              summary_ref: "",
-              state: chat.state,
-              created_at: chat.created_at,
-              updated_at: session.updated_at,
-              archived_at: "",
-            },
-            participants=chat.participants.map(fn(bot_id) {
-              @contracts.ChatParticipant::new(
-                chat_id=chat.id,
-                bot_id~,
-                added_at="",
-              )
-            }),
-            active_agent_session=Some(session),
-            agent=agent_record_by_id(model.bot_agents, session.agent_id),
-          )
-          chats = chats_with_detail(model.chats, detail)
-          details = details_with(model.chat_details, detail)
-        }
-        None => ()
+      // `chat.create` returns before its AgentSession exists, so the first
+      // `chat.agent_session.start` result is the point where the newly created
+      // Chat learns which projected Agent it is running and which Bot owns it.
+      let detail_base = chat_detail_base(model, session.chat_id)
+      let session_bot = match detail_base {
+        Some(detail) => chat_session_bot_id(model, detail, session)
+        None =>
+          match agent_record_by_id(model.bot_agents, session.agent_id) {
+            Some(agent) => agent.bot_id
+            None => ""
+          }
       }
+      let selected = model.selected_chat == session.chat_id
+      let target_bot = if session_bot != "" {
+        session_bot
+      } else if selected {
+        selected_chat_recipient_bot(model)
+      } else {
+        ""
+      }
+      let updated_detail = match detail_base {
+        Some(detail) =>
+          Some(
+            chat_detail_with_session_update(
+              model,
+              detail,
+              session,
+              target_bot,
+              true,
+              session.updated_at,
+            ),
+          )
+        None => None
+      }
+      let chats = match updated_detail {
+        Some(detail) => chats_with_detail(model.chats, detail)
+        None => model.chats
+      }
+      let details = match updated_detail {
+        Some(detail) => details_with(model.chat_details, detail)
+        None => model.chat_details
+      }
+      let recipient_matches = selected &&
+        (
+          target_bot == "" ||
+          target_bot == selected_chat_recipient_bot(model) ||
+          !selected_chat_multi_active(model)
+        )
       let workspace_id = if session.workspace_id == "" {
         model.chat_workspace_id
       } else {
         session.workspace_id
       }
-      let selected = model.selected_chat == session.chat_id
-      // A prompt queued by `ComposerSend` while the session was down is sent as
-      // soon as the Agent is live, so the first message always gets a reply.
-      let pending = if selected { model.chat_pending_prompt } else { "" }
+      let pending = if recipient_matches {
+        model.chat_pending_prompt
+      } else {
+        ""
+      }
+      let updated_multi = match chat_detail_by_id(details, session.chat_id) {
+        Some(detail) => chat_active_participant_states(detail).length() > 1
+        None => selected_chat_multi_active(model)
+      }
+      let send_recipient = if updated_multi && target_bot != "" {
+        target_bot
+      } else {
+        ""
+      }
       let commands : Array[MachineCommand] = []
-      if selected {
-        commands.push(ChatRead(session.chat_id, 0L, false))
+      if recipient_matches {
+        commands.push(ChatRead(session.chat_id, session.id, 0L, false))
       }
       if workspace_id != "" {
         commands.push(ProjectListWorktrees(workspace_id))
-        if selected {
+        if recipient_matches {
           commands.push(ChatGitStatus(workspace_id, session.worktree_id))
           commands.push(ChatGitDiff(workspace_id, "", session.worktree_id))
         }
       }
-      if pending != "" {
-        commands.push(ChatSend(session.chat_id, pending))
+      if recipient_matches && pending != "" {
+        commands.push(ChatSend(session.chat_id, pending, send_recipient))
       }
       (
         {
           ..model,
           chats,
           chat_details: details,
-          chat_session_state: session.state,
-          chat_session_end_reason: "",
-          chat_workspace_id: workspace_id,
-          chat_worktree_id: session.worktree_id,
-          chat_git_status_text: if selected {
+          selected_bot: if recipient_matches && target_bot != "" {
+            target_bot
+          } else {
+            model.selected_bot
+          },
+          chat_recipient_bot: if recipient_matches && target_bot != "" {
+            target_bot
+          } else {
+            model.chat_recipient_bot
+          },
+          chat_session_state: if recipient_matches {
+            session.state
+          } else {
+            model.chat_session_state
+          },
+          chat_session_end_reason: if recipient_matches {
+            ""
+          } else {
+            model.chat_session_end_reason
+          },
+          chat_workspace_id: if recipient_matches {
+            workspace_id
+          } else {
+            model.chat_workspace_id
+          },
+          chat_worktree_id: if recipient_matches {
+            session.worktree_id
+          } else {
+            model.chat_worktree_id
+          },
+          chat_git_status_text: if recipient_matches {
             ""
           } else {
             model.chat_git_status_text
           },
-          chat_git_diff_text: if selected {
+          chat_git_diff_text: if recipient_matches {
             ""
           } else {
             model.chat_git_diff_text
           },
-          chat_git_status_loading: selected && workspace_id != "",
-          chat_git_diff_loading: selected && workspace_id != "",
-          chat_git_review_workspace: if selected {
+          chat_git_status_loading: recipient_matches && workspace_id != "",
+          chat_git_diff_loading: recipient_matches && workspace_id != "",
+          chat_git_review_workspace: if recipient_matches {
             workspace_id
           } else {
             model.chat_git_review_workspace
           },
-          chat_git_review_worktree: if selected {
+          chat_git_review_worktree: if recipient_matches {
             session.worktree_id
           } else {
             model.chat_git_review_worktree
           },
-          chat_read_cursor: 0L,
-          chat_live_text: "",
-          chat_live_thinking: "",
-          chat_live_answer: "",
-          chat_thinking_open: false,
-          chat_thinking_phase: "done",
-          chat_reveal_key: "",
-          chat_reveal_count: 0,
-          chat_thinking_reveal_count: 0,
-          chat_pending_decision: "",
-          chat_pending_prompt: if selected {
+          chat_read_cursor: if recipient_matches {
+            0L
+          } else {
+            model.chat_read_cursor
+          },
+          chat_live_text: if recipient_matches {
+            ""
+          } else {
+            model.chat_live_text
+          },
+          chat_live_thinking: if recipient_matches {
+            ""
+          } else {
+            model.chat_live_thinking
+          },
+          chat_live_answer: if recipient_matches {
+            ""
+          } else {
+            model.chat_live_answer
+          },
+          chat_thinking_open: if recipient_matches {
+            false
+          } else {
+            model.chat_thinking_open
+          },
+          chat_thinking_phase: if recipient_matches {
+            "done"
+          } else {
+            model.chat_thinking_phase
+          },
+          chat_reveal_key: if recipient_matches {
+            ""
+          } else {
+            model.chat_reveal_key
+          },
+          chat_reveal_count: if recipient_matches {
+            0
+          } else {
+            model.chat_reveal_count
+          },
+          chat_thinking_reveal_count: if recipient_matches {
+            0
+          } else {
+            model.chat_thinking_reveal_count
+          },
+          chat_pending_decision: if recipient_matches {
+            ""
+          } else {
+            model.chat_pending_decision
+          },
+          chat_pending_prompt: if recipient_matches {
             ""
           } else {
             model.chat_pending_prompt
           },
-          chat_agent_choice: if selected {
+          chat_agent_choice: if recipient_matches {
             ""
           } else {
             model.chat_agent_choice
           },
-          composer_agent_picker_open: if selected {
+          composer_agent_picker_open: if recipient_matches {
             false
           } else {
             model.composer_agent_picker_open
           },
-          chat_messages_in_flight: false,
-          chat_loading_older: false,
-          chat_get_chat: "",
-          chat_error: "",
-          chat_notice: if pending != "" {
-            tr(model.lang, "Sending to the Chat...", "正在发送到对话...")
+          chat_messages_in_flight: if recipient_matches {
+            false
           } else {
-            tr(
-              model.lang,
-              "Agent session started for this Chat",
-              "此对话的智能体会话已启动",
-            )
+            model.chat_messages_in_flight
+          },
+          chat_loading_older: if recipient_matches {
+            false
+          } else {
+            model.chat_loading_older
+          },
+          chat_get_chat: if recipient_matches {
+            ""
+          } else {
+            model.chat_get_chat
+          },
+          chat_error: if recipient_matches { "" } else { model.chat_error },
+          chat_notice: if recipient_matches {
+            if pending != "" {
+              tr(model.lang, "Sending to the Chat...", "正在发送到对话...")
+            } else {
+              tr(
+                model.lang,
+                "Agent session started for this Chat",
+                "此对话的智能体会话已启动",
+              )
+            }
+          } else {
+            model.chat_notice
+          },
+          agent: if recipient_matches {
+            {
+              ..model.agent,
+              workspace_id,
+              state_text: session.state,
+              stop_reason: "",
+            }
+          } else {
+            model.agent
           },
         },
         commands,
@@ -6878,9 +8905,33 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
       let chat_id = result.chat.chat.id
       let chats = chats_with_detail(model.chats, result.chat)
       let details = details_with(model.chat_details, result.chat)
-      let chat = chat_projection_from_detail(result.chat)
       let selected = model.selected_chat == chat_id
       let owns_switch = model.chat_agent_switching_chat == chat_id
+      let recipient = detail_recipient_bot(
+        result.chat,
+        model.chat_recipient_bot,
+        model.selected_bot,
+      )
+      let switched_bot = if result.agent.bot_id != "" {
+        result.agent.bot_id
+      } else {
+        let resolved = chat_session_bot_id(
+          model,
+          result.chat,
+          result.to_session,
+        )
+        if resolved == "" {
+          recipient
+        } else {
+          resolved
+        }
+      }
+      let recipient_matches = selected &&
+        (
+          switched_bot == "" ||
+          switched_bot == recipient ||
+          switched_bot == selected_chat_recipient_bot(model)
+        )
       let workspace_id = if result.to_session.workspace_id == "" {
         chat_default_workspace_id(model)
       } else {
@@ -6894,8 +8945,10 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
         tr(model.lang, "Agent", "智能体")
       }
       let commands : Array[MachineCommand] = []
-      if selected {
-        commands.push(ChatRead(chat_id, 0L, false))
+      if recipient_matches {
+        commands.push(
+          ChatRead(chat_id, result.to_session.id, 0L, false),
+        )
         // The handoff boundary lives in `chat.messages`; drain it forward
         // without replaying the transcript or moving the reader's viewport.
         commands.push(
@@ -6922,10 +8975,15 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           ..model,
           chats,
           chat_details: details,
-          selected_bot: if selected && chat.bot_id != "" {
-            chat.bot_id
+          selected_bot: if selected && recipient != "" {
+            recipient
           } else {
             model.selected_bot
+          },
+          chat_recipient_bot: if selected && recipient != "" {
+            recipient
+          } else {
+            model.chat_recipient_bot
           },
           chat_agent_switching_chat: if owns_switch {
             ""
@@ -6937,130 +8995,138 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           } else {
             model.chat_agent_switching_agent
           },
-          chat_session_state: if selected {
+          chat_session_state: if recipient_matches {
             result.to_session.state
           } else {
             model.chat_session_state
           },
-          chat_session_end_reason: if selected {
+          chat_session_end_reason: if recipient_matches {
             result.to_session.end_reason
           } else {
             model.chat_session_end_reason
           },
-          chat_workspace_id: if selected {
+          chat_workspace_id: if recipient_matches {
             workspace_id
           } else {
             model.chat_workspace_id
           },
-          chat_worktree_id: if selected {
+          chat_worktree_id: if recipient_matches {
             result.to_session.worktree_id
           } else {
             model.chat_worktree_id
           },
-          chat_git_status_text: if selected {
+          chat_git_status_text: if recipient_matches {
             ""
           } else {
             model.chat_git_status_text
           },
-          chat_git_diff_text: if selected {
+          chat_git_diff_text: if recipient_matches {
             ""
           } else {
             model.chat_git_diff_text
           },
-          chat_git_status_loading: if selected {
+          chat_git_status_loading: if recipient_matches {
             workspace_id != ""
           } else {
             model.chat_git_status_loading
           },
-          chat_git_diff_loading: if selected {
+          chat_git_diff_loading: if recipient_matches {
             workspace_id != ""
           } else {
             model.chat_git_diff_loading
           },
-          chat_git_review_workspace: if selected {
+          chat_git_review_workspace: if recipient_matches {
             workspace_id
           } else {
             model.chat_git_review_workspace
           },
-          chat_git_review_worktree: if selected {
+          chat_git_review_worktree: if recipient_matches {
             result.to_session.worktree_id
           } else {
             model.chat_git_review_worktree
           },
-          chat_read_cursor: if selected { 0L } else { model.chat_read_cursor },
-          chat_live_text: if selected {
+          chat_read_cursor: if recipient_matches {
+            0L
+          } else {
+            model.chat_read_cursor
+          },
+          chat_live_text: if recipient_matches {
             ""
           } else {
             model.chat_live_text
           },
-          chat_live_thinking: if selected {
+          chat_live_thinking: if recipient_matches {
             ""
           } else {
             model.chat_live_thinking
           },
-          chat_live_answer: if selected {
+          chat_live_answer: if recipient_matches {
             ""
           } else {
             model.chat_live_answer
           },
-          chat_thinking_open: if selected {
+          chat_thinking_open: if recipient_matches {
             false
           } else {
             model.chat_thinking_open
           },
-          chat_thinking_phase: if selected {
+          chat_thinking_phase: if recipient_matches {
             "done"
           } else {
             model.chat_thinking_phase
           },
-          chat_reveal_key: if selected {
+          chat_reveal_key: if recipient_matches {
             ""
           } else {
             model.chat_reveal_key
           },
-          chat_reveal_count: if selected {
+          chat_reveal_count: if recipient_matches {
             0
           } else {
             model.chat_reveal_count
           },
-          chat_thinking_reveal_count: if selected {
+          chat_thinking_reveal_count: if recipient_matches {
             0
           } else {
             model.chat_thinking_reveal_count
           },
-          chat_pending_decision: if selected {
+          chat_pending_decision: if recipient_matches {
             ""
           } else {
             model.chat_pending_decision
           },
-          chat_pending_prompt: if selected {
+          chat_pending_prompt: if recipient_matches {
             ""
           } else {
             model.chat_pending_prompt
           },
-          chat_agent_choice: if selected {
+          chat_agent_choice: if recipient_matches {
             ""
           } else {
             model.chat_agent_choice
           },
-          composer_agent_picker_open: if selected {
+          composer_agent_picker_open: if recipient_matches {
             false
           } else {
             model.composer_agent_picker_open
           },
-          chat_loading_older: if selected {
+          chat_loading_older: if recipient_matches {
             false
           } else {
             model.chat_loading_older
           },
-          chat_follow_latest: if selected {
+          chat_follow_latest: if recipient_matches {
             true
           } else {
             model.chat_follow_latest
           },
-          chat_get_chat: if selected { "" } else { model.chat_get_chat },
-          chat_error: if selected { "" } else { model.chat_error },
-          chat_notice: if selected {
+          chat_get_chat: if recipient_matches {
+            ""
+          } else {
+            model.chat_get_chat
+          },
+          chat_error: if recipient_matches { "" } else { model.chat_error },
+          chat_notice: if recipient_matches {
             tr(
               model.lang,
               "Switched Agent to " + agent_name +
@@ -7069,6 +9135,16 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
             )
           } else {
             model.chat_notice
+          },
+          agent: if recipient_matches {
+            {
+              ..model.agent,
+              workspace_id,
+              state_text: result.to_session.state,
+              stop_reason: "",
+            }
+          } else {
+            model.agent
           },
         },
         commands,
@@ -10691,6 +12767,17 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
             },
             none,
           )
+        } else if selected_chat_recipient_needs_start(model) {
+          // ADR-0024 §6: in a multi-Bot Chat a recipient without an active
+          // session shows the start-session hint and never sends/auto-starts.
+          (
+            {
+              ..model,
+              chat_error: "",
+              chat_notice: recipient_start_session_hint(model.lang),
+            },
+            none,
+          )
         } else if !chat_session_active(model.chat_session_state) {
           let agent_id = composer_agent_id(model)
           if agent_id == "" {
@@ -10745,6 +12832,11 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
             )
           }
         } else {
+          let recipient = if selected_chat_multi_active(model) {
+            selected_chat_recipient_bot(model)
+          } else {
+            ""
+          }
           (
             {
               ..model,
@@ -10756,7 +12848,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
               ),
               chat_error: "",
             },
-            [ChatSend(model.selected_chat, prompt)],
+            [ChatSend(model.selected_chat, prompt, recipient)],
           )
         }
       } else if prompt == "" {
@@ -10853,6 +12945,11 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
         !chat_session_active(model.chat_session_state) {
         (model, none)
       } else {
+        let recipient = if selected_chat_multi_active(model) {
+          selected_chat_recipient_bot(model)
+        } else {
+          ""
+        }
         (
           {
             ..model,
@@ -10869,6 +12966,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
               model.selected_chat,
               handoff_task_title(model.lang, prompt),
               prompt,
+              recipient,
             ),
           ],
         )
@@ -10894,10 +12992,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
           [
             ChatStop(
               model.selected_chat,
-              match chat_by_id(model.chats, model.selected_chat) {
-                Some(record) => record.agent_session_id
-                None => ""
-              },
+              selected_chat_recipient_active_session_id(model),
             ),
           ],
         )
@@ -11088,6 +13183,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
     )
     InboxRefresh | InboxDecisions(_) | InboxText(_) | InboxAnswer(_, _) |
     InboxSubmitText(_) | InboxOpenDecision(_) | InboxCloseDecision |
+    InboxTargetBot(_) | InboxTargetPicker(_) |
     WorkAnswer(_, _) => update_inbox(model, msg)
     TaskTitle(value) =>
       ({ ..model, task: { ..model.task, title: value, }, }, none)
