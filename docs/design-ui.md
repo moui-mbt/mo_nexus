@@ -689,11 +689,21 @@ scene uses `MONEXUS_SCENE_CHAT=demo`, `MONEXUS_SCENE_PAGE=Workroom` and
 `MONEXUS_SCENE_CHAT_SWITCH=handoff` for the switched binding with the visible
 智能体交接 / Agent handoff boundary card in the thread.
 
+The multi-Bot P4 scene uses `MONEXUS_SCENE_CHAT=demo`,
+`MONEXUS_SCENE_PAGE=Workroom` and `MONEXUS_SCENE_CHAT_MULTIBOT=demo` for two
+participants with per-Bot AgentSession states, the Recipient selector and routed
+transcript labels, or `MONEXUS_SCENE_CHAT_MULTIBOT=no-session` for the selected
+recipient's start hint with sending disabled. `MONEXUS_SCENE_CHAT=demo` alone
+remains the unchanged single-Bot baseline with no recipient selector. 2026-12-21
+review also covered bilingual 1280×800 captures of both P4 scenes plus that
+single-Bot baseline.
+
 Scene review renders the real desktop scenes at 1280×800 in both modes for the
 workroom, legacy Inbox, Manage (Projects/Bots/Machines), Teams, Tasks and
 Settings, plus the Bot page (with its seeded 记忆 rail and the Memory tab), the
-Decision detail sheet over Today, and the Run linkage scene (Tasks at
-1280×2600 so the Run and Artifact rows are visible). Live review also covers the owner's 1248×823 window in
+Decision detail sheet over Today, the Run linkage scene (Tasks at
+1280×2600 so the Run and Artifact rows are visible), and the multi-Bot P4
+scenes (`demo` / `no-session`). Live review also covers the owner's 1248×823 window in
 Chinese with the same seeded state, for the workroom and Bot page in both
 modes. The screenshots
 are review artifacts, not committed assets; the exact paths from the run are

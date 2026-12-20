@@ -165,11 +165,14 @@ monexus host rpc --method project.membership.remove \
 
 `project.membership.list` with no `project_id` returns every active membership.
 Adding an existing active member is idempotent. Removing an active membership
-converges project-scoped Chat access (ADR-0017 §3.6): every active AgentSession
-of a Chat whose Bot loses access through that Project ends with
-`end_reason=project_access_revoked`, its live runtime is stopped, and later
-turns/Runs/session starts are refused as `conflict`. The host files one
-readable pending owner Decision per affected active Chat
+converges project-scoped Chat access (ADR-0017 §3.6, extended for multi-Bot
+participants by ADR-0024): the revoked Bot's active AgentSession in each
+affected Chat ends with `end_reason=project_access_revoked`, its live runtime
+is stopped, and its participant is marked removed (`chat.participant.removed`).
+Later turns, Tasks, Runs and session starts aimed at that Bot are refused; if
+the Chat still has other active authorized participants it stays active and
+keeps routing, otherwise it enters the blocked state described in §4. The host
+files one readable pending owner Decision per affected active Chat
 (`kind=project_access_revoked`, options `regrant`, `add_participant` and
 `archive_chat`). The desktop shows it under **Today** and the Bot home
 **Needs you**; opening the row shows the full Decision sheet (detail, three
@@ -183,18 +186,28 @@ monexus host rpc --method decision.respond \
 
 In the Workroom and floating Agent pane the revoked Chat keeps its transcript
 but disables the composer and shows `Ended · Project access revoked`.
-`regrant` restores Project membership: the ended AgentSession stays in history
-and the Chat accepts a reply or **Start Agent session**, which starts a fresh
+`regrant` restores Project membership and the revoked Bot's participant access:
+the ended AgentSession stays in history and the Chat accepts a reply or **Start Agent session**, which starts a fresh
 AgentSession instead of reviving the old one. `archive_chat` archives the Chat
 read-only and relabels it `Ended · Chat archived`; the Decision sheet closes
-once the refreshed pending list no longer contains it. In V1
-`add_participant` records the owner's intent in the answered Decision and
-audit without routing the Chat automatically. While the response cache holds
-it, retrying removal with the same `client_request_id` returns the cached
-removed result; after cache loss or a host restart, and for any distinct
-request, a non-active membership returns `conflict` (`is not active`) with no
-extra events or a second Decision. M1 access is always empty, and permissions stay bounded by
-the Bot ceiling plus the existing permission snapshot.
+once the refreshed pending list no longer contains it. `add_participant` routes
+the Chat (ADR-0024): `decision.respond` accepts an optional `target_bot_id`
+that must be a canonical active Bot, different from the revoked Bot, with active
+Project membership; an existing active participant is allowed as a target
+without adding a duplicate. If the target is omitted and exactly one other
+authorized participant remains in the Chat, the host auto-routes to that
+participant; otherwise it returns `conflict` (`target_bot_id required`) and
+leaves the Decision pending. A successful answer adds the target participant
+when new, records `routed_bot_id` on the answered Decision, writes
+`project.access.add_participant` audit, and makes later unaddressed sends
+default to the target when it is the sole active participant. The host never
+creates the target Bot's Agent or AgentSession; sending without its active
+session is refused. While the response cache holds it, retrying removal with
+the same `client_request_id` returns the cached removed result; after cache
+loss or a host restart, and for any distinct request, a non-active membership
+returns `conflict` (`is not active`) with no extra events or a second Decision.
+M1 access is always empty, and permissions stay bounded by the Bot ceiling
+plus the existing permission snapshot.
 
 ## 4. Agent sessions
 
@@ -315,6 +328,75 @@ permission snapshot hashes. The commit writes five correlated events —
 with `/ending`, `/ended`, `/started`, `/boundary` suffixes. Retrying with the
 same `client_request_id` returns the same handoff result without a second
 boundary or session, even after the response cache is gone or the host restarts.
+
+### Multi-Bot Chat participants and explicit routing
+
+Desktop: with one active participant the Workroom composer hides the recipient
+selector and sends through the default single-Bot path. With multiple active
+participants the composer shows a **Recipient** selector (接收 Bot in Chinese)
+and sends `recipient_bot_id`; each participant row shows that Bot's
+AgentSession state. Choosing a participant without an active session shows the
+start hint and disables sending until **Start session** binds that recipient's
+Bot/Agent; after a host restart every participant's session is ended, so start
+the recipient you want to continue. Own messages show the recipient Bot name
+when known; assistant messages resolve their Bot through the session.
+
+```bash
+monexus host rpc --method chat.participant.add --params '{
+  "client_request_id":"p4-add-1","chat_id":"cht_...","bot_id":"bot_..."}'
+monexus host rpc --method chat.participant.remove --params '{
+  "client_request_id":"p4-remove-1","chat_id":"cht_...","bot_id":"bot_...",
+  "reason":"owner request"}'
+monexus host rpc --method chat.send --params '{
+  "client_request_id":"p4-send-1","chat_id":"cht_...",
+  "recipient_bot_id":"bot_...","text":"..."}'
+monexus host rpc --method task.create --params '{
+  "title":"...","goal":"...","status":"running","chat_id":"cht_...",
+  "accept_mode":"human","recipient_bot_id":"bot_..."}'
+monexus host rpc --method chat.get --params '{"chat_id":"cht_..."}'
+```
+
+- `chat.participant.add` requires an active Chat, an active canonical Bot id,
+  and active Project membership for Project Chats; adding an existing active
+  participant is an idempotent no-op. It writes `chat.participant.added` plus
+  audit and never rewrites the Chat or its ID/deep-link.
+- `chat.participant.remove` ends that Bot's nonterminal AgentSession with
+  `end_reason=participant_removed`, writes `chat.participant.removed` and audit,
+  and keeps the Chat ID. Removing the last active participant returns conflict;
+  archive the Chat instead. Project membership revocation uses the same
+  participant/session convergence.
+- Sending: a single active participant with no `recipient_bot_id` keeps the
+  default route to that Bot. A multi-participant Chat without `recipient_bot_id`
+  returns `conflict` (`recipient_bot_id is required for multi-Bot Chat`) — no
+  guessing, broadcast or fan-out. An explicit recipient must be an active Bot
+  participant (Agent ids are rejected) and the turn runs only in that Bot's own
+  active AgentSession; missing/non-active session returns conflict and never
+  borrows another participant's session.
+- `task.create` uses the same recipient rule: optional for a single-Bot Chat,
+  required for a multi-participant Chat; the Task's `assignee_bot_id` and
+  `agent_session_id` bind to the recipient Bot and its active session (missing
+  session is refused). `run.create` has no recipient parameter and inherits the
+  Task's assignee/session boundary. A blocked Chat with no active participant
+  refuses `chat.send`, `chat.agent_session.start`, `task.create` and
+  `run.create` until resolved.
+- `chat.agent_session.start` starts a session for an Agent whose Bot is an
+  active participant of that Chat; each Bot may hold one nonterminal session in
+  the Chat, a second for the same Bot is refused, and cross-Bot
+  `chat.agent_session.switch` is refused (use participant/session paths).
+- `chat.get` and Chat updates return `participant_states`: one entry per
+  participant with its active/latest AgentSession and Agent summary, alongside
+  the legacy `active_agent_session`/`agent`/`latest_agent_session` fields.
+  Legacy active equals the sole nonterminal session; with multiple active
+  sessions it is empty and clients must read `participant_states`. Owner
+  `ChatMessage.recipient_bot_id` and `ChatSendResult.routed_bot_id` record the
+  routed Bot (omitted when empty for old-payload compatibility). Bot shared
+  memory, permissions, approvals and runtime context stay per Bot; the
+  transcript and its system boundaries are shared. No autonomous Bot-to-Bot
+  turns or group chat are supported (ADR-0024).
+- Project access Decision sheets require an authorized target Bot for
+  `add_participant` (an active Project member or existing participant, never the
+  revoked Bot); with no candidate the option is disabled with guidance to add
+  membership or archive the Chat.
 
 ### Chat continuation and restart recovery
 
@@ -558,9 +640,11 @@ approvals/permissions even when the runtime process is already gone; old
 approvals stay readable as history but cannot authorize a new AgentSession.
 The owner `project_access_revoked` Decision is kept across host restarts.
 The answer, actor, option and target are audited. For
-`project_access_revoked`, `regrant` restores Project membership and
-`archive_chat` archives the Chat read-only; `add_participant` records intent
-only in V1.
+`project_access_revoked`, `regrant` restores Project membership and participant
+access, `archive_chat` archives the Chat read-only, and `add_participant`
+validates or auto-selects an authorized target Bot, records `routed_bot_id`,
+adds the participant when new, and routes later unaddressed sends to it; see
+§4 and ADR-0024.
 
 ## 7. Events, search and audit
 
@@ -1749,7 +1833,7 @@ no orphan can ever exist.
 | `MONEXUS_RECOVERY_POLL_MS` | durable Run poll interval |
 | `MONEXUS_RECOVERY_UNVERIFIABLE_MS` | transport-error window before `unverifiable` |
 | `MONEXUS_LINK_TRACE=1` | desktop stdout trace of link connecting/online/offline |
-| `MONEXUS_SCENE_PAGE`, `MONEXUS_SCENE_HOST`, `MONEXUS_SCENE_MACHINES`, `MONEXUS_SCENE_FLOAT`, `MONEXUS_SCENE_TERMINAL`, `MONEXUS_SCENE_DECISION`, `MONEXUS_SCENE_WORK`, `MONEXUS_SCENE_BOTS`, `MONEXUS_SCENE_BOT_TAB`, `MONEXUS_SCENE_CHAT`, `MONEXUS_SCENE_CHAT_SWITCH`, `MONEXUS_SCENE_CHAT_REVOCATION`, `MONEXUS_SCENE_RUN` | deterministic `moui screenshot` scenes (tests); `MONEXUS_SCENE_TERMINAL=running` injects a live PTY transcript for focused or floating terminal captures; `MONEXUS_SCENE_DECISION=<decision id>` opens the Decision detail sheet over the page in the demo work scene; `MONEXUS_SCENE_WORK=demo` seeds the Bot home work feed, recent output and shared memory, and `MONEXUS_SCENE_BOT_TAB=memory` opens the Bot Memory tab editor on that seeded memory; `MONEXUS_SCENE_CHAT=demo` seeds a live Chat with two switchable Agents, `MONEXUS_SCENE_CHAT_SWITCH=switching|handoff` paints the in-flight switch or the settled handoff boundary, and `MONEXUS_SCENE_CHAT_REVOCATION=revoked|archived` paints the membership-revoked Chat with its owner Decision or the archived Chat (combine with `MONEXUS_SCENE_CHAT=demo`; `MONEXUS_SCENE_DECISION=dec_scene_revoke` opens the revocation Decision sheet over **Today**); `MONEXUS_SCENE_RUN=demo` combined with `MONEXUS_SCENE_WORK=demo` opens Tasks at a succeeded Chat-linked Run whose runtime `session_id` maps to a canonical AgentSession and whose run-owned Artifact carries only `run_id` and the runtime handle |
+| `MONEXUS_SCENE_PAGE`, `MONEXUS_SCENE_HOST`, `MONEXUS_SCENE_MACHINES`, `MONEXUS_SCENE_FLOAT`, `MONEXUS_SCENE_TERMINAL`, `MONEXUS_SCENE_DECISION`, `MONEXUS_SCENE_WORK`, `MONEXUS_SCENE_BOTS`, `MONEXUS_SCENE_BOT_TAB`, `MONEXUS_SCENE_CHAT`, `MONEXUS_SCENE_CHAT_MULTIBOT`, `MONEXUS_SCENE_CHAT_SWITCH`, `MONEXUS_SCENE_CHAT_REVOCATION`, `MONEXUS_SCENE_RUN` | deterministic `moui screenshot` scenes (tests); `MONEXUS_SCENE_TERMINAL=running` injects a live PTY transcript for focused or floating terminal captures; `MONEXUS_SCENE_DECISION=<decision id>` opens the Decision detail sheet over the page in the demo work scene; `MONEXUS_SCENE_WORK=demo` seeds the Bot home work feed, recent output and shared memory, and `MONEXUS_SCENE_BOT_TAB=memory` opens the Bot Memory tab editor on that seeded memory; `MONEXUS_SCENE_CHAT=demo` seeds a live Chat with two switchable Agents, `MONEXUS_SCENE_CHAT_MULTIBOT=demo|no-session` combined with `MONEXUS_SCENE_CHAT=demo` and `MONEXUS_SCENE_PAGE=Workroom` paints a two-Bot Chat with participant states, recipient selector and routed labels, or the selected recipient's no-session start hint, `MONEXUS_SCENE_CHAT_SWITCH=switching|handoff` paints the in-flight switch or the settled handoff boundary, and `MONEXUS_SCENE_CHAT_REVOCATION=revoked|archived` paints the membership-revoked Chat with its owner Decision or the archived Chat (combine with `MONEXUS_SCENE_CHAT=demo`; `MONEXUS_SCENE_DECISION=dec_scene_revoke` opens the revocation Decision sheet over **Today**); `MONEXUS_SCENE_RUN=demo` combined with `MONEXUS_SCENE_WORK=demo` opens Tasks at a succeeded Chat-linked Run whose runtime `session_id` maps to a canonical AgentSession and whose run-owned Artifact carries only `run_id` and the runtime handle |
 | `TMUX_TMPDIR` | isolate the tmux server used by tests |
 | `ACCEPTANCE_SKIP_PACKAGE=1` | acceptance uses repo binaries instead of a tarball |
 | `M7_REAL_ACP=1` | acceptance also probes a real ACP adapter |

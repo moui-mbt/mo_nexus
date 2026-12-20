@@ -12,7 +12,7 @@ MoNexus is a local-first, Bot-centric workbench: create a Bot, hand it a job, an
 ### Why and core model
 
 - **Bots own long-lived Agents.** A Bot is the durable identity and authority; its Agents carry runtime bindings, sessions and memory.
-- **A Chat binds one Bot, one Agent and one open workspace.** Its AgentSession streams into the Chat timeline; the Chat is the durable history authority.
+- **A Chat keeps one Bot, one Agent and one open workspace by default; multi-Bot participants are explicit.** The P4 first slice (ADR-0024) lets a Chat add authorized Bot participants and route each owner turn explicitly to one recipient Bot, each with its own AgentSession; single-Bot Chats keep the legacy default send path and fields.
 - **Machines, workspaces and agent runtimes are separate.** A workspace belongs to a machine; an Agent runtime can run on the host, a paired runtime node or a remote machine.
 - **Three execution paths.** Local work is the default; a paired runtime node is selected with `machine_id`; SSH-backed Agents are a gated PoC behind `MONEXUS_AGENT_SSH=1`.
 - **Local-first.** The host, event log and projections live on your machine; remote execution is explicit, not a hidden cloud dependency.
@@ -191,8 +191,9 @@ MoNexus（墨枢）是本地优先、以 Bot 为中心的 AI 团队工作台：�
 
 - **Bot 拥有长期存活的 Agent。** Bot 是持久身份与权限边界；Agent 承载运行时
   绑定、会话和记忆。
-- **一个 Chat 绑定一个 Bot、一个 Agent 和一个已打开的 workspace。** 它的
-  AgentSession 流入 Chat 时间线，Chat 是持久历史的权威来源。
+- **一个 Chat 默认绑定一个 Bot、一个 Agent 和一个已打开的 workspace；多 Bot 参与者需要显式寻址。**
+  P4 第一切片（ADR-0024）允许 Chat 加入已授权的 Bot 参与者，每条 owner 消息显式路由给一个
+  recipient Bot，各自拥有独立 AgentSession；单 Bot Chat 仍走旧的默认发送路径与字段。
 - **机器、workspace 和 Agent 运行时彼此分离。** workspace 属于某台机器；
   Agent 运行时可以在本机、配对的 runtime 节点或远端机器上。
 - **三种执行路径。** 默认在本机执行；用 `machine_id` 选择配对的 runtime
