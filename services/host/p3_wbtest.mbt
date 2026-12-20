@@ -929,3 +929,277 @@ async test "P3 Project revocation expires old-session Decisions without a live r
   }
   assert_eq(regrant_audit.decision_id, revocation_decision.id)
 }
+
+///|
+async test "P3 startup reconcile preserves approval risk and never recreates old-session approval" {
+  let dir = @fs.tmpdir(prefix="monexus-host-p3-reconcile-") catch {
+    _ => fail("cannot create a temp directory")
+  }
+  defer @async.protect_from_cancel(async fn() {
+    @fs.rmdir(dir, recursive=true) catch { _ => () }
+  })
+  let state = host_test_state(dir + "/state", false) catch {
+    error => fail(error.to_string())
+  }
+  let now = "2026-12-20T00:00:00Z"
+  let project_id = @contracts.new_project_id(9_301L)
+  let (bot, agent, chat, active, _runtime_id) = p3_seed_chat_context(
+    state,
+    dir,
+    project_id,
+    9_302L,
+    now,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  host_test_put_run_workspace(state) catch {
+    error => fail(error.to_string())
+  }
+  let task = w4_chat_task(state, chat.id, "cid_p3_reconcile_task") catch {
+    error => fail(error.to_string())
+  }
+
+  // An active-session approval survives a restart unchanged with its risk.
+  let pending_run_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p3_reconcile_pending_run",
+      @contracts.METHOD_RUN_CREATE,
+      p3_run_create_params(
+        "cid_p3_reconcile_pending_run",
+        task.id,
+        agent.id,
+        "rm -rf build",
+        "p3/" + task.id + "/reconcile-pending",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let pending_run = p3_run_of(pending_run_text)
+  assert_eq(pending_run.status, @contracts.RUN_STATUS_WAITING_APPROVAL)
+  let pending_before = bots_host_decision_list(
+    state,
+    "cid_p3_reconcile_pending_before",
+    @contracts.DECISION_STATUS_PENDING,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let pending_before_run = pending_before.filter(fn(record) {
+    record.kind == @contracts.DECISION_KIND_APPROVAL &&
+    record.run_id == pending_run.id
+  })
+  assert_eq(pending_before_run.length(), 1)
+  let original_decision = pending_before_run[0]
+  assert_eq(original_decision.risk, @contracts.RISK_HIGH)
+
+  reconcile_runs(state) catch {
+    error => fail("startup reconcile failed: " + error.to_string())
+  }
+  let pending_after = bots_host_decision_list(
+    state,
+    "cid_p3_reconcile_pending_after",
+    @contracts.DECISION_STATUS_PENDING,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let pending_after_run = pending_after.filter(fn(record) {
+    record.kind == @contracts.DECISION_KIND_APPROVAL &&
+    record.run_id == pending_run.id
+  })
+  assert_eq(pending_after_run.length(), 1)
+  assert_eq(pending_after_run[0].id, original_decision.id)
+  assert_eq(pending_after_run[0].risk, @contracts.RISK_HIGH)
+
+  // Crash window: a waiting_approval Run exists without its Decision. The
+  // reconcile recreates it with the classified risk and reason, not "ask".
+  let crash_run : @contracts.RunRecord = {
+    ..@contracts.RunRecord::new(
+      id=@contracts.new_id("run", 9_303L),
+      task_id=task.id,
+      agent_id=agent.id,
+      machine_id="",
+      workspace_id="",
+      worktree_id="",
+      mode=@contracts.RUN_MODE_COMMAND,
+      command="rm -rf build",
+      prompt="",
+      idempotency_key="p3/reconcile/crash-window",
+      created_at=now,
+      chat_id=chat.id,
+      agent_session_id=active.id,
+    ),
+    status: @contracts.RUN_STATUS_WAITING_APPROVAL,
+    stop_reason: "policy_approval",
+  }
+  state.mutex.acquire()
+  let seeded = state.append_run_event(
+    @contracts.EVENT_RUN_WAITING_APPROVAL,
+    "run/" + crash_run.id,
+    crash_run.to_json(),
+    crash_run,
+  )
+  state.mutex.release()
+  match seeded {
+    Ok(_) => ()
+    Err(message) => fail("cannot seed crash-window Run: " + message)
+  }
+  reconcile_runs(state) catch {
+    error => fail("startup reconcile failed: " + error.to_string())
+  }
+  let crash_pending = bots_host_decision_list(
+    state,
+    "cid_p3_reconcile_crash_pending",
+    @contracts.DECISION_STATUS_PENDING,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let crash_approvals = crash_pending.filter(fn(record) {
+    record.kind == @contracts.DECISION_KIND_APPROVAL &&
+    record.run_id == crash_run.id
+  })
+  assert_eq(crash_approvals.length(), 1)
+  let crash_decision = crash_approvals[0]
+  assert_eq(crash_decision.risk, @contracts.RISK_HIGH)
+  assert_eq(crash_decision.project_id, project_id)
+  assert_eq(crash_decision.bot_id, bot.id)
+  assert_eq(crash_decision.chat_id, chat.id)
+  assert_eq(crash_decision.agent_session_id, active.id)
+  assert_true(crash_decision.detail.contains("Risk: high"))
+  assert_true(crash_decision.detail.contains("owner approval required"))
+  reconcile_runs(state) catch {
+    error => fail("second startup reconcile failed: " + error.to_string())
+  }
+  let crash_pending_again = bots_host_decision_list(
+    state,
+    "cid_p3_reconcile_crash_pending_again",
+    @contracts.DECISION_STATUS_PENDING,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let crash_approvals_again = crash_pending_again.filter(fn(record) {
+    record.kind == @contracts.DECISION_KIND_APPROVAL &&
+    record.run_id == crash_run.id
+  })
+  assert_eq(crash_approvals_again.length(), 1)
+  assert_eq(crash_approvals_again[0].id, crash_decision.id)
+
+  // A Run bound to an ended AgentSession keeps its expired history and no
+  // startup reconcile may mint a fresh pending approval for the old session.
+  let old_run_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p3_reconcile_old_run",
+      @contracts.METHOD_RUN_CREATE,
+      p3_run_create_params(
+        "cid_p3_reconcile_old_run",
+        task.id,
+        agent.id,
+        "rm -rf build",
+        "p3/" + task.id + "/reconcile-old",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let old_run = p3_run_of(old_run_text)
+  assert_eq(old_run.status, @contracts.RUN_STATUS_WAITING_APPROVAL)
+  let old_before = bots_host_decision_list(
+    state,
+    "cid_p3_reconcile_old_before",
+    @contracts.DECISION_STATUS_PENDING,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let old_approvals = old_before.filter(fn(record) {
+    record.kind == @contracts.DECISION_KIND_APPROVAL &&
+    record.run_id == old_run.id
+  })
+  assert_eq(old_approvals.length(), 1)
+  let old_approval = old_approvals[0]
+
+  let stale_timestamp = "2026-12-20T00:01:00Z"
+  state.mutex.acquire()
+  let ending = state.store.update_chat_agent_session(
+    active.id,
+    @contracts.AGENT_SESSION_STATE_ENDING,
+    "",
+    "",
+    0,
+    0,
+    stale_timestamp,
+  )
+  state.mutex.release()
+  match ending {
+    Ok(value) => assert_eq(value.state, @contracts.AGENT_SESSION_STATE_ENDING)
+    Err(message) => fail("cannot end the Chat AgentSession: " + message)
+  }
+  state.mutex.acquire()
+  let ended = state.store.end_chat_agent_session(
+    active.id,
+    @contracts.AGENT_SESSION_STATE_ENDED,
+    @contracts.AGENT_SESSION_END_REASON_CANCELLED,
+    "",
+    "",
+    stale_timestamp,
+  )
+  state.mutex.release()
+  match ended {
+    Ok(value) => assert_eq(value.state, @contracts.AGENT_SESSION_STATE_ENDED)
+    Err(message) => fail("cannot end the Chat AgentSession: " + message)
+  }
+
+  reconcile_runs(state) catch {
+    error => fail("startup reconcile failed: " + error.to_string())
+  }
+  let pending_before_retry = bots_host_decision_list(
+    state,
+    "cid_p3_reconcile_old_after",
+    @contracts.DECISION_STATUS_PENDING,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let recreated_approvals = pending_before_retry.filter(fn(record) {
+    record.kind == @contracts.DECISION_KIND_APPROVAL
+  })
+  assert_eq(recreated_approvals.length(), 0)
+  state.mutex.acquire()
+  let old_run_after = state.store.get_run(old_run.id)
+  let old_decision_after = state.store.get_decision(old_approval.id)
+  state.mutex.release()
+  match old_run_after {
+    Ok(Some(value)) => {
+      assert_eq(value.status, @contracts.RUN_STATUS_WAITING_APPROVAL)
+      assert_eq(value.agent_session_id, active.id)
+      assert_eq(value.chat_id, chat.id)
+    }
+    Ok(None) => fail("old-session Run disappeared after reconcile")
+    Err(message) => fail("get_run after reconcile: " + message)
+  }
+  match old_decision_after {
+    Ok(Some(value)) => {
+      assert_eq(value.status, @contracts.DECISION_STATUS_EXPIRED)
+      assert_true(
+        value.delivery_error.contains("approval expired before host restart"),
+      )
+      assert_true(value.delivery_error.contains("AgentSession is already ended"))
+      assert_eq(value.risk, @contracts.RISK_HIGH)
+    }
+    Ok(None) => fail("old-session approval Decision disappeared")
+    Err(message) => fail("get_decision after reconcile: " + message)
+  }
+  reconcile_runs(state) catch {
+    error => fail("second startup reconcile failed: " + error.to_string())
+  }
+  let pending_final = bots_host_decision_list(
+    state,
+    "cid_p3_reconcile_old_final",
+    @contracts.DECISION_STATUS_PENDING,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let final_approvals = pending_final.filter(fn(record) {
+    record.kind == @contracts.DECISION_KIND_APPROVAL
+  })
+  assert_eq(final_approvals.length(), 0)
+}

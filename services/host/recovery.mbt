@@ -1000,6 +1000,84 @@ async fn execute_command_run(
 // ---------------------------------------------------------------------------
 
 ///|
+/// A policy-approval Run bound to a Chat AgentSession can only be authorized
+/// while that canonical session is active/waiting and its Chat is active.
+/// Caller holds the host mutex.
+fn policy_approval_target_stale_reason_locked(
+  state : HostState,
+  run : @contracts.RunRecord,
+) -> String {
+  if run.agent_session_id != "" {
+    match state.store.get_bot_agent_session(run.agent_session_id) {
+      Ok(Some(session)) => {
+        if session.state != @contracts.AGENT_SESSION_STATE_ACTIVE &&
+          session.state != @contracts.AGENT_SESSION_STATE_WAITING {
+          return "AgentSession is already " + session.state
+        }
+      }
+      Ok(None) => return "AgentSession not found"
+      Err(message) => return "cannot read AgentSession: " + message
+    }
+  }
+  if run.chat_id != "" {
+    match state.store.get_chat(run.chat_id) {
+      Ok(Some(chat)) => {
+        if chat.state != @contracts.CHAT_STATE_ACTIVE {
+          return "Chat is " + chat.state
+        }
+      }
+      Ok(None) => return "Chat not found"
+      Err(message) => return "cannot read Chat: " + message
+    }
+  }
+  ""
+}
+
+///|
+/// Whether an approval Decision already exists for this Run in any state.
+/// Caller holds the host mutex.
+fn run_has_approval_decision_locked(
+  state : HostState,
+  run_id : String,
+) -> Bool {
+  let decisions = match state.store.list_decisions("", "") {
+    Ok(value) => value
+    Err(_) => []
+  }
+  for record in decisions {
+    if record.kind == @contracts.DECISION_KIND_APPROVAL &&
+      record.run_id == run_id {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Expire any pending approval Decisions tied to a Run whose canonical Chat
+/// AgentSession ended or whose Chat archived before a host restart. Caller
+/// holds the host mutex.
+fn expire_pending_approvals_for_run_locked(
+  state : HostState,
+  run_id : String,
+  timestamp : String,
+  reason : String,
+) -> Unit {
+  let pending = match
+    state.store.list_decisions(@contracts.DECISION_STATUS_PENDING, "") {
+    Ok(value) => value
+    Err(_) => []
+  }
+  for record in pending {
+    if record.kind == @contracts.DECISION_KIND_APPROVAL &&
+      record.run_id == run_id &&
+      record.status == @contracts.DECISION_STATUS_PENDING {
+      expire_decision_locked(state, record, timestamp, reason)
+    }
+  }
+}
+
+///|
 /// Startup scan of every active Run. Runs that are still observable are
 /// reattached; unobservable ones become `lost`/`unverifiable` and go through
 /// the retry/Decision policy before the host serves clients.
@@ -1026,20 +1104,36 @@ pub async fn reconcile_runs(state : HostState) -> Unit {
     }
     if status == @contracts.RUN_STATUS_WAITING_APPROVAL ||
       status == @contracts.RUN_STATUS_WAITING_INPUT {
-      // A pending approval/verify decision survives a restart for Runs (it
-      // is not tied to a dead ACP pipe). Re-create it if the crash happened
-      // between the state change and the decision insert.
-      if !has_pending_decision(state, run.id, "") {
-        if run.stop_reason == "verify_failed" {
-          request_verify_decision(state, run.id, 1)
-        } else if run.stop_reason == "policy_approval" {
-          request_approval_decision(
+      if run.stop_reason == "policy_approval" {
+        // Policy approval survives a restart only for a live Chat session and
+        // with its classified risk intact. An old-session approval Decision
+        // stays expired history; it is never re-created or downgraded to "ask".
+        state.mutex.acquire()
+        let stale = policy_approval_target_stale_reason_locked(state, run)
+        let has_approval = run_has_approval_decision_locked(state, run.id)
+        if stale != "" {
+          expire_pending_approvals_for_run_locked(
             state,
             run.id,
-            @contracts.POLICY_ASK,
-            "",
+            @contracts.format_rfc3339(@async.now()),
+            "approval expired before host restart: " + stale,
           )
         }
+        state.mutex.release()
+        if stale == "" && !has_approval {
+          let policy = @contracts.evaluate_command_policy(run.command)
+          if policy.action == @contracts.POLICY_ASK {
+            request_approval_decision(state, run.id, policy.risk, policy.reason)
+          }
+        }
+        continue
+      }
+      // A pending verify decision survives a restart for Runs (it is not tied
+      // to a dead ACP pipe). Re-create it if the crash happened between the
+      // state change and the decision insert.
+      if !has_pending_decision(state, run.id, "") &&
+        run.stop_reason == "verify_failed" {
+        request_verify_decision(state, run.id, 1)
       }
       continue
     }
