@@ -463,7 +463,7 @@ pub fn chat_archived_payload(
 pub fn chat_message_appended_payload(
   message : ChatMessage,
 ) -> @json.Json {
-  json_object([
+  let entries : Array[(String, @json.Json)] = [
     ("chat_id", json_string(message.chat_id)),
     ("message_id", json_string(message.id)),
     ("role", json_string(message.role)),
@@ -472,8 +472,14 @@ pub fn chat_message_appended_payload(
     ("body", json_string(message.body)),
     ("digest", json_string(message.digest)),
     ("actor", json_string(message.actor)),
-    ("record", message.to_json()),
-  ])
+  ]
+  if message.recipient_bot_id != "" {
+    entries.push(
+      ("recipient_bot_id", json_string(message.recipient_bot_id)),
+    )
+  }
+  entries.push(("record", message.to_json()))
+  json_object(entries)
 }
 
 ///|

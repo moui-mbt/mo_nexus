@@ -68,6 +68,18 @@ pub const METHOD_CHAT_GET : String = "chat.get"
 pub const METHOD_CHAT_CREATE : String = "chat.create"
 
 ///|
+/// ADR-0024 P4: add one active Bot participant to an active Chat. The Chat
+/// ID and transcript stay unchanged; a project Chat requires the target Bot
+/// to hold an active Project membership.
+pub const METHOD_CHAT_PARTICIPANT_ADD : String = "chat.participant.add"
+
+///|
+/// ADR-0024 P4: remove one Bot participant. The Bot's non-terminal
+/// AgentSession ends with `end_reason=participant_removed`; removing the last
+/// active participant is refused so the owner archives the Chat instead.
+pub const METHOD_CHAT_PARTICIPANT_REMOVE : String = "chat.participant.remove"
+
+///|
 pub const METHOD_CHAT_AGENT_SESSION_START : String = "chat.agent_session.start"
 
 ///|
@@ -168,6 +180,10 @@ pub fn bots_error_from_message(message : String) -> RpcError {
     lower.contains("read-only") ||
     lower.contains("cap reached") ||
     lower.contains("at most one") ||
+    lower.contains("at least one") ||
+    lower.contains("no active bot participant") ||
+    lower.contains("no active agentsession") ||
+    lower.contains("recipient_bot_id is required") ||
     lower.contains("concurrency") ||
     lower.contains("cannot transition") ||
     lower.contains("cannot be") ||
@@ -204,6 +220,95 @@ pub fn bots_error_from_message(message : String) -> RpcError {
 // ---------------------------------------------------------------------------
 
 ///|
+/// Per-participant Bot execution state surfaced on a Chat detail (ADR-0024
+/// §3). A multi-Bot Chat can have one non-terminal AgentSession per Bot, so
+/// clients read each Bot's session here instead of the legacy single-session
+/// fields. `active_agent_session` / `latest_agent_session` / `agent` are
+/// omitted when absent so older payloads stay byte-compatible.
+pub(all) struct ChatParticipantState {
+  participant : ChatParticipant
+  active_agent_session : AgentSession?
+  latest_agent_session : AgentSession?
+  agent : AgentRecord?
+}
+
+///|
+pub fn ChatParticipantState::new(
+  participant~ : ChatParticipant,
+  active_agent_session~ : AgentSession? = None,
+  latest_agent_session~ : AgentSession? = None,
+  agent~ : AgentRecord? = None,
+) -> ChatParticipantState {
+  {
+    participant,
+    active_agent_session,
+    latest_agent_session,
+    agent,
+  }
+}
+
+///|
+pub fn ChatParticipantState::to_json(
+  self : ChatParticipantState,
+) -> @json.Json {
+  let entries : Array[(String, @json.Json)] = [
+    ("participant", self.participant.to_json()),
+  ]
+  match self.active_agent_session {
+    Some(session) => entries.push(("active_agent_session", session.to_json()))
+    None => ()
+  }
+  match self.latest_agent_session {
+    Some(session) => entries.push(("latest_agent_session", session.to_json()))
+    None => ()
+  }
+  match self.agent {
+    Some(agent) => entries.push(("agent", agent.to_json()))
+    None => ()
+  }
+  json_object(entries)
+}
+
+///|
+pub fn chat_participant_state_from_json(
+  json : @json.Json,
+) -> ChatParticipantState? {
+  let object = match as_object(json) {
+    Some(value) => value
+    None => return None
+  }
+  let participant = match object.get("participant") {
+    Some(value) =>
+      match chat_participant_from_json(value) {
+        Some(record) => record
+        None => return None
+      }
+    None => return None
+  }
+  let active_agent_session = match object.get("active_agent_session") {
+    Some(@json.Json::Null) => None
+    Some(value) => chat_agent_session_from_json(value)
+    None => None
+  }
+  let latest_agent_session = match object.get("latest_agent_session") {
+    Some(@json.Json::Null) => None
+    Some(value) => chat_agent_session_from_json(value)
+    None => None
+  }
+  let agent = match object.get("agent") {
+    Some(@json.Json::Null) => None
+    Some(value) => agent_from_json(value)
+    None => None
+  }
+  Some({
+    participant,
+    active_agent_session,
+    latest_agent_session,
+    agent,
+  })
+}
+
+///|
 /// `chat.get` / `chat.list` entry: the durable Chat, its participant
 /// relations, the active AgentSession (or none) and the bound Agent summary.
 pub(all) struct ChatDetail {
@@ -215,6 +320,9 @@ pub(all) struct ChatDetail {
   /// example after project access revocation or archive). Omitted from JSON
   /// when absent so older ChatDetail payloads stay byte-compatible.
   latest_agent_session : AgentSession?
+  /// ADR-0024 §3: per-participant session state. Omitted from JSON when empty
+  /// so single-Bot and pre-P4 payloads stay byte-compatible.
+  participant_states : Array[ChatParticipantState]
 }
 
 ///|
@@ -224,6 +332,7 @@ pub fn ChatDetail::new(
   active_agent_session~ : AgentSession? = None,
   agent~ : AgentRecord? = None,
   latest_agent_session~ : AgentSession? = None,
+  participant_states~ : Array[ChatParticipantState] = [],
 ) -> ChatDetail {
   {
     chat,
@@ -231,6 +340,7 @@ pub fn ChatDetail::new(
     active_agent_session,
     agent,
     latest_agent_session,
+    participant_states,
   }
 }
 
@@ -261,6 +371,16 @@ pub fn ChatDetail::to_json(self : ChatDetail) -> @json.Json {
   match self.latest_agent_session {
     Some(session) => entries.push(("latest_agent_session", session.to_json()))
     None => ()
+  }
+  if self.participant_states.length() > 0 {
+    entries.push(
+      (
+        "participant_states",
+        json_array(
+          self.participant_states.map(fn(state) { state.to_json() }),
+        ),
+      ),
+    )
   }
   json_object(entries)
 }
@@ -305,12 +425,24 @@ pub fn chat_detail_from_json(json : @json.Json) -> ChatDetail? {
     Some(value) => chat_agent_session_from_json(value)
     None => None
   }
+  let participant_states : Array[ChatParticipantState] = []
+  match object.get("participant_states") {
+    Some(@json.Json::Array(items)) =>
+      for item in items {
+        match chat_participant_state_from_json(item) {
+          Some(state) => participant_states.push(state)
+          None => ()
+        }
+      }
+    _ => ()
+  }
   Some({
     chat,
     participants,
     active_agent_session,
     agent,
     latest_agent_session,
+    participant_states,
   })
 }
 
@@ -522,14 +654,21 @@ pub fn chat_read_result_from_json(json : @json.Json) -> ChatReadResult? {
 pub(all) struct ChatSendResult {
   message : ChatMessage
   session : AgentSession
+  /// ADR-0024 §3: Bot participant selected for this turn. Empty on pre-P4
+  /// payloads and omitted from JSON so old records stay byte-compatible.
+  routed_bot_id : String
 }
 
 ///|
 pub fn ChatSendResult::to_json(self : ChatSendResult) -> @json.Json {
-  json_object([
+  let entries : Array[(String, @json.Json)] = [
     ("message", self.message.to_json()),
     ("session", self.session.to_json()),
-  ])
+  ]
+  if self.routed_bot_id != "" {
+    entries.push(("routed_bot_id", json_string(self.routed_bot_id)))
+  }
+  json_object(entries)
 }
 
 ///|
@@ -554,7 +693,11 @@ pub fn chat_send_result_from_json(json : @json.Json) -> ChatSendResult? {
       }
     None => return None
   }
-  Some({ message, session, })
+  Some({
+    message,
+    session,
+    routed_bot_id: string_field_or(object, "routed_bot_id", ""),
+  })
 }
 
 ///|
@@ -798,6 +941,38 @@ pub fn chat_create_params(
 }
 
 ///|
+pub fn chat_participant_add_params(
+  client_request_id : String,
+  chat_id : String,
+  bot_id : String,
+  actor~ : String = "owner",
+) -> Map[String, @json.Json] {
+  Map([
+    ("client_request_id", json_string(client_request_id)),
+    ("chat_id", json_string(chat_id)),
+    ("bot_id", json_string(bot_id)),
+    ("actor", json_string(actor)),
+  ])
+}
+
+///|
+pub fn chat_participant_remove_params(
+  client_request_id : String,
+  chat_id : String,
+  bot_id : String,
+  reason~ : String = "",
+  actor~ : String = "owner",
+) -> Map[String, @json.Json] {
+  Map([
+    ("client_request_id", json_string(client_request_id)),
+    ("chat_id", json_string(chat_id)),
+    ("bot_id", json_string(bot_id)),
+    ("reason", json_string(reason)),
+    ("actor", json_string(actor)),
+  ])
+}
+
+///|
 pub fn chat_agent_session_start_params(
   client_request_id : String,
   chat_id : String,
@@ -854,26 +1029,35 @@ pub fn chat_send_params(
   chat_id : String,
   text : String,
   actor~ : String = "owner",
+  recipient_bot_id~ : String = "",
 ) -> Map[String, @json.Json] {
   Map([
     ("client_request_id", json_string(client_request_id)),
     ("chat_id", json_string(chat_id)),
     ("text", json_string(text)),
     ("actor", json_string(actor)),
+    ("recipient_bot_id", json_string(recipient_bot_id)),
   ])
 }
 
 ///|
+/// Optional `session_id` targets one participant's AgentSession in a
+/// multi-Bot Chat (ADR-0024). Empty keeps the legacy Chat-level selection.
 pub fn chat_read_params(
   client_request_id : String,
   chat_id : String,
   cursor : Int64,
+  session_id~ : String = "",
 ) -> Map[String, @json.Json] {
-  Map([
+  let entries : Array[(String, @json.Json)] = [
     ("client_request_id", json_string(client_request_id)),
     ("chat_id", json_string(chat_id)),
     ("cursor", json_int64(cursor)),
-  ])
+  ]
+  if session_id != "" {
+    entries.push(("session_id", json_string(session_id)))
+  }
+  Map(entries)
 }
 
 ///|
@@ -975,6 +1159,20 @@ pub fn bot_id_param(params : Map[String, @json.Json]) -> Result[String, String] 
     Some(value) if value != "" => Ok(value)
     _ => Err("missing bot_id")
   }
+}
+
+///|
+/// Optional `recipient_bot_id` for `chat.send`. Empty means the caller did not
+/// address a Bot explicitly; a single-Bot Chat then uses its only active Bot,
+/// while a multi-Bot Chat returns a conflict (ADR-0024 §1).
+pub fn chat_recipient_bot_id_param(params : Map[String, @json.Json]) -> String {
+  string_field_or(params, "recipient_bot_id", "")
+}
+
+///|
+/// Optional `reason` for `chat.participant.remove`.
+pub fn chat_participant_reason_param(params : Map[String, @json.Json]) -> String {
+  string_field_or(params, "reason", "")
 }
 
 ///|
@@ -1638,8 +1836,9 @@ pub fn chat_messages_page_from_result(
 pub fn chat_send_result(
   message : ChatMessage,
   session : AgentSession,
+  routed_bot_id~ : String = "",
 ) -> @json.Json {
-  ChatSendResult::{ message, session, }.to_json()
+  ChatSendResult::{ message, session, routed_bot_id, }.to_json()
 }
 
 ///|

@@ -643,6 +643,10 @@ pub(all) struct DecisionRecord {
   /// Risk label bound by the host (for approval/recovery Decisions). Empty on
   /// Decision kinds that carry no risk classification.
   risk : String
+  /// ADR-0024 §4: for an answered `project_access_revoked` Decision whose
+  /// option is `add_participant`, the Bot participant the owner routed to.
+  /// Empty on every other Decision so old records round-trip byte-compatibly.
+  routed_bot_id : String
 }
 
 ///|
@@ -694,6 +698,7 @@ pub fn DecisionRecord::new(
     chat_id: "",
     agent_session_id: "",
     risk: "",
+    routed_bot_id: "",
   }
 }
 
@@ -735,6 +740,16 @@ pub fn DecisionRecord::with_project_scope(
   risk~ : String = "",
 ) -> DecisionRecord {
   { ..self, project_id, bot_id, chat_id, agent_session_id, risk }
+}
+
+///|
+/// Record the Bot participant selected for an `add_participant` Decision
+/// answer (ADR-0024 §4). The routed target is immutable once set.
+pub fn DecisionRecord::with_routed_bot(
+  self : DecisionRecord,
+  routed_bot_id~ : String,
+) -> DecisionRecord {
+  { ..self, routed_bot_id }
 }
 
 ///|
@@ -802,6 +817,9 @@ pub fn DecisionRecord::to_json(self : DecisionRecord) -> @json.Json {
   }
   if self.risk != "" {
     entries.push(("risk", json_string(self.risk)))
+  }
+  if self.routed_bot_id != "" {
+    entries.push(("routed_bot_id", json_string(self.routed_bot_id)))
   }
   if self.team_id != "" {
     entries.push(("team_id", json_string(self.team_id)))
@@ -878,6 +896,7 @@ pub fn decision_from_json(json : @json.Json) -> DecisionRecord? {
     chat_id: string_field_or(object, "chat_id", ""),
     agent_session_id: string_field_or(object, "agent_session_id", ""),
     risk: string_field_or(object, "risk", ""),
+    routed_bot_id: string_field_or(object, "routed_bot_id", ""),
   })
 }
 
@@ -1322,14 +1341,19 @@ pub fn decision_respond_params(
   option_id : String,
   text : String,
   answered_by : String,
+  target_bot_id~ : String = "",
 ) -> Map[String, @json.Json] {
-  Map([
+  let entries : Array[(String, @json.Json)] = [
     ("client_request_id", json_string(client_request_id)),
     ("decision_id", json_string(decision_id)),
     ("option_id", json_string(option_id)),
     ("text", json_string(text)),
     ("answered_by", json_string(answered_by)),
-  ])
+  ]
+  if target_bot_id != "" {
+    entries.push(("target_bot_id", json_string(target_bot_id)))
+  }
+  Map(entries)
 }
 
 // ---------------------------------------------------------------------------
@@ -1477,6 +1501,13 @@ pub fn decision_text_param(params : Map[String, @json.Json]) -> String {
 pub fn decision_answered_by_param(params : Map[String, @json.Json] ) -> String {
   let by = string_field_or(params, "answered_by", "")
   if by == "" { "owner" } else { by }
+}
+
+///|
+/// Optional `target_bot_id` for `decision.respond` (ADR-0024 §4). Empty means
+/// the owner did not select an explicit target Bot.
+pub fn decision_target_bot_id_param(params : Map[String, @json.Json]) -> String {
+  string_field_or(params, "target_bot_id", "")
 }
 
 // ---------------------------------------------------------------------------

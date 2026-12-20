@@ -334,7 +334,7 @@ test "archive and retirement guards require non-terminal sessions to end" {
 }
 
 ///|
-test "V1 Chat enforces one active Bot participant and one session" {
+test "Chat permits multi-Bot participants with per-Bot session uniqueness" {
   let bot = sample_bot()
   let agent = sample_agent(bot.id, 101L)
   let chat = sample_chat("")
@@ -353,34 +353,85 @@ test "V1 Chat enforces one active Bot participant and one session" {
     [],
   ) {
     Ok(_) => ()
-    Err(reason) => fail("valid V1 Chat was rejected: " + reason)
+    Err(reason) => fail("valid single-Bot Chat was rejected: " + reason)
   }
-  let second_bot = @contracts.new_bot_id(102L)
-  let second_participant = sample_participant(chat.id, second_bot)
+  let second_bot_id = @contracts.new_bot_id(102L)
+  let second_agent = sample_agent(second_bot_id, 102L)
+  let second_participant = sample_participant(chat.id, second_bot_id)
+  // ADR-0024 §2: two active participants are legal for the same Chat.
   match validate_v1_chat(
     chat,
     [participant, second_participant],
-    [agent],
+    [agent, second_agent],
     [session],
     [],
   ) {
-    Ok(_) => fail("two active Bot participants were accepted")
-    Err(reason) => assert_true(reason.contains("exactly one"))
+    Ok(_) => ()
+    Err(reason) => fail("two active Bot participants were rejected: " + reason)
   }
+  // Different Bots may each keep one non-terminal session in the same Chat.
   let second_session = sample_session(
     chat.id,
-    agent.id,
+    second_agent.id,
     @contracts.AGENT_SESSION_STATE_STARTING,
     202L,
   )
   match validate_v1_chat(
     chat,
-    [participant],
-    [agent],
+    [participant, second_participant],
+    [agent, second_agent],
     [session, second_session],
     [],
   ) {
-    Ok(_) => fail("two non-terminal AgentSessions were accepted")
+    Ok(_) => ()
+    Err(reason) =>
+      fail("different Bot sessions in one Chat were rejected: " + reason)
+  }
+  match validate_agent_session_start(
+    chat,
+    second_agent,
+    sample_session(
+      chat.id,
+      second_agent.id,
+      @contracts.AGENT_SESSION_STATE_STARTING,
+      203L,
+    ),
+    [participant, second_participant],
+    [],
+    [session],
+    [agent, second_agent],
+  ) {
+    Ok(_) => ()
+    Err(reason) =>
+      fail("start for another Bot was rejected: " + reason)
+  }
+  // The same (chat_id, bot_id) may only have one non-terminal session.
+  let same_bot_second = sample_session(
+    chat.id,
+    agent.id,
+    @contracts.AGENT_SESSION_STATE_STARTING,
+    204L,
+  )
+  match validate_v1_chat(
+    chat,
+    [participant],
+    [agent],
+    [session, same_bot_second],
+    [],
+  ) {
+    Ok(_) => fail("two non-terminal AgentSessions for one Bot were accepted")
+    Err(reason) => assert_true(reason.contains("at most one"))
+  }
+  match validate_agent_session_start(
+    chat,
+    agent,
+    same_bot_second,
+    [participant],
+    [],
+    [session],
+    [agent],
+  ) {
+    Ok(_) => fail("a second non-terminal AgentSession for one Bot was accepted")
     Err(reason) => assert_true(reason.contains("at most one"))
   }
   let archived = { ..chat, state: @contracts.CHAT_STATE_ARCHIVED }
@@ -393,6 +444,74 @@ test "V1 Chat enforces one active Bot participant and one session" {
   ) {
     Ok(_) => fail("archived Chat accepted an active AgentSession")
     Err(reason) => assert_true(reason.contains("archived"))
+  }
+}
+
+///|
+test "Project Chat requires active membership for every active participant" {
+  let project_id = @contracts.new_project_id(301L)
+  let first_bot_id = @contracts.new_bot_id(302L)
+  let second_bot_id = @contracts.new_bot_id(303L)
+  let chat = sample_chat(project_id)
+  let first_agent = sample_agent(first_bot_id, 304L)
+  let second_agent = sample_agent(second_bot_id, 305L)
+  let first_participant = sample_participant(chat.id, first_bot_id)
+  let second_participant = sample_participant(chat.id, second_bot_id)
+  let session = {
+    ..sample_session(
+      chat.id,
+      second_agent.id,
+      @contracts.AGENT_SESSION_STATE_STARTING,
+      306L,
+    ),
+    project_id: project_id,
+  }
+  match validate_v1_chat(
+    chat,
+    [first_participant, second_participant],
+    [first_agent, second_agent],
+    [session],
+    [sample_membership(project_id, first_bot_id)],
+  ) {
+    Ok(_) => fail("project Chat missing membership for one participant was accepted")
+    Err(reason) => assert_true(reason.contains("no active Project membership"))
+  }
+  match validate_v1_chat(
+    chat,
+    [first_participant, second_participant],
+    [first_agent, second_agent],
+    [session],
+    [
+      sample_membership(project_id, first_bot_id),
+      sample_membership(project_id, second_bot_id),
+    ],
+  ) {
+    Ok(_) => ()
+    Err(reason) => fail("project multi-Bot Chat with memberships was rejected: " + reason)
+  }
+  // A Chat whose participants were all removed by revocation is the explicit
+  // owner-blocked state; partially removed lists are still invalid.
+  let removed_first = { ..first_participant, state: @contracts.PARTICIPANT_STATE_REMOVED }
+  match validate_v1_chat(
+    chat,
+    [removed_first],
+    [first_agent],
+    [],
+    [sample_membership(project_id, first_bot_id)],
+  ) {
+    Ok(_) => ()
+    Err(reason) => fail("owner-blocked Chat was rejected: " + reason)
+  }
+  let active_second = { ..second_participant }
+  match validate_v1_chat(
+    chat,
+    [removed_first, active_second],
+    [first_agent, second_agent],
+    [],
+    [sample_membership(project_id, first_bot_id)],
+  ) {
+    Ok(_) => fail("partially removed project Chat participant list was accepted")
+    Err(reason) => assert_true(reason.contains("no active Project membership"))
   }
 }
 
@@ -438,6 +557,7 @@ test "project membership is a hard gate for project Chat and AgentSession" {
     [participant],
     [],
     [],
+    [agent],
   ) {
     Ok(_) => fail("project AgentSession without membership was accepted")
     Err(reason) => assert_true(reason.contains("Project membership"))
@@ -450,6 +570,7 @@ test "project membership is a hard gate for project Chat and AgentSession" {
     [participant],
     [membership],
     [],
+    [agent],
   ) {
     Ok(_) => ()
     Err(reason) => fail("valid project AgentSession was rejected: " + reason)

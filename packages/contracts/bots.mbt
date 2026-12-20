@@ -129,6 +129,12 @@ pub const AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED : String =
 pub const AGENT_SESSION_END_REASON_CHAT_ARCHIVED : String = "chat_archived"
 
 ///|
+/// ADR-0024 P4: an AgentSession ends because its Bot participant was removed
+/// from the Chat (by owner command or membership revocation).
+pub const AGENT_SESSION_END_REASON_PARTICIPANT_REMOVED : String =
+  "participant_removed"
+
+///|
 pub const CHAT_PARTICIPANT_ROLE_BOT : String = "bot"
 
 ///|
@@ -457,7 +463,7 @@ pub fn project_access_revoked_decision_detail(
       PROJECT_ACCESS_REVOKED_DECISION_REGRANT +
       " restores Project membership for a new AgentSession;\n" +
       PROJECT_ACCESS_REVOKED_DECISION_ADD_PARTICIPANT +
-      " routes the Chat to another authorized participant;\n" +
+      " routes the Chat to a chosen authorized participant (provide target_bot_id);\n" +
       PROJECT_ACCESS_REVOKED_DECISION_ARCHIVE_CHAT +
       " archives the Chat read-only."
     ),
@@ -955,7 +961,10 @@ pub fn chat_participant_from_json(
 
 ///|
 /// A user-visible Chat message. `agent_session_id` is required for assistant
-/// messages and empty for user/system messages.
+/// messages and empty for user/system messages. `recipient_bot_id` is written
+/// only when an owner message was explicitly routed to a Bot participant
+/// (ADR-0024 §1); empty on assistant/system messages and pre-P4 records so old
+/// JSON round-trips byte-compatibly.
 pub(all) struct ChatMessage {
   id : String
   chat_id : String
@@ -966,6 +975,7 @@ pub(all) struct ChatMessage {
   digest : String
   actor : String
   created_at : String
+  recipient_bot_id : String
 }
 
 ///|
@@ -979,6 +989,7 @@ pub fn ChatMessage::new(
   agent_session_id~ : String = "",
   body~ : String = "",
   actor~ : String = "",
+  recipient_bot_id~ : String = "",
 ) -> ChatMessage {
   {
     id,
@@ -990,12 +1001,13 @@ pub fn ChatMessage::new(
     digest,
     actor,
     created_at,
+    recipient_bot_id,
   }
 }
 
 ///|
 pub fn ChatMessage::to_json(self : ChatMessage) -> @json.Json {
-  json_object([
+  let entries : Array[(String, @json.Json)] = [
     ("id", json_string(self.id)),
     ("chat_id", json_string(self.chat_id)),
     ("role", json_string(self.role)),
@@ -1005,7 +1017,11 @@ pub fn ChatMessage::to_json(self : ChatMessage) -> @json.Json {
     ("digest", json_string(self.digest)),
     ("actor", json_string(self.actor)),
     ("created_at", json_string(self.created_at)),
-  ])
+  ]
+  if self.recipient_bot_id != "" {
+    entries.push(("recipient_bot_id", json_string(self.recipient_bot_id)))
+  }
+  json_object(entries)
 }
 
 ///|
@@ -1032,6 +1048,7 @@ pub fn chat_message_from_json(json : @json.Json) -> ChatMessage? {
     digest: string_field_or(object, "digest", ""),
     actor: string_field_or(object, "actor", ""),
     created_at: string_field_or(object, "created_at", ""),
+    recipient_bot_id: string_field_or(object, "recipient_bot_id", ""),
   })
 }
 

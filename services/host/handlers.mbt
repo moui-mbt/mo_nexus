@@ -473,6 +473,8 @@ async fn handle_request(
     | @contracts.METHOD_CHAT_LIST
     | @contracts.METHOD_CHAT_GET
     | @contracts.METHOD_CHAT_CREATE
+    | @contracts.METHOD_CHAT_PARTICIPANT_ADD
+    | @contracts.METHOD_CHAT_PARTICIPANT_REMOVE
     | @contracts.METHOD_CHAT_AGENT_SESSION_START
     | @contracts.METHOD_CHAT_AGENT_SESSION_END
     | @contracts.METHOD_CHAT_AGENT_SWITCH

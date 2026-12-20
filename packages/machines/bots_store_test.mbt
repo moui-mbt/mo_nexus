@@ -695,7 +695,7 @@ test "Agent cannot move to a second Bot" {
 }
 
 ///|
-test "Chat requires exactly one active Bot participant" {
+test "Chat requires at least one active Bot participant and allows multiple Bots" {
   let store = bots_test_open()
   let now = "2026-11-27T03:00:00Z"
   let (bot, _, _) = bots_test_seed(store, now)
@@ -710,7 +710,7 @@ test "Chat requires exactly one active Bot participant" {
     Ok(_) => fail("Chat with zero participants was accepted")
     Err(_) => ()
   }
-  match
+  let multi = match
     store.create_chat(
       bots_test_chat("", "Two", now),
       [bot.id, second_bot.id],
@@ -718,9 +718,16 @@ test "Chat requires exactly one active Bot participant" {
       "test",
       now,
     ) {
-    Ok(_) => fail("Chat with two active participants was accepted")
-    Err(_) => ()
+    Ok(value) => value
+    Err(message) => fail("Chat with two active participants was rejected: " + message)
   }
+  let participants = match store.list_chat_participants(multi.id) {
+    Ok(value) => value
+    Err(message) => fail("list_chat_participants failed: " + message)
+  }
+  assert_eq(participants.length(), 2)
+  assert_eq(participants[0].state, @contracts.PARTICIPANT_STATE_ACTIVE)
+  assert_eq(participants[1].state, @contracts.PARTICIPANT_STATE_ACTIVE)
   match
     store.create_chat(
       bots_test_chat("", "Duplicate", now),
@@ -1037,6 +1044,15 @@ test "project membership removal converges active session and files owner Decisi
     Err(message) => fail("get_project_membership failed: " + message)
   }
   assert_eq(replayed_membership.state, @contracts.MEMBERSHIP_STATE_REMOVED)
+  let replayed_participants = match store.list_chat_participants(project_chat.id) {
+    Ok(value) => value
+    Err(message) => fail("projected participants failed: " + message)
+  }
+  assert_eq(replayed_participants.length(), 1)
+  assert_eq(
+    replayed_participants[0].state,
+    @contracts.PARTICIPANT_STATE_REMOVED,
+  )
   let replayed_sessions = match store.list_chat_agent_sessions(project_chat.id) {
     Ok(value) => value
     Err(message) => fail("projected sessions failed: " + message)
@@ -1086,6 +1102,30 @@ test "membership regrant and Chat archive converge after revocation" {
     Ok(_) => ()
     Err(message) => fail("start_chat_agent_session failed: " + message)
   }
+  let revoked = match
+    store.revoke_project_membership(
+      project_id,
+      bot.id,
+      "owner revoke",
+      "owner",
+      now,
+      client_request_id="cid-revoke-regrant",
+    ) {
+    Ok(value) => value
+    Err(message) => fail("revoke_project_membership failed: " + message)
+  }
+  assert_eq(revoked.membership.state, @contracts.MEMBERSHIP_STATE_REMOVED)
+  assert_eq(revoked.ended_sessions.length(), 1)
+  assert_eq(revoked.ended_sessions[0].state, @contracts.AGENT_SESSION_STATE_ENDED)
+  assert_eq(
+    revoked.ended_sessions[0].end_reason,
+    @contracts.AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED,
+  )
+  // Repeat requests with the same client_request_id append no second event.
+  let seq_after_revoke = match store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq after revoke failed: " + message)
+  }
   match
     store.revoke_project_membership(
       project_id,
@@ -1095,8 +1135,32 @@ test "membership regrant and Chat archive converge after revocation" {
       now,
       client_request_id="cid-revoke-regrant",
     ) {
-    Ok(_) => ()
-    Err(message) => fail("revoke_project_membership failed: " + message)
+    Ok(_) => fail("duplicate revoke request appended another event")
+    Err(_) => ()
+  }
+  let seq_after_duplicate = match store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq after duplicate revoke failed: " + message)
+  }
+  assert_eq(seq_after_duplicate, seq_after_revoke)
+  let participants_after_revoke = match
+    store.list_chat_participants(project_chat.id) {
+    Ok(value) => value
+    Err(message) => fail("list participants after revoke failed: " + message)
+  }
+  assert_eq(participants_after_revoke.length(), 1)
+  assert_eq(
+    participants_after_revoke[0].state,
+    @contracts.PARTICIPANT_STATE_REMOVED,
+  )
+  match
+    store.start_chat_agent_session(
+      bots_test_session(project_chat, agent, now),
+      "owner",
+      now,
+    ) {
+    Ok(_) => fail("blocked Chat accepted a new session after revocation")
+    Err(message) => assert_true(message.contains("not an active Chat participant"))
   }
   let restored = match
     store.add_project_membership(
@@ -1116,6 +1180,15 @@ test "membership regrant and Chat archive converge after revocation" {
   assert_eq(restored.state, @contracts.MEMBERSHIP_STATE_ACTIVE)
   assert_eq(restored.access[0], "repo:write")
   assert_eq(restored.removed_at, "")
+  let restored_participant = match
+    store.add_chat_participant(project_chat.id, bot.id, "owner", now) {
+    Ok(outcome) => {
+      assert_true(outcome.changed)
+      outcome.participant
+    }
+    Err(message) => fail("regrant participant restore failed: " + message)
+  }
+  assert_eq(restored_participant.state, @contracts.PARTICIPANT_STATE_ACTIVE)
   match
     store.start_chat_agent_session(
       bots_test_session(project_chat, agent, now),
@@ -3425,4 +3498,532 @@ test "policy update audits changes and Off/caps/allowlist rejections" {
   }
   assert_eq(stale_reason, "decision_stale")
   store.close()
+}
+
+///|
+test "ADR-0024 multi-Bot participant add/remove keeps per-Bot sessions and replay" {
+  let store = bots_test_open()
+  let now = "2026-12-20T04:00:00Z"
+  let (bot_a, agent_a, chat) = bots_test_seed(store, now)
+  let bot_b_record = {
+    ..bots_test_bot("Second Builder", now),
+    id: @contracts.new_bot_id(2_000L),
+  }
+  let bot_b = match store.create_bot(bot_b_record, "owner", "test", now) {
+    Ok(value) => value
+    Err(message) => fail("second create_bot failed: " + message)
+  }
+  let agent_b_record = {
+    ..bots_test_agent(bot_b, "Second Worker", now),
+    id: @contracts.new_agent_id(2_001L),
+  }
+  let agent_b = match store.create_agent(agent_b_record, "", "owner", "test", now) {
+    Ok(value) => value
+    Err(message) => fail("second create_agent failed: " + message)
+  }
+  let before_add = match store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  let added = match store.add_chat_participant(chat.id, bot_b.id, "owner", now) {
+    Ok(outcome) => outcome
+    Err(message) => fail("add_chat_participant failed: " + message)
+  }
+  assert_true(added.changed)
+  assert_eq(added.participant.state, @contracts.PARTICIPANT_STATE_ACTIVE)
+  let seq_after_add = match store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq after add failed: " + message)
+  }
+  assert_true(seq_after_add > before_add)
+  let duplicate_add = match store.add_chat_participant(chat.id, bot_b.id, "owner", now) {
+    Ok(outcome) => outcome
+    Err(message) => fail("duplicate add_chat_participant failed: " + message)
+  }
+  assert_false(duplicate_add.changed)
+  let seq_after_duplicate_add = match store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq after duplicate add failed: " + message)
+  }
+  assert_eq(seq_after_duplicate_add, seq_after_add)
+
+  let session_a = bots_test_active_session(store, chat, agent_a, "rt_multi_a", now)
+  let session_b = bots_test_active_session(store, chat, agent_b, "rt_multi_b", now)
+  assert_true(session_a.id != session_b.id)
+  match
+    store.start_chat_agent_session(
+      bots_test_session(chat, agent_a, now),
+      "owner",
+      now,
+    ) {
+    Ok(_) => fail("second non-terminal session for the same Bot was accepted")
+    Err(message) =>
+      assert_true(
+        message.contains("at most one non-terminal AgentSession per Bot"),
+      )
+  }
+  let before_remove = match store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq before remove failed: " + message)
+  }
+  let removed = match
+    store.remove_chat_participant(
+      chat.id,
+      bot_b.id,
+      "owner removed participant",
+      "owner",
+      now,
+      client_request_id="cid_p4_remove_b",
+    ) {
+    Ok(outcome) => outcome
+    Err(message) => fail("remove_chat_participant failed: " + message)
+  }
+  assert_eq(removed.participant.state, @contracts.PARTICIPANT_STATE_REMOVED)
+  assert_eq(removed.participant.removed_at, now)
+  match removed.ended_session {
+    Some(ended) => {
+      assert_eq(ended.id, session_b.id)
+      assert_eq(ended.state, @contracts.AGENT_SESSION_STATE_ENDED)
+      assert_eq(
+        ended.end_reason,
+        @contracts.AGENT_SESSION_END_REASON_PARTICIPANT_REMOVED,
+      )
+      assert_eq(ended.ended_at, now)
+    }
+    None => fail("participant removal did not report the ended session")
+  }
+  let seq_after_remove = match store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq after remove failed: " + message)
+  }
+  assert_true(seq_after_remove > before_remove)
+  let removal_events = match store.load_events_since(before_remove, 50) {
+    Ok(value) => value
+    Err(message) => fail("load_events_since failed: " + message)
+  }
+  let mut removed_event_count = 0
+  for event in removal_events {
+    if event.event_type == @contracts.EVENT_CHAT_PARTICIPANT_REMOVED {
+      removed_event_count = removed_event_count + 1
+      let object = match @contracts.as_object(event.payload) {
+        Some(value) => value
+        None => fail("participant.removed payload is not an object")
+      }
+      assert_eq(
+        @contracts.string_field_or(object, "reason", ""),
+        "owner removed participant",
+      )
+      match object.get("active_session_ended") {
+        Some(@json.Json::True) => ()
+        _ => fail("participant.removed payload lost active_session_ended")
+      }
+    }
+  }
+  assert_eq(removed_event_count, 1)
+  match
+    store.remove_chat_participant(
+      chat.id,
+      bot_b.id,
+      "owner removed participant",
+      "owner",
+      now,
+      client_request_id="cid_p4_remove_b",
+    ) {
+    Ok(_) => fail("duplicate participant removal succeeded")
+    Err(message) => assert_true(message.contains("not active"))
+  }
+  let seq_after_duplicate_remove = match store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq after duplicate remove failed: " + message)
+  }
+  assert_eq(seq_after_duplicate_remove, seq_after_remove)
+
+  let participants = match store.list_chat_participants(chat.id) {
+    Ok(value) => value
+    Err(message) => fail("list_chat_participants failed: " + message)
+  }
+  assert_eq(participants.length(), 2)
+  let mut bot_a_active = false
+  let mut bot_b_removed = false
+  for participant in participants {
+    if participant.bot_id == bot_a.id {
+      bot_a_active = participant.state == @contracts.PARTICIPANT_STATE_ACTIVE
+    }
+    if participant.bot_id == bot_b.id {
+      bot_b_removed = participant.state == @contracts.PARTICIPANT_STATE_REMOVED
+    }
+  }
+  assert_true(bot_a_active)
+  assert_true(bot_b_removed)
+  let sessions = match store.list_chat_agent_sessions(chat.id) {
+    Ok(value) => value
+    Err(message) => fail("list_chat_agent_sessions failed: " + message)
+  }
+  assert_eq(sessions.length(), 2)
+  let mut session_a_still_active = false
+  let mut session_b_ended = false
+  for session in sessions {
+    if session.id == session_a.id {
+      session_a_still_active = session.state == @contracts.AGENT_SESSION_STATE_ACTIVE
+    }
+    if session.id == session_b.id {
+      session_b_ended = session.state == @contracts.AGENT_SESSION_STATE_ENDED &&
+        session.end_reason == @contracts.AGENT_SESSION_END_REASON_PARTICIPANT_REMOVED
+    }
+  }
+  assert_true(session_a_still_active)
+  assert_true(session_b_ended)
+
+  // The last active participant cannot be removed directly; the Chat stays
+  // usable with its remaining Bot and session.
+  match
+    store.remove_chat_participant(
+      chat.id,
+      bot_a.id,
+      "owner remove last",
+      "owner",
+      now,
+      client_request_id="cid_p4_remove_last",
+    ) {
+    Ok(_) => fail("last active participant removal was accepted")
+    Err(message) =>
+      assert_true(
+        message.contains("at least one active Bot participant"),
+      )
+  }
+  match store.reconcile_bots_projection() {
+    Ok(_) => ()
+    Err(message) => fail("reconcile_bots_projection failed: " + message)
+  }
+  let replayed_chat = match store.get_chat(chat.id) {
+    Ok(Some(value)) => value
+    Ok(None) => fail("Chat disappeared after replay")
+    Err(message) => fail("get_chat after replay failed: " + message)
+  }
+  assert_eq(replayed_chat.state, @contracts.CHAT_STATE_ACTIVE)
+  let replayed_participants = match store.list_chat_participants(chat.id) {
+    Ok(value) => value
+    Err(message) => fail("replayed list_chat_participants failed: " + message)
+  }
+  assert_eq(replayed_participants.length(), 2)
+  let replayed_sessions = match store.list_chat_agent_sessions(chat.id) {
+    Ok(value) => value
+    Err(message) => fail("replayed list_chat_agent_sessions failed: " + message)
+  }
+  assert_eq(replayed_sessions.length(), 2)
+  let mut replayed_a_active = false
+  let mut replayed_b_ended = false
+  for session in replayed_sessions {
+    if session.id == session_a.id {
+      replayed_a_active = session.state == @contracts.AGENT_SESSION_STATE_ACTIVE
+    }
+    if session.id == session_b.id {
+      replayed_b_ended = session.state == @contracts.AGENT_SESSION_STATE_ENDED &&
+        session.end_reason == @contracts.AGENT_SESSION_END_REASON_PARTICIPANT_REMOVED
+    }
+  }
+  assert_true(replayed_a_active)
+  assert_true(replayed_b_ended)
+  store.close()
+}
+
+///|
+test "ADR-0024 membership revocation converges only the revoked Bot in a multi-Bot Chat" {
+  let store = bots_test_open()
+  let now = "2026-12-20T05:00:00Z"
+  let (bot_a, agent_a, _) = bots_test_seed(store, now)
+  let project_id = @contracts.new_project_id(3_000L)
+  bots_test_ensure_project(store, project_id, now) catch {
+    error => fail(error.to_string())
+  }
+  let bot_b_record = {
+    ..bots_test_bot("Second Project Builder", now),
+    id: @contracts.new_bot_id(3_001L),
+  }
+  let bot_b = match store.create_bot(bot_b_record, "owner", "test", now) {
+    Ok(value) => value
+    Err(message) => fail("second create_bot failed: " + message)
+  }
+  let agent_b_record = {
+    ..bots_test_agent(bot_b, "Second Project Worker", now),
+    id: @contracts.new_agent_id(3_002L),
+  }
+  let agent_b = match store.create_agent(agent_b_record, "", "owner", "test", now) {
+    Ok(value) => value
+    Err(message) => fail("second create_agent failed: " + message)
+  }
+  match store.add_project_membership(bots_test_membership(project_id, bot_a.id, now), "owner", now) {
+    Ok(_) => ()
+    Err(message) => fail("add membership A failed: " + message)
+  }
+  match store.add_project_membership(bots_test_membership(project_id, bot_b.id, now), "owner", now) {
+    Ok(_) => ()
+    Err(message) => fail("add membership B failed: " + message)
+  }
+  let chat = match
+    store.create_chat(
+      bots_test_chat(project_id, "Multi-Bot project chat", now),
+      [bot_a.id, bot_b.id],
+      "owner",
+      "test",
+      now,
+    ) {
+    Ok(value) => value
+    Err(message) => fail("multi-Bot project create_chat failed: " + message)
+  }
+  let session_a = bots_test_active_session(store, chat, agent_a, "rt_proj_a", now)
+  let session_b = bots_test_active_session(store, chat, agent_b, "rt_proj_b", now)
+  let outcome = match
+    store.revoke_project_membership(
+      project_id,
+      bot_a.id,
+      "owner revoke A",
+      "owner",
+      now,
+      client_request_id="cid_p4_revoke_a",
+    ) {
+    Ok(value) => value
+    Err(message) => fail("revoke membership A failed: " + message)
+  }
+  assert_eq(outcome.membership.state, @contracts.MEMBERSHIP_STATE_REMOVED)
+  assert_eq(outcome.ended_sessions.length(), 1)
+  assert_eq(outcome.ended_sessions[0].id, session_a.id)
+  assert_eq(outcome.ended_sessions[0].state, @contracts.AGENT_SESSION_STATE_ENDED)
+  assert_eq(
+    outcome.ended_sessions[0].end_reason,
+    @contracts.AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED,
+  )
+  assert_eq(outcome.decisions.length(), 1)
+  assert_eq(outcome.decisions[0].bot_id, bot_a.id)
+  assert_eq(outcome.decisions[0].chat_id, chat.id)
+  assert_eq(outcome.decisions[0].session_id, session_a.id)
+  let chat_after = match store.get_chat(chat.id) {
+    Ok(Some(value)) => value
+    Ok(None) => fail("Chat disappeared after revocation A")
+    Err(message) => fail("get_chat after revocation A failed: " + message)
+  }
+  assert_eq(chat_after.state, @contracts.CHAT_STATE_ACTIVE)
+  let participants = match store.list_chat_participants(chat.id) {
+    Ok(value) => value
+    Err(message) => fail("list_chat_participants failed: " + message)
+  }
+  assert_eq(participants.length(), 2)
+  let mut a_removed = false
+  let mut b_active = false
+  for participant in participants {
+    if participant.bot_id == bot_a.id {
+      a_removed = participant.state == @contracts.PARTICIPANT_STATE_REMOVED
+    }
+    if participant.bot_id == bot_b.id {
+      b_active = participant.state == @contracts.PARTICIPANT_STATE_ACTIVE
+    }
+  }
+  assert_true(a_removed)
+  assert_true(b_active)
+  let sessions = match store.list_chat_agent_sessions(chat.id) {
+    Ok(value) => value
+    Err(message) => fail("list_chat_agent_sessions failed: " + message)
+  }
+  assert_eq(sessions.length(), 2)
+  let mut a_ended = false
+  let mut b_active_session = false
+  for session in sessions {
+    if session.id == session_a.id {
+      a_ended = session.state == @contracts.AGENT_SESSION_STATE_ENDED &&
+        session.end_reason == @contracts.AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED
+    }
+    if session.id == session_b.id {
+      b_active_session = session.state == @contracts.AGENT_SESSION_STATE_ACTIVE
+    }
+  }
+  assert_true(a_ended)
+  assert_true(b_active_session)
+  // Invariants hold while the Chat stays usable through the remaining Bot.
+  let memberships = match store.list_project_memberships(project_id) {
+    Ok(value) => value
+    Err(message) => fail("list_project_memberships failed: " + message)
+  }
+  match
+    @bots.validate_v1_chat(
+      chat_after,
+      participants,
+      [agent_a, agent_b],
+      sessions,
+      memberships,
+    ) {
+    Ok(_) => ()
+    Err(reason) => fail("multi-Bot Chat invariant violated after revocation A: " + reason)
+  }
+  let seq_after_revoke = match store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq after revoke A failed: " + message)
+  }
+  match
+    store.revoke_project_membership(
+      project_id,
+      bot_a.id,
+      "owner revoke A",
+      "owner",
+      now,
+      client_request_id="cid_p4_revoke_a",
+    ) {
+    Ok(_) => fail("duplicate revocation filed another Decision")
+    Err(_) => ()
+  }
+  let seq_after_duplicate = match store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq after duplicate revoke failed: " + message)
+  }
+  assert_eq(seq_after_duplicate, seq_after_revoke)
+  let pending = match store.list_decisions(@contracts.DECISION_STATUS_PENDING, "") {
+    Ok(value) => value
+    Err(message) => fail("list_decisions failed: " + message)
+  }
+  assert_eq(pending.length(), 1)
+
+  // Revoking the remaining Bot leaves an owner-blocked Chat with all
+  // participants removed and both sessions ended.
+  let outcome_b = match
+    store.revoke_project_membership(
+      project_id,
+      bot_b.id,
+      "owner revoke B",
+      "owner",
+      now,
+      client_request_id="cid_p4_revoke_b",
+    ) {
+    Ok(value) => value
+    Err(message) => fail("revoke membership B failed: " + message)
+  }
+  assert_eq(outcome_b.ended_sessions.length(), 1)
+  assert_eq(outcome_b.ended_sessions[0].id, session_b.id)
+  assert_eq(outcome_b.decisions.length(), 1)
+  assert_eq(outcome_b.decisions[0].bot_id, bot_b.id)
+  let participants_after_b = match store.list_chat_participants(chat.id) {
+    Ok(value) => value
+    Err(message) => fail("list participants after revocation B failed: " + message)
+  }
+  assert_eq(participants_after_b.length(), 2)
+  let mut all_removed = true
+  for participant in participants_after_b {
+    if participant.state != @contracts.PARTICIPANT_STATE_REMOVED {
+      all_removed = false
+    }
+  }
+  assert_true(all_removed)
+  match store.reconcile_bots_projection() {
+    Ok(_) => ()
+    Err(message) => fail("reconcile_bots_projection failed: " + message)
+  }
+  let replayed_participants = match store.list_chat_participants(chat.id) {
+    Ok(value) => value
+    Err(message) => fail("replayed participants failed: " + message)
+  }
+  assert_eq(replayed_participants.length(), 2)
+  let replayed_sessions = match store.list_chat_agent_sessions(chat.id) {
+    Ok(value) => value
+    Err(message) => fail("replayed sessions failed: " + message)
+  }
+  assert_eq(replayed_sessions.length(), 2)
+  for session in replayed_sessions {
+    assert_eq(session.state, @contracts.AGENT_SESSION_STATE_ENDED)
+    assert_eq(
+      session.end_reason,
+      @contracts.AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED,
+    )
+  }
+  match
+    store.start_chat_agent_session(
+      bots_test_session(chat_after, agent_b, now),
+      "owner",
+      now,
+    ) {
+    Ok(_) => fail("owner-blocked Chat accepted a new session")
+    Err(message) => assert_true(message.contains("not an active Chat participant"))
+  }
+  store.close()
+}
+
+///|
+test "ADR-0024 session projection backfills bot_id and uses per-Bot uniqueness index" {
+  let path = "/tmp/monexus-bots-p4-migration-test.sqlite"
+  bots_test_reset_file(path) catch {
+    error => fail("cannot reset migration database: " + error.to_string())
+  }
+  let store = match MachineStore::open(path) {
+    Ok(value) => value
+    Err(message) => fail("cannot open store: " + message)
+  }
+  let now = "2026-12-20T06:00:00Z"
+  let (bot, agent, chat) = bots_test_seed(store, now)
+  match store.start_chat_agent_session(bots_test_session(chat, agent, now), "owner", now) {
+    Ok(_) => ()
+    Err(message) => fail("start_chat_agent_session failed: " + message)
+  }
+  store.close()
+  // Simulate a pre-P4 canonical row whose bot_id projection is empty and an
+  // older database without the new per-Bot partial unique index.
+  let conn = @sqlite3.Connection::open(path) catch {
+    error => fail("cannot reopen raw database: " + bots_test_sqlite_text(error))
+  }
+  try {
+    let update = conn.prepare(
+      "UPDATE agent_sessions SET bot_id='' WHERE record_kind='chat_agent_session'",
+    )
+    let _ = update.step()
+    update.finalize()
+    let drop_index = conn.prepare(
+      "DROP INDEX IF EXISTS agent_sessions_active_chat_bot_idx",
+    )
+    let _ = drop_index.step()
+    drop_index.finalize()
+  } catch {
+    error => {
+      conn.close() catch { _ => () }
+      fail("migration setup failed: " + bots_test_sqlite_text(error))
+    }
+  }
+  conn.close() catch { _ => () }
+  let migrated = match MachineStore::open(path) {
+    Ok(value) => value
+    Err(message) => fail("pre-P4 migration failed: " + message)
+  }
+  match migrated.schema_version() {
+    Ok(Some(value)) => assert_eq(value, @machines.SCHEMA_VERSION)
+    _ => fail("migration did not stamp the current schema version")
+  }
+  try {
+    let stmt = migrated.conn.prepare(
+      "SELECT bot_id FROM agent_sessions " +
+      "WHERE record_kind='chat_agent_session' LIMIT 1",
+    )
+    assert_true(stmt.step())
+    let projected_bot_id : String = stmt.column(index=0)
+    assert_eq(projected_bot_id, bot.id)
+    stmt.finalize()
+    let index_stmt = migrated.conn.prepare(
+      "SELECT sql FROM sqlite_master WHERE type='index' " +
+      "AND name='agent_sessions_active_chat_bot_idx'",
+    )
+    assert_true(index_stmt.step())
+    let index_sql : String = index_stmt.column(index=0)
+    assert_true(index_sql.contains("chat_id,bot_id"))
+    assert_true(index_sql.contains("starting"))
+    assert_true(index_sql.contains("active"))
+    assert_true(index_sql.contains("waiting"))
+    assert_true(index_sql.contains("ending"))
+    index_stmt.finalize()
+    let old_index = migrated.conn.prepare(
+      "SELECT 1 FROM sqlite_master WHERE type='index' " +
+      "AND name='agent_sessions_active_chat_idx'",
+    )
+    assert_false(old_index.step())
+    old_index.finalize()
+  } catch {
+    error => {
+      migrated.close()
+      fail("migration assertion failed: " + bots_test_sqlite_text(error))
+    }
+  }
+  migrated.close()
 }

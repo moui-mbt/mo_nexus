@@ -1337,7 +1337,7 @@ async test "Project membership removal converges session, denies turns/Runs, and
   }
   let send_error = bots_host_error(send_text)
   assert_eq(bots_host_error_kind(send_error), "unauthorized")
-  assert_true(send_error.message.contains("no active Project membership"))
+  assert_true(send_error.message.contains("no active Bot participant"))
   let denied_task_text = bots_host_call(
     state,
     @contracts.RpcRequest::new(
@@ -1357,7 +1357,7 @@ async test "Project membership removal converges session, denies turns/Runs, and
   }
   let denied_task_error = bots_host_error(denied_task_text)
   assert_true(denied_task_error.message.contains("Conflict"))
-  assert_true(denied_task_error.message.contains("no active Project membership"))
+  assert_true(denied_task_error.message.contains("no active Bot participant"))
   let denied_run_text = bots_host_call(
     state,
     @contracts.RpcRequest::new(
@@ -1374,7 +1374,7 @@ async test "Project membership removal converges session, denies turns/Runs, and
   }
   let denied_run_error = bots_host_error(denied_run_text)
   assert_true(denied_run_error.message.contains("Conflict"))
-  assert_true(denied_run_error.message.contains("no active Project membership"))
+  assert_true(denied_run_error.message.contains("no active Bot participant"))
   let denied_start_text = bots_host_call(
     state,
     @contracts.RpcRequest::new(
@@ -1838,6 +1838,137 @@ async test "Project access revocation Decision records add_participant intent wi
   }
   assert_eq(pending.length(), 1)
   let decision = pending[0]
+  // ADR-0024 §4: without an authorized target the Decision must stay pending
+  // instead of recording a fake answer.
+  let no_target_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_membership_intent_no_target",
+      @contracts.METHOD_DECISION_RESPOND,
+      @contracts.decision_respond_params(
+        "cid_membership_intent_no_target",
+        decision.id,
+        @contracts.PROJECT_ACCESS_REVOKED_DECISION_ADD_PARTICIPANT,
+        "route without selecting a target",
+        "owner",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let no_target_error = bots_host_error(no_target_text)
+  assert_eq(bots_host_error_kind(no_target_error), "conflict")
+  assert_true(no_target_error.message.contains("target_bot_id required"))
+  let still_pending = bots_host_decision_list(
+    state,
+    "cid_membership_intent_still_pending",
+    @contracts.DECISION_STATUS_PENDING,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(still_pending.length(), 1)
+  assert_eq(still_pending[0].status, @contracts.DECISION_STATUS_PENDING)
+
+  // Explicit targets must be canonical Bots other than the revoked Bot.
+  let agent_target_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_membership_intent_agent_target",
+      @contracts.METHOD_DECISION_RESPOND,
+      @contracts.decision_respond_params(
+        "cid_membership_intent_agent_target",
+        decision.id,
+        @contracts.PROJECT_ACCESS_REVOKED_DECISION_ADD_PARTICIPANT,
+        "route to an Agent id",
+        "owner",
+        target_bot_id=agent.id,
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let agent_target_error = bots_host_error(agent_target_text)
+  assert_eq(bots_host_error_kind(agent_target_error), "conflict")
+  assert_true(agent_target_error.message.contains("canonical Bot id"))
+  let self_target_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_membership_intent_self_target",
+      @contracts.METHOD_DECISION_RESPOND,
+      @contracts.decision_respond_params(
+        "cid_membership_intent_self_target",
+        decision.id,
+        @contracts.PROJECT_ACCESS_REVOKED_DECISION_ADD_PARTICIPANT,
+        "route back to the revoked Bot",
+        "owner",
+        target_bot_id=bot.id,
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let self_target_error = bots_host_error(self_target_text)
+  assert_eq(bots_host_error_kind(self_target_error), "conflict")
+  assert_true(self_target_error.message.contains("different Bot"))
+  assert_eq(
+    bots_host_decision_list(
+      state,
+      "cid_membership_intent_still_pending_2",
+      @contracts.DECISION_STATUS_PENDING,
+    ).length(),
+    1,
+  )
+
+  // Seed an authorized recovery Bot: active Project membership plus an active
+  // Agent. Selecting it must add the target participant and remove the revoked
+  // participant in one convergent answer.
+  let target_bot = bots_host_seed_bot(
+    state,
+    {
+      ..bots_host_bot(),
+      id: @contracts.new_bot_id(7_245L),
+      name: "Authorized Recovery Bot",
+    },
+    now,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  state.mutex.acquire()
+  let target_membership = state.store.add_project_membership(
+    @contracts.ProjectMembership::new(
+      project_id~,
+      bot_id=target_bot.id,
+      added_at=now,
+      access=["repo:read"],
+      reason="recovery grant",
+    ),
+    "owner",
+    now,
+  )
+  match target_membership {
+    Ok(_) => ()
+    Err(message) => {
+      state.mutex.release()
+      fail("seed target membership failed: " + message)
+    }
+  }
+  let target_agent = match
+    state.store.create_agent(
+      { ..bots_host_agent(target_bot), id: @contracts.new_agent_id(7_246L) },
+      "",
+      "owner",
+      "test",
+      now,
+    ) {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      fail("create target Agent failed: " + message)
+    }
+  }
+  state.mutex.release()
+  assert_eq(target_agent.bot_id, target_bot.id)
+
   let intent_text = bots_host_call(
     state,
     @contracts.RpcRequest::new(
@@ -1849,6 +1980,7 @@ async test "Project access revocation Decision records add_participant intent wi
         @contracts.PROJECT_ACCESS_REVOKED_DECISION_ADD_PARTICIPANT,
         "route to another authorized participant",
         "owner",
+        target_bot_id=target_bot.id,
       ),
     ),
   ) catch {
@@ -1865,9 +1997,12 @@ async test "Project access revocation Decision records add_participant intent wi
     @contracts.PROJECT_ACCESS_REVOKED_DECISION_ADD_PARTICIPANT,
   )
   assert_eq(intent_answer.delivery_error, "")
+  assert_eq(intent_answer.routed_bot_id, target_bot.id)
   state.mutex.acquire()
   let membership_result = state.store.get_project_membership(project_id, bot.id)
   let chat_result = state.store.get_chat(chat.id)
+  let participants_result = state.store.list_chat_participants(chat.id)
+  let sessions_result = state.store.list_chat_agent_sessions(chat.id)
   state.mutex.release()
   match membership_result {
     Ok(Some(value)) => assert_eq(value.state, @contracts.MEMBERSHIP_STATE_REMOVED)
@@ -1879,6 +2014,99 @@ async test "Project access revocation Decision records add_participant intent wi
     Ok(None) => fail("Chat disappeared after intent")
     Err(message) => fail("get_chat after intent: " + message)
   }
+  let participants = match participants_result {
+    Ok(value) => value
+    Err(message) => fail("list_chat_participants after route: " + message)
+  }
+  assert_eq(participants.length(), 2)
+  let mut revoked_participant_removed = false
+  let mut target_participant_active = false
+  for participant in participants {
+    if participant.bot_id == bot.id {
+      revoked_participant_removed =
+        participant.state == @contracts.PARTICIPANT_STATE_REMOVED
+    }
+    if participant.bot_id == target_bot.id {
+      target_participant_active =
+        participant.state == @contracts.PARTICIPANT_STATE_ACTIVE
+    }
+  }
+  assert_true(revoked_participant_removed)
+  assert_true(target_participant_active)
+  let sessions = match sessions_result {
+    Ok(value) => value
+    Err(message) => fail("list_chat_agent_sessions after route: " + message)
+  }
+  assert_eq(sessions.length(), 1)
+  assert_eq(sessions[0].id, started.id)
+  assert_true(sessions[0].state == @contracts.AGENT_SESSION_STATE_ENDED)
+  assert_eq(
+    sessions[0].end_reason,
+    @contracts.AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED,
+  )
+
+  let detail_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_membership_intent_detail",
+      @contracts.METHOD_CHAT_GET,
+      @contracts.chat_get_params("cid_membership_intent_detail", chat.id),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let detail = match @contracts.chat_from_result(bots_host_result(detail_text)) {
+    Ok(value) => value
+    Err(message) => fail("chat.get after route: " + message)
+  }
+  match detail.active_agent_session {
+    Some(_) => fail("blocked-then-routed Chat reported a legacy active session")
+    None => ()
+  }
+  assert_eq(detail.participant_states.length(), 2)
+  let mut revoked_state : @contracts.ChatParticipantState? = None
+  let mut target_state : @contracts.ChatParticipantState? = None
+  for item in detail.participant_states {
+    if item.participant.bot_id == bot.id {
+      revoked_state = Some(item)
+    }
+    if item.participant.bot_id == target_bot.id {
+      target_state = Some(item)
+    }
+  }
+  match revoked_state {
+    Some(item) => {
+      assert_eq(item.participant.state, @contracts.PARTICIPANT_STATE_REMOVED)
+      match item.active_agent_session {
+        Some(_) => fail("revoked participant reported an active session")
+        None => ()
+      }
+      match item.latest_agent_session {
+        Some(latest) =>
+          assert_eq(
+            latest.end_reason,
+            @contracts.AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED,
+          )
+        None => fail("revoked participant lost its latest session")
+      }
+    }
+    None => fail("chat.get omitted the revoked participant state")
+  }
+  match target_state {
+    Some(item) => {
+      assert_eq(item.participant.state, @contracts.PARTICIPANT_STATE_ACTIVE)
+      match item.active_agent_session {
+        Some(_) => fail("target participant without a session reported active")
+        None => ()
+      }
+    }
+    None => fail("chat.get omitted the target participant state")
+  }
+
+  // The Chat now has exactly one active participant, so a send without an
+  // explicit recipient auto-routes to the target Bot. Without a started
+  // session on that Bot the turn is rejected with a conflict naming the
+  // recipient Bot, proving the routing decision rather than the legacy Bot.
   let send_text = bots_host_call(
     state,
     @contracts.RpcRequest::new(
@@ -1894,8 +2122,9 @@ async test "Project access revocation Decision records add_participant intent wi
     error => fail(error.to_string())
   }
   let send_error = bots_host_error(send_text)
-  assert_eq(bots_host_error_kind(send_error), "unauthorized")
-  assert_true(send_error.message.contains("no active Project membership"))
+  assert_eq(bots_host_error_kind(send_error), "conflict")
+  assert_true(send_error.message.contains("recipient Bot has no active AgentSession"))
+  assert_true(send_error.message.contains(target_bot.id))
   let audits = bots_host_audit_records(
     state,
     "cid_membership_intent_audit",
@@ -1905,14 +2134,32 @@ async test "Project access revocation Decision records add_participant intent wi
   let intent_audit = match
     bots_host_find_audit(
       audits,
-      "project.access.add_participant.requested",
+      "project.access.add_participant",
       "resolved",
     ) {
     Some(value) => value
-    None => fail("add_participant audit missing")
+    None => fail("resolved add_participant audit missing")
   }
   assert_eq(intent_audit.decision_id, decision.id)
   assert_eq(intent_audit.target, chat.id)
+  assert_true(intent_audit.detail.contains("target Bot: " + target_bot.id))
+  let added_audit = match
+    bots_host_find_audit(audits, "chat.participant.add", "added") {
+    Some(value) => value
+    None => fail("routed participant add audit missing")
+  }
+  assert_eq(added_audit.decision_id, decision.id)
+  assert_eq(added_audit.target, target_bot.id)
+  assert_true(added_audit.detail.contains("source: Decision " + decision.id))
+  match
+    bots_host_find_audit(
+      audits,
+      "project.access.add_participant.requested",
+      "resolved",
+    ) {
+    Some(_) => fail("legacy intent-only audit should not be emitted")
+    None => ()
+  }
 }
 
 ///|
@@ -7070,4 +7317,2758 @@ async test "Off/Ask/Auto creation policy over host RPC with Decision lifecycle" 
   }
   assert_eq(final_agents.length(), 2)
   state.store.close()
+}
+
+///|
+async test "ADR-0024 chat participant RPCs validate project access, idempotency, audit and last-participant guard" {
+  let dir = "/tmp/monexus-host-p4-participant-rpc-test"
+  defer @async.protect_from_cancel(async fn() {
+    @fs.rmdir(dir, recursive=true) catch { _ => () }
+  })
+  let state = host_test_state(dir + "/state", false) catch {
+    error => fail(error.to_string())
+  }
+  let now = "2026-12-21T06:00:00Z"
+  let project_id = @contracts.new_project_id(8_200L)
+  bots_host_seed_project(state, project_id, now) catch {
+    error => fail(error.to_string())
+  }
+  let bot_a = bots_host_seed_bot(
+    state,
+    {
+      ..bots_host_bot(),
+      id: @contracts.new_bot_id(8_201L),
+      name: "P4 Participant First Bot",
+    },
+    now,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let bot_b = bots_host_seed_bot(
+    state,
+    {
+      ..bots_host_bot(),
+      id: @contracts.new_bot_id(8_202L),
+      name: "P4 Participant Second Bot",
+    },
+    now,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  state.mutex.acquire()
+  match
+    state.store.add_project_membership(
+      @contracts.ProjectMembership::new(
+        project_id~,
+        bot_id=bot_a.id,
+        added_at=now,
+        access=["repo:read"],
+        reason="initial grant",
+      ),
+      "owner",
+      now,
+    ) {
+    Ok(_) => ()
+    Err(message) => {
+      state.mutex.release()
+      fail("seed first membership failed: " + message)
+    }
+  }
+  let chat = match
+    state.store.create_chat(
+      @contracts.ChatRecord::new(
+        id=@contracts.new_chat_id(8_204L),
+        org_id=@contracts.ORG_LOCAL,
+        title="P4 Participant Chat",
+        created_at=now,
+        project_id~,
+      ),
+      [bot_a.id],
+      "owner",
+      "test",
+      now,
+    ) {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      fail("create P4 Chat failed: " + message)
+    }
+  }
+  state.mutex.release()
+
+  // Project Chat requires active membership for every added participant.
+  let denied_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p4_add_unlicensed",
+      @contracts.METHOD_CHAT_PARTICIPANT_ADD,
+      @contracts.chat_participant_add_params(
+        "cid_p4_add_unlicensed",
+        chat.id,
+        bot_b.id,
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let denied_error = bots_host_error(denied_text)
+  assert_eq(bots_host_error_kind(denied_error), "unauthorized")
+  assert_true(denied_error.message.contains("Project membership"))
+  state.mutex.acquire()
+  let before_membership_result = state.store.list_chat_participants(chat.id)
+  state.mutex.release()
+  let before_participants = match before_membership_result {
+    Ok(value) => value
+    Err(message) => fail("list_chat_participants failed: " + message)
+  }
+  assert_eq(before_participants.length(), 1)
+  let before_audits = bots_host_audit_records(state, "cid_p4_audit_before");
+  assert_eq(before_audits.length(), 0)
+
+  state.mutex.acquire()
+  match
+    state.store.add_project_membership(
+      @contracts.ProjectMembership::new(
+        project_id~,
+        bot_id=bot_b.id,
+        added_at=now,
+        access=["repo:read"],
+        reason="participant grant",
+      ),
+      "owner",
+      now,
+    ) {
+    Ok(_) => ()
+    Err(message) => {
+      state.mutex.release()
+      fail("seed second membership failed: " + message)
+    }
+  }
+  state.mutex.release()
+  let seq_before_add = match state.store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  let add_params = @contracts.chat_participant_add_params(
+    "cid_p4_add_b",
+    chat.id,
+    bot_b.id,
+  )
+  let add_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p4_add_b",
+      @contracts.METHOD_CHAT_PARTICIPANT_ADD,
+      add_params,
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let added_detail = match @contracts.chat_from_result(bots_host_result(add_text)) {
+    Ok(value) => value
+    Err(message) => fail("chat.participant.add result: " + message)
+  }
+  assert_eq(added_detail.participants.length(), 2)
+  assert_eq(added_detail.participant_states.length(), 2)
+  match added_detail.active_agent_session {
+    Some(_) => fail("participant add produced a legacy active session")
+    None => ()
+  }
+  let mut first_active = false
+  let mut second_active = false
+  for item in added_detail.participant_states {
+    if item.participant.bot_id == bot_a.id {
+      first_active = item.participant.state == @contracts.PARTICIPANT_STATE_ACTIVE
+    }
+    if item.participant.bot_id == bot_b.id {
+      second_active = item.participant.state == @contracts.PARTICIPANT_STATE_ACTIVE
+    }
+  }
+  assert_true(first_active)
+  assert_true(second_active)
+  let added_events = bots_host_events_of_type(
+    state,
+    seq_before_add,
+    @contracts.EVENT_CHAT_PARTICIPANT_ADDED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(added_events.length(), 1)
+  let added_payload = match @contracts.as_object(added_events[0].payload) {
+    Some(value) => value
+    None => fail("chat.participant.added payload is not an object")
+  }
+  assert_eq(
+    @contracts.string_field_or(added_payload, "project_access_check", ""),
+    "active_project_membership",
+  )
+  assert_eq(
+    @contracts.string_field_or(added_payload, "actor", ""),
+    "owner",
+  )
+  assert_eq(
+    @contracts.string_field_or(added_payload, "bot_id", ""),
+    bot_b.id,
+  )
+  let audits_after_add = bots_host_audit_records(
+    state,
+    "cid_p4_audit_after_add",
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let add_audit = match
+    bots_host_find_audit(audits_after_add, "chat.participant.add", "added") {
+    Some(value) => value
+    None => fail("chat.participant.add audit missing")
+  }
+  assert_eq(add_audit.target, bot_b.id)
+  assert_true(add_audit.detail.contains("Project: " + project_id))
+  assert_true(add_audit.detail.contains("Bot: " + bot_b.id))
+
+  // Same client_request_id replays the cached response; a duplicate add under
+  // a new request id is an idempotent no-op with no event or audit.
+  let seq_after_add = match state.store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  let replay_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p4_add_b_replay",
+      @contracts.METHOD_CHAT_PARTICIPANT_ADD,
+      add_params,
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let replay_detail = match @contracts.chat_from_result(bots_host_result(replay_text)) {
+    Ok(value) => value
+    Err(message) => fail("chat.participant.add replay result: " + message)
+  }
+  assert_eq(replay_detail.participants.length(), 2)
+  assert_eq(
+    match state.store.last_seq() {
+      Ok(value) => value
+      Err(message) => { fail("last_seq failed: " + message); 0L }
+    },
+    seq_after_add,
+  )
+  let duplicate_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p4_add_b_duplicate",
+      @contracts.METHOD_CHAT_PARTICIPANT_ADD,
+      @contracts.chat_participant_add_params(
+        "cid_p4_add_b_again",
+        chat.id,
+        bot_b.id,
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let _ = match @contracts.chat_from_result(bots_host_result(duplicate_text)) {
+    Ok(value) => value
+    Err(message) => fail("duplicate chat.participant.add result: " + message)
+  }
+  assert_eq(
+    match state.store.last_seq() {
+      Ok(value) => value
+      Err(message) => { fail("last_seq failed: " + message); 0L }
+    },
+    seq_after_add,
+  )
+  let duplicate_events = bots_host_events_of_type(
+    state,
+    seq_after_add,
+    @contracts.EVENT_CHAT_PARTICIPANT_ADDED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(duplicate_events.length(), 0)
+  assert_eq(
+    bots_host_audit_records(state, "cid_p4_audit_after_duplicate").length(),
+    audits_after_add.length(),
+  )
+
+  let seq_before_remove = match state.store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  let remove_params = @contracts.chat_participant_remove_params(
+    "cid_p4_remove_b",
+    chat.id,
+    bot_b.id,
+    reason="owner removed participant",
+  )
+  let remove_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p4_remove_b",
+      @contracts.METHOD_CHAT_PARTICIPANT_REMOVE,
+      remove_params,
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let removed_detail = match @contracts.chat_from_result(bots_host_result(remove_text)) {
+    Ok(value) => value
+    Err(message) => fail("chat.participant.remove result: " + message)
+  }
+  assert_eq(removed_detail.participants.length(), 2)
+  assert_eq(removed_detail.participant_states.length(), 2)
+  let mut removed_seen = false
+  let mut remaining_active = false
+  for item in removed_detail.participant_states {
+    if item.participant.bot_id == bot_b.id {
+      removed_seen = item.participant.state == @contracts.PARTICIPANT_STATE_REMOVED
+    }
+    if item.participant.bot_id == bot_a.id {
+      remaining_active = item.participant.state == @contracts.PARTICIPANT_STATE_ACTIVE
+    }
+  }
+  assert_true(removed_seen)
+  assert_true(remaining_active)
+  let removed_events = bots_host_events_of_type(
+    state,
+    seq_before_remove,
+    @contracts.EVENT_CHAT_PARTICIPANT_REMOVED,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(removed_events.length(), 1)
+  let removed_payload = match @contracts.as_object(removed_events[0].payload) {
+    Some(value) => value
+    None => fail("chat.participant.removed payload is not an object")
+  }
+  assert_eq(
+    @contracts.string_field_or(removed_payload, "reason", ""),
+    "owner removed participant",
+  )
+  match removed_payload.get("active_session_ended") {
+    Some(@json.Json::False) => ()
+    _ => fail("no-session participant removal should report active_session_ended=false")
+  }
+  let audits_after_remove = bots_host_audit_records(
+    state,
+    "cid_p4_audit_after_remove",
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let remove_audit = match
+    bots_host_find_audit(audits_after_remove, "chat.participant.remove", "removed") {
+    Some(value) => value
+    None => fail("chat.participant.remove audit missing")
+  }
+  assert_eq(remove_audit.target, bot_b.id)
+  assert_true(remove_audit.detail.contains("ended AgentSession: none"))
+  assert_true(remove_audit.detail.contains("Reason: owner removed participant"))
+  let seq_after_remove = match state.store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  let remove_replay_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p4_remove_b_replay",
+      @contracts.METHOD_CHAT_PARTICIPANT_REMOVE,
+      remove_params,
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let _ = match @contracts.chat_from_result(bots_host_result(remove_replay_text)) {
+    Ok(value) => value
+    Err(message) => fail("chat.participant.remove replay result: " + message)
+  }
+  assert_eq(
+    match state.store.last_seq() {
+      Ok(value) => value
+      Err(message) => { fail("last_seq failed: " + message); 0L }
+    },
+    seq_after_remove,
+  )
+  assert_eq(
+    bots_host_audit_records(state, "cid_p4_audit_after_remove_replay").length(),
+    audits_after_remove.length(),
+  )
+
+  let remove_inactive_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p4_remove_b_inactive",
+      @contracts.METHOD_CHAT_PARTICIPANT_REMOVE,
+      @contracts.chat_participant_remove_params(
+        "cid_p4_remove_b_again",
+        chat.id,
+        bot_b.id,
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let inactive_error = bots_host_error(remove_inactive_text)
+  assert_eq(bots_host_error_kind(inactive_error), "conflict")
+  assert_true(inactive_error.message.contains("not active"))
+  assert_eq(
+    match state.store.last_seq() {
+      Ok(value) => value
+      Err(message) => { fail("last_seq failed: " + message); 0L }
+    },
+    seq_after_remove,
+  )
+
+  // Removing the last active participant is refused; Chat stays active.
+  let remove_last_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p4_remove_last",
+      @contracts.METHOD_CHAT_PARTICIPANT_REMOVE,
+      @contracts.chat_participant_remove_params(
+        "cid_p4_remove_last",
+        chat.id,
+        bot_a.id,
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let last_error = bots_host_error(remove_last_text)
+  assert_eq(bots_host_error_kind(last_error), "conflict")
+  assert_true(last_error.message.contains("at least one active Bot participant"))
+  assert_eq(
+    match state.store.last_seq() {
+      Ok(value) => value
+      Err(message) => { fail("last_seq failed: " + message); 0L }
+    },
+    seq_after_remove,
+  )
+  assert_true(
+    bots_host_audit_records(state, "cid_p4_audit_after_last").length() ==
+    audits_after_remove.length(),
+  )
+  state.store.close()
+}
+
+///|
+async test "ADR-0024 add_participant omitted target routes the unique authorized participant" {
+  let dir = "/tmp/monexus-host-p4-add-participant-auto-test"
+  defer @async.protect_from_cancel(async fn() {
+    @fs.rmdir(dir, recursive=true) catch { _ => () }
+  })
+  let state = host_test_state(dir + "/state", false) catch {
+    error => fail(error.to_string())
+  }
+  let now = "2026-12-21T06:10:00Z"
+  let project_id = @contracts.new_project_id(8_400L)
+  bots_host_seed_project(state, project_id, now) catch {
+    error => fail(error.to_string())
+  }
+  let revoked_bot = bots_host_seed_bot(
+    state,
+    {
+      ..bots_host_bot(),
+      id: @contracts.new_bot_id(8_401L),
+      name: "P4 Auto Revoked Bot",
+    },
+    now,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let target_bot = bots_host_seed_bot(
+    state,
+    {
+      ..bots_host_bot(),
+      id: @contracts.new_bot_id(8_402L),
+      name: "P4 Auto Remaining Bot",
+    },
+    now,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  state.mutex.acquire()
+  for bot_id in [revoked_bot.id, target_bot.id] {
+    match
+      state.store.add_project_membership(
+        @contracts.ProjectMembership::new(
+          project_id~,
+          bot_id~,
+          added_at=now,
+          access=["repo:read"],
+          reason="initial grant",
+        ),
+        "owner",
+        now,
+      ) {
+      Ok(_) => ()
+      Err(message) => {
+        state.mutex.release()
+        fail("seed membership failed: " + message)
+      }
+    }
+  }
+  let revoked_agent = match
+    state.store.create_agent(
+      {
+        ..bots_host_agent(revoked_bot),
+        id: @contracts.new_agent_id(8_403L),
+        name: "P4 Auto Revoked Worker",
+      },
+      "",
+      "owner",
+      "test",
+      now,
+    ) {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      fail("create revoked Agent failed: " + message)
+    }
+  }
+  let chat = match
+    state.store.create_chat(
+      @contracts.ChatRecord::new(
+        id=@contracts.new_chat_id(8_405L),
+        org_id=@contracts.ORG_LOCAL,
+        title="P4 Auto Route Chat",
+        created_at=now,
+        project_id~,
+      ),
+      [revoked_bot.id, target_bot.id],
+      "owner",
+      "test",
+      now,
+    ) {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      fail("create P4 auto Chat failed: " + message)
+    }
+  }
+  let session_seed = @contracts.AgentSession::new(
+    id=@contracts.new_agent_session_id(8_406L),
+    chat_id=chat.id,
+    agent_id=revoked_agent.id,
+    permission_snapshot_hash="sha256:p4-auto",
+    started_at=now,
+    project_id~,
+  )
+  let started = match
+    state.store.start_chat_agent_session(
+      { ..session_seed, workspace_id: "" },
+      "owner",
+      now,
+    ) {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      fail("start revoked session failed: " + message)
+    }
+  }
+  match
+    state.store.update_chat_agent_session(
+      started.id,
+      @contracts.AGENT_SESSION_STATE_ACTIVE,
+      "rt_p4_auto_revoked",
+      "",
+      0,
+      0,
+      now,
+    ) {
+    Ok(_) => ()
+    Err(message) => {
+      state.mutex.release()
+      fail("activate revoked session failed: " + message)
+    }
+  }
+  state.mutex.release()
+
+  let remove_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p4_auto_revoke",
+      @contracts.METHOD_PROJECT_MEMBERSHIP_REMOVE,
+      @contracts.project_membership_remove_params(
+        "cid_p4_auto_revoke",
+        project_id,
+        revoked_bot.id,
+        reason="owner revoke for auto routing",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let _ = match
+    @contracts.project_membership_from_result(bots_host_result(remove_text)) {
+    Ok(value) => value
+    Err(message) => fail("project.membership.remove: " + message)
+  }
+  let pending = bots_host_decision_list(
+    state,
+    "cid_p4_auto_pending",
+    @contracts.DECISION_STATUS_PENDING,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(pending.length(), 1)
+  let decision = pending[0]
+  let params = @contracts.decision_respond_params(
+    "cid_p4_auto_answer",
+    decision.id,
+    @contracts.PROJECT_ACCESS_REVOKED_DECISION_ADD_PARTICIPANT,
+    "auto route to the only remaining authorized participant",
+    "owner",
+  )
+  let before_respond = match state.store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  let answer_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p4_auto_answer",
+      @contracts.METHOD_DECISION_RESPOND,
+      params,
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let answer = match
+    @contracts.decision_from_result(bots_host_result(answer_text)) {
+    Ok(value) => value
+    Err(message) => fail("decision.respond auto route: " + message)
+  }
+  assert_eq(answer.status, @contracts.DECISION_STATUS_ANSWERED)
+  assert_eq(answer.routed_bot_id, target_bot.id)
+  assert_eq(answer.delivery_error, "")
+  let answered_pending = bots_host_decision_list(
+    state,
+    "cid_p4_auto_answered_pending",
+    @contracts.DECISION_STATUS_PENDING,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(answered_pending.length(), 0)
+  assert_eq(
+    bots_host_events_of_type(
+      state,
+      before_respond,
+      @contracts.EVENT_CHAT_PARTICIPANT_ADDED,
+    ).length(),
+    0,
+  )
+  assert_eq(
+    bots_host_events_of_type(
+      state,
+      before_respond,
+      @contracts.EVENT_CHAT_PARTICIPANT_REMOVED,
+    ).length(),
+    0,
+  )
+  state.mutex.acquire()
+  let participants_result = state.store.list_chat_participants(chat.id)
+  let sessions_result = state.store.list_chat_agent_sessions(chat.id)
+  state.mutex.release()
+  let participants = match participants_result {
+    Ok(value) => value
+    Err(message) => fail("list_chat_participants failed: " + message)
+  }
+  assert_eq(participants.length(), 2)
+  for participant in participants {
+    if participant.bot_id == revoked_bot.id {
+      assert_eq(participant.state, @contracts.PARTICIPANT_STATE_REMOVED)
+    }
+    if participant.bot_id == target_bot.id {
+      assert_eq(participant.state, @contracts.PARTICIPANT_STATE_ACTIVE)
+    }
+  }
+  let sessions = match sessions_result {
+    Ok(value) => value
+    Err(message) => fail("list_chat_agent_sessions failed: " + message)
+  }
+  assert_eq(sessions.length(), 1)
+  assert_eq(sessions[0].state, @contracts.AGENT_SESSION_STATE_ENDED)
+  assert_eq(
+    sessions[0].end_reason,
+    @contracts.AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED,
+  )
+
+  let detail_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p4_auto_detail",
+      @contracts.METHOD_CHAT_GET,
+      @contracts.chat_get_params("cid_p4_auto_detail", chat.id),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let detail = match @contracts.chat_from_result(bots_host_result(detail_text)) {
+    Ok(value) => value
+    Err(message) => fail("chat.get after auto route: " + message)
+  }
+  match detail.active_agent_session {
+    Some(_) => fail("auto-routed Chat reported a legacy active session")
+    None => ()
+  }
+  assert_eq(detail.participant_states.length(), 2)
+  for item in detail.participant_states {
+    if item.participant.bot_id == target_bot.id {
+      assert_eq(item.participant.state, @contracts.PARTICIPANT_STATE_ACTIVE)
+      match item.active_agent_session {
+        Some(_) => fail("remaining participant without a session reported active")
+        None => ()
+      }
+    }
+    if item.participant.bot_id == revoked_bot.id {
+      match item.latest_agent_session {
+        Some(latest) =>
+          assert_eq(
+            latest.end_reason,
+            @contracts.AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED,
+          )
+        None => fail("revoked participant lost latest session")
+      }
+    }
+  }
+  let send_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p4_auto_send",
+      @contracts.METHOD_CHAT_SEND,
+      @contracts.chat_send_params(
+        "cid_p4_auto_send",
+        chat.id,
+        "route without recipient",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let send_error = bots_host_error(send_text)
+  assert_eq(bots_host_error_kind(send_error), "conflict")
+  assert_true(send_error.message.contains("recipient Bot has no active AgentSession"))
+  assert_true(send_error.message.contains(target_bot.id))
+
+  let audits = bots_host_audit_records(state, "cid_p4_auto_audits") catch {
+    error => fail(error.to_string())
+  }
+  let route_audit = match
+    bots_host_find_audit(audits, "project.access.add_participant", "resolved") {
+    Some(value) => value
+    None => fail("auto-route project.access.add_participant audit missing")
+  }
+  assert_eq(route_audit.decision_id, decision.id)
+  assert_eq(route_audit.target, chat.id)
+  assert_true(route_audit.detail.contains("target Bot: " + target_bot.id))
+  match bots_host_find_audit(audits, "chat.participant.add", "added") {
+    Some(_) => fail("existing participant auto-route should not emit an add audit")
+    None => ()
+  }
+
+  let seq_after_answer = match state.store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  let replay_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p4_auto_answer_replay",
+      @contracts.METHOD_DECISION_RESPOND,
+      params,
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let replay = match @contracts.decision_from_result(bots_host_result(replay_text)) {
+    Ok(value) => value
+    Err(message) => fail("decision.respond replay: " + message)
+  }
+  assert_eq(replay.id, decision.id)
+  assert_eq(replay.routed_bot_id, target_bot.id)
+  assert_eq(
+    match state.store.last_seq() {
+      Ok(value) => value
+      Err(message) => { fail("last_seq failed: " + message); 0L }
+    },
+    seq_after_answer,
+  )
+  assert_eq(
+    bots_host_audit_records(state, "cid_p4_auto_audits_replay").length(),
+    audits.length(),
+  )
+  state.store.close()
+}
+
+///|
+async test "ADR-0024 add_participant omitted target rejects multiple authorized candidates" {
+  let dir = "/tmp/monexus-host-p4-add-participant-ambiguity-test"
+  defer @async.protect_from_cancel(async fn() {
+    @fs.rmdir(dir, recursive=true) catch { _ => () }
+  })
+  let state = host_test_state(dir + "/state", false) catch {
+    error => fail(error.to_string())
+  }
+  let now = "2026-12-21T06:15:00Z"
+  let project_id = @contracts.new_project_id(8_410L)
+  bots_host_seed_project(state, project_id, now) catch {
+    error => fail(error.to_string())
+  }
+  let revoked_bot = bots_host_seed_bot(
+    state,
+    {
+      ..bots_host_bot(),
+      id: @contracts.new_bot_id(8_411L),
+      name: "P4 Ambiguity Revoked Bot",
+    },
+    now,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let first_other = bots_host_seed_bot(
+    state,
+    {
+      ..bots_host_bot(),
+      id: @contracts.new_bot_id(8_412L),
+      name: "P4 Ambiguity First Other",
+    },
+    now,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let second_other = bots_host_seed_bot(
+    state,
+    {
+      ..bots_host_bot(),
+      id: @contracts.new_bot_id(8_413L),
+      name: "P4 Ambiguity Second Other",
+    },
+    now,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  state.mutex.acquire()
+  for bot_id in [revoked_bot.id, first_other.id, second_other.id] {
+    match
+      state.store.add_project_membership(
+        @contracts.ProjectMembership::new(
+          project_id~,
+          bot_id~,
+          added_at=now,
+          access=["repo:read"],
+          reason="initial grant",
+        ),
+        "owner",
+        now,
+      ) {
+      Ok(_) => ()
+      Err(message) => {
+        state.mutex.release()
+        fail("seed membership failed: " + message)
+      }
+    }
+  }
+  let revoked_agent = match
+    state.store.create_agent(
+      {
+        ..bots_host_agent(revoked_bot),
+        id: @contracts.new_agent_id(8_414L),
+        name: "P4 Ambiguity Revoked Worker",
+      },
+      "",
+      "owner",
+      "test",
+      now,
+    ) {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      fail("create revoked Agent failed: " + message)
+    }
+  }
+  let chat = match
+    state.store.create_chat(
+      @contracts.ChatRecord::new(
+        id=@contracts.new_chat_id(8_416L),
+        org_id=@contracts.ORG_LOCAL,
+        title="P4 Ambiguity Chat",
+        created_at=now,
+        project_id~,
+      ),
+      [revoked_bot.id, first_other.id, second_other.id],
+      "owner",
+      "test",
+      now,
+    ) {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      fail("create P4 ambiguity Chat failed: " + message)
+    }
+  }
+  let session_seed = @contracts.AgentSession::new(
+    id=@contracts.new_agent_session_id(8_417L),
+    chat_id=chat.id,
+    agent_id=revoked_agent.id,
+    permission_snapshot_hash="sha256:p4-ambiguity",
+    started_at=now,
+    project_id~,
+  )
+  let started = match
+    state.store.start_chat_agent_session(
+      { ..session_seed, workspace_id: "" },
+      "owner",
+      now,
+    ) {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      fail("start revoked session failed: " + message)
+    }
+  }
+  match
+    state.store.update_chat_agent_session(
+      started.id,
+      @contracts.AGENT_SESSION_STATE_ACTIVE,
+      "rt_p4_ambiguity_revoked",
+      "",
+      0,
+      0,
+      now,
+    ) {
+    Ok(_) => ()
+    Err(message) => {
+      state.mutex.release()
+      fail("activate revoked session failed: " + message)
+    }
+  }
+  state.mutex.release()
+
+  let remove_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p4_ambiguity_revoke",
+      @contracts.METHOD_PROJECT_MEMBERSHIP_REMOVE,
+      @contracts.project_membership_remove_params(
+        "cid_p4_ambiguity_revoke",
+        project_id,
+        revoked_bot.id,
+        reason="owner revoke for ambiguity",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let _ = match
+    @contracts.project_membership_from_result(bots_host_result(remove_text)) {
+    Ok(value) => value
+    Err(message) => fail("project.membership.remove: " + message)
+  }
+  let pending = bots_host_decision_list(
+    state,
+    "cid_p4_ambiguity_pending",
+    @contracts.DECISION_STATUS_PENDING,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(pending.length(), 1)
+  let decision = pending[0]
+  let seq_before_omitted = match state.store.last_seq() {
+    Ok(value) => value
+    Err(message) => fail("last_seq failed: " + message)
+  }
+  let omitted_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p4_ambiguity_omitted",
+      @contracts.METHOD_DECISION_RESPOND,
+      @contracts.decision_respond_params(
+        "cid_p4_ambiguity_omitted",
+        decision.id,
+        @contracts.PROJECT_ACCESS_REVOKED_DECISION_ADD_PARTICIPANT,
+        "route without selecting among multiple others",
+        "owner",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let omitted_error = bots_host_error(omitted_text)
+  assert_eq(bots_host_error_kind(omitted_error), "conflict")
+  assert_true(omitted_error.message.contains("target_bot_id required"))
+  assert_eq(
+    match state.store.last_seq() {
+      Ok(value) => value
+      Err(message) => { fail("last_seq failed: " + message); 0L }
+    },
+    seq_before_omitted,
+  )
+  let still_pending = bots_host_decision_list(
+    state,
+    "cid_p4_ambiguity_still_pending",
+    @contracts.DECISION_STATUS_PENDING,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(still_pending.length(), 1)
+
+  let explicit_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p4_ambiguity_explicit",
+      @contracts.METHOD_DECISION_RESPOND,
+      @contracts.decision_respond_params(
+        "cid_p4_ambiguity_explicit",
+        decision.id,
+        @contracts.PROJECT_ACCESS_REVOKED_DECISION_ADD_PARTICIPANT,
+        "route to the first existing participant",
+        "owner",
+        target_bot_id=first_other.id,
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let answer = match
+    @contracts.decision_from_result(bots_host_result(explicit_text)) {
+    Ok(value) => value
+    Err(message) => fail("decision.respond explicit existing participant: " + message)
+  }
+  assert_eq(answer.status, @contracts.DECISION_STATUS_ANSWERED)
+  assert_eq(answer.routed_bot_id, first_other.id)
+  assert_eq(answer.delivery_error, "")
+  assert_eq(
+    bots_host_decision_list(
+      state,
+      "cid_p4_ambiguity_after_explicit",
+      @contracts.DECISION_STATUS_PENDING,
+    ).length(),
+    0,
+  )
+  state.mutex.acquire()
+  let participants_result = state.store.list_chat_participants(chat.id)
+  state.mutex.release()
+  let participants = match participants_result {
+    Ok(value) => value
+    Err(message) => fail("list_chat_participants failed: " + message)
+  }
+  assert_eq(participants.length(), 3)
+  for participant in participants {
+    if participant.bot_id == revoked_bot.id {
+      assert_eq(participant.state, @contracts.PARTICIPANT_STATE_REMOVED)
+    } else {
+      assert_eq(participant.state, @contracts.PARTICIPANT_STATE_ACTIVE)
+    }
+  }
+  let detail_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p4_ambiguity_detail",
+      @contracts.METHOD_CHAT_GET,
+      @contracts.chat_get_params("cid_p4_ambiguity_detail", chat.id),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let detail = match @contracts.chat_from_result(bots_host_result(detail_text)) {
+    Ok(value) => value
+    Err(message) => fail("chat.get after ambiguity route: " + message)
+  }
+  assert_eq(detail.participant_states.length(), 3)
+  let no_recipient_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p4_ambiguity_send_default",
+      @contracts.METHOD_CHAT_SEND,
+      @contracts.chat_send_params(
+        "cid_p4_ambiguity_send_default",
+        chat.id,
+        "ambiguous default",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let no_recipient_error = bots_host_error(no_recipient_text)
+  assert_eq(bots_host_error_kind(no_recipient_error), "conflict")
+  assert_true(no_recipient_error.message.contains("recipient_bot_id is required"))
+  let explicit_send_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p4_ambiguity_send_explicit",
+      @contracts.METHOD_CHAT_SEND,
+      @contracts.chat_send_params(
+        "cid_p4_ambiguity_send_explicit",
+        chat.id,
+        "explicit to first other",
+        recipient_bot_id=first_other.id,
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let explicit_send_error = bots_host_error(explicit_send_text)
+  assert_eq(bots_host_error_kind(explicit_send_error), "conflict")
+  assert_true(
+    explicit_send_error.message.contains(
+      "recipient Bot has no active AgentSession",
+    ),
+  )
+  assert_true(explicit_send_error.message.contains(first_other.id))
+  let audits = bots_host_audit_records(state, "cid_p4_ambiguity_audits") catch {
+    error => fail(error.to_string())
+  }
+  let route_audit = match
+    bots_host_find_audit(audits, "project.access.add_participant", "resolved") {
+    Some(value) => value
+    None => fail("ambiguity route audit missing")
+  }
+  assert_eq(route_audit.decision_id, decision.id)
+  assert_eq(route_audit.target, chat.id)
+  assert_true(route_audit.detail.contains("target Bot: " + first_other.id))
+  match bots_host_find_audit(audits, "chat.participant.add", "added") {
+    Some(_) => fail("existing participant route should not emit an add audit")
+    None => ()
+  }
+  state.store.close()
+}
+
+///|
+async test "ADR-0024 multi-Bot Chat routes explicit recipient, switches within one Bot, and converges participant removal" {
+  let dir = @fs.tmpdir(prefix="monexus-host-p4-multibot-e2e-") catch {
+    _ => fail("cannot create a temp directory")
+  }
+  defer @async.protect_from_cancel(async fn() {
+    @fs.rmdir(dir, recursive=true) catch { _ => () }
+  })
+  let done : @aqueue.Queue[Unit] = @aqueue.Queue(kind=Unbounded)
+  let inner_group : Ref[@async.TaskGroup[Unit]?] = Ref(None)
+  let state_ref : Ref[HostState?] = Ref(None)
+  @async.with_task_group(async fn(outer) {
+    outer.spawn_bg(
+      no_wait=true,
+      allow_failure=true,
+      async fn() {
+        done.get()
+        match inner_group.val {
+          Some(inner) => inner.return_immediately(())
+          None => ()
+        }
+      },
+    )
+    @async.with_task_group(async fn(group) {
+      let state = host_test_state(dir + "/state", false) catch {
+        error => fail(error.to_string())
+      }
+      state_ref.val = Some(state)
+      state.group.val = Some(group)
+      inner_group.val = Some(group)
+      let now = "2026-12-21T06:20:00Z"
+      let script = bots_host_repo_file("tests/agent/mock_acp_agent.mjs") catch {
+        error => fail(error.to_string())
+      }
+      let (bot_a, agent_a, chat, workspace) = bots_host_seed_runtime_chat(
+        state,
+        dir,
+        now,
+        8_300L,
+        "node",
+        [script],
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let bot_b = bots_host_seed_bot(
+        state,
+        {
+          ..bots_host_bot(),
+          id: @contracts.new_bot_id(8_310L),
+          name: "P4 Runtime Second Bot",
+          home: dir + "/bot-home-second",
+        },
+        now,
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let bot_c = bots_host_seed_bot(
+        state,
+        {
+          ..bots_host_bot(),
+          id: @contracts.new_bot_id(8_320L),
+          name: "P4 Runtime Outsider Bot",
+          home: dir + "/bot-home-outsider",
+        },
+        now,
+      ) catch {
+        error => fail(error.to_string())
+      }
+      state.mutex.acquire()
+      let agent_b = match
+        state.store.create_agent(
+          {
+            ..bots_host_agent(bot_b),
+            id: @contracts.new_agent_id(8_311L),
+            name: "P4 Runtime Second Worker",
+            runtime_binding: bots_host_binding([script]),
+          },
+          "",
+          "owner",
+          "test",
+          now,
+        ) {
+        Ok(value) => value
+        Err(message) => {
+          state.mutex.release()
+          fail("create second Agent failed: " + message)
+        }
+      }
+      let agent_a_alt = match
+        state.store.create_agent(
+          {
+            ..bots_host_agent(bot_a),
+            id: @contracts.new_agent_id(8_312L),
+            name: "P4 Runtime Switch Worker",
+            runtime_binding: @contracts.RuntimeBinding::new(
+              software_id="mock-acp",
+              adapter_id="acp",
+              launch_kind=@contracts.RUNTIME_LAUNCH_ACP,
+              command="node",
+              args=[script, "--cwd"],
+              model_profile="test",
+              hash="sha256:p4-switch-binding",
+            ),
+          },
+          "",
+          "owner",
+          "test",
+          now,
+        ) {
+        Ok(value) => value
+        Err(message) => {
+          state.mutex.release()
+          fail("create switch Agent failed: " + message)
+        }
+      }
+      state.mutex.release()
+      assert_eq(agent_b.bot_id, bot_b.id)
+      assert_eq(agent_a_alt.bot_id, bot_a.id)
+
+      let add_text = bots_host_call(
+        state,
+        @contracts.RpcRequest::new(
+          "req_p4_runtime_add_b",
+          @contracts.METHOD_CHAT_PARTICIPANT_ADD,
+          @contracts.chat_participant_add_params(
+            "cid_p4_runtime_add_b",
+            chat.id,
+            bot_b.id,
+          ),
+        ),
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let add_detail = match @contracts.chat_from_result(bots_host_result(add_text)) {
+        Ok(value) => value
+        Err(message) => fail("chat.participant.add before runtime: " + message)
+      }
+      assert_eq(add_detail.participants.length(), 2)
+      assert_eq(add_detail.participant_states.length(), 2)
+      match add_detail.active_agent_session {
+        Some(_) => fail("participant add unexpectedly reported an active session")
+        None => ()
+      }
+
+      let start_a_text = bots_host_call(
+        state,
+        @contracts.RpcRequest::new(
+          "req_p4_runtime_start_a",
+          @contracts.METHOD_CHAT_AGENT_SESSION_START,
+          @contracts.chat_agent_session_start_params(
+            "cid_p4_runtime_start_a",
+            chat.id,
+            agent_a.id,
+            workspace.id,
+            workspace.root,
+          ),
+        ),
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let session_a = match
+        @contracts.chat_agent_session_from_result(bots_host_result(start_a_text)) {
+        Ok(value) => value
+        Err(message) => fail("start Bot A session: " + message)
+      }
+      assert_eq(session_a.state, @contracts.AGENT_SESSION_STATE_ACTIVE)
+      assert_true(session_a.runtime_session_id != "")
+      assert_eq(bots_host_runtime_count(state), 1)
+      assert_true(bots_host_has_runtime(state, session_a.runtime_session_id))
+
+      let single_active_detail_text = bots_host_call(
+        state,
+        @contracts.RpcRequest::new(
+          "req_p4_runtime_detail_single",
+          @contracts.METHOD_CHAT_GET,
+          @contracts.chat_get_params("cid_p4_runtime_detail_single", chat.id),
+        ),
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let single_active_detail = match
+        @contracts.chat_from_result(bots_host_result(single_active_detail_text)) {
+        Ok(value) => value
+        Err(message) => fail("chat.get after Bot A start: " + message)
+      }
+      match single_active_detail.active_agent_session {
+        Some(active) => assert_eq(active.id, session_a.id)
+        None => fail("single active session should remain on legacy active field")
+      }
+      match single_active_detail.agent {
+        Some(bound) => assert_eq(bound.id, agent_a.id)
+        None => fail("single active session should keep legacy bound Agent")
+      }
+
+      // Cross-Bot switch is rejected before Bot B has any session; Bot A's
+      // active session is never hijacked by Bot B's Agent.
+      let cross_switch_text = bots_host_call(
+        state,
+        @contracts.RpcRequest::new(
+          "req_p4_runtime_cross_switch",
+          @contracts.METHOD_CHAT_AGENT_SWITCH,
+          @contracts.chat_agent_switch_params(
+            "cid_p4_runtime_cross_switch",
+            chat.id,
+            agent_b.id,
+            workspace.id,
+            workspace.root,
+          ),
+        ),
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let cross_error = bots_host_error(cross_switch_text)
+      assert_eq(bots_host_error_kind(cross_error), "conflict")
+      assert_true(cross_error.message.contains("different Bot"))
+      assert_eq(bots_host_runtime_count(state), 1)
+
+      // Explicit recipient Bot without an active session must not fall back
+      // to Bot A's running session.
+      let send_b_before_start_text = bots_host_call(
+        state,
+        @contracts.RpcRequest::new(
+          "req_p4_runtime_send_b_before_start",
+          @contracts.METHOD_CHAT_SEND,
+          @contracts.chat_send_params(
+            "cid_p4_runtime_send_b_before_start",
+            chat.id,
+            "too early for Bot B",
+            recipient_bot_id=bot_b.id,
+          ),
+        ),
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let before_start_error = bots_host_error(send_b_before_start_text)
+      assert_eq(bots_host_error_kind(before_start_error), "conflict")
+      assert_true(
+        before_start_error.message.contains(
+          "recipient Bot has no active AgentSession",
+        ),
+      )
+      assert_true(before_start_error.message.contains(bot_b.id))
+      assert_eq(bots_host_chat_messages(state, chat.id).length(), 0)
+
+      let start_b_text = bots_host_call(
+        state,
+        @contracts.RpcRequest::new(
+          "req_p4_runtime_start_b",
+          @contracts.METHOD_CHAT_AGENT_SESSION_START,
+          @contracts.chat_agent_session_start_params(
+            "cid_p4_runtime_start_b",
+            chat.id,
+            agent_b.id,
+            workspace.id,
+            workspace.root,
+          ),
+        ),
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let session_b = match
+        @contracts.chat_agent_session_from_result(bots_host_result(start_b_text)) {
+        Ok(value) => value
+        Err(message) => fail("start Bot B session: " + message)
+      }
+      assert_eq(session_b.state, @contracts.AGENT_SESSION_STATE_ACTIVE)
+      assert_true(session_b.runtime_session_id != "")
+      assert_true(session_a.id != session_b.id)
+      assert_true(
+        session_a.runtime_session_id != session_b.runtime_session_id,
+      )
+      assert_eq(session_b.handoff_from_session_id, "")
+      assert_eq(bots_host_runtime_count(state), 2)
+      assert_true(bots_host_has_runtime(state, session_b.runtime_session_id))
+
+      let multi_active_detail_text = bots_host_call(
+        state,
+        @contracts.RpcRequest::new(
+          "req_p4_runtime_detail_multi",
+          @contracts.METHOD_CHAT_GET,
+          @contracts.chat_get_params("cid_p4_runtime_detail_multi", chat.id),
+        ),
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let multi_active_detail = match
+        @contracts.chat_from_result(bots_host_result(multi_active_detail_text)) {
+        Ok(value) => value
+        Err(message) => fail("chat.get after Bot B start: " + message)
+      }
+      match multi_active_detail.active_agent_session {
+        Some(_) => fail("multi-active Chat exposed a legacy active session")
+        None => ()
+      }
+      assert_eq(multi_active_detail.participant_states.length(), 2)
+      let mut saw_a_active = false
+      let mut saw_b_active = false
+      for item in multi_active_detail.participant_states {
+        if item.participant.bot_id == bot_a.id {
+          match item.active_agent_session {
+            Some(active) =>
+              if active.id == session_a.id {
+                saw_a_active = true
+              }
+            None => ()
+          }
+        }
+        if item.participant.bot_id == bot_b.id {
+          match item.active_agent_session {
+            Some(active) =>
+              if active.id == session_b.id {
+                saw_b_active = true
+              }
+            None => ()
+          }
+        }
+      }
+      assert_true(saw_a_active)
+      assert_true(saw_b_active)
+
+      // Same Bot's second non-terminal session is rejected before starting a
+      // runtime; the other Bot's active session remains untouched.
+      let start_a_again_text = bots_host_call(
+        state,
+        @contracts.RpcRequest::new(
+          "req_p4_runtime_start_a_again",
+          @contracts.METHOD_CHAT_AGENT_SESSION_START,
+          @contracts.chat_agent_session_start_params(
+            "cid_p4_runtime_start_a_again",
+            chat.id,
+            agent_a.id,
+            workspace.id,
+            workspace.root,
+          ),
+        ),
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let start_a_again_error = bots_host_error(start_a_again_text)
+      assert_eq(bots_host_error_kind(start_a_again_error), "conflict")
+      assert_true(
+        start_a_again_error.message.contains(
+          "at most one non-terminal AgentSession per Bot",
+        ),
+      )
+      assert_eq(bots_host_runtime_count(state), 2)
+      assert_eq(bots_host_list_chat_sessions(state, chat.id).length(), 2)
+
+      let send_no_recipient_text = bots_host_call(
+        state,
+        @contracts.RpcRequest::new(
+          "req_p4_runtime_send_no_recipient",
+          @contracts.METHOD_CHAT_SEND,
+          @contracts.chat_send_params(
+            "cid_p4_runtime_send_no_recipient",
+            chat.id,
+            "unaddressed multi-Bot message",
+          ),
+        ),
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let no_recipient_error = bots_host_error(send_no_recipient_text)
+      assert_eq(bots_host_error_kind(no_recipient_error), "conflict")
+      assert_true(no_recipient_error.message.contains("recipient_bot_id is required"))
+      assert_eq(bots_host_chat_messages(state, chat.id).length(), 0)
+
+      let send_agent_recipient_text = bots_host_call(
+        state,
+        @contracts.RpcRequest::new(
+          "req_p4_runtime_send_agent_recipient",
+          @contracts.METHOD_CHAT_SEND,
+          @contracts.chat_send_params(
+            "cid_p4_runtime_send_agent_recipient",
+            chat.id,
+            "wrong recipient kind",
+            recipient_bot_id=agent_b.id,
+          ),
+        ),
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let agent_recipient_error = bots_host_error(send_agent_recipient_text)
+      assert_eq(bots_host_error_kind(agent_recipient_error), "conflict")
+      assert_true(agent_recipient_error.message.contains("canonical Bot id"))
+      assert_eq(bots_host_chat_messages(state, chat.id).length(), 0)
+
+      let send_outsider_text = bots_host_call(
+        state,
+        @contracts.RpcRequest::new(
+          "req_p4_runtime_send_outsider",
+          @contracts.METHOD_CHAT_SEND,
+          @contracts.chat_send_params(
+            "cid_p4_runtime_send_outsider",
+            chat.id,
+            "outsider recipient",
+            recipient_bot_id=bot_c.id,
+          ),
+        ),
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let outsider_error = bots_host_error(send_outsider_text)
+      assert_eq(bots_host_error_kind(outsider_error), "conflict")
+      assert_true(
+        outsider_error.message.contains("not an active Bot participant"),
+      )
+      assert_eq(bots_host_chat_messages(state, chat.id).length(), 0)
+
+      // The mock process still needs its ACP handshake before the first prompt.
+      @async.sleep(500)
+      let send_b_params = @contracts.chat_send_params(
+        "cid_p4_runtime_send_b",
+        chat.id,
+        "hello second bot",
+        recipient_bot_id=bot_b.id,
+      )
+      let send_b_text = bots_host_call(
+        state,
+        @contracts.RpcRequest::new(
+          "req_p4_runtime_send_b",
+          @contracts.METHOD_CHAT_SEND,
+          send_b_params,
+        ),
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let send_b = match
+        @contracts.chat_send_result_from_json(bots_host_result(send_b_text)) {
+        Some(value) => value
+        None => fail("chat.send to Bot B result did not decode")
+      }
+      assert_eq(send_b.routed_bot_id, bot_b.id)
+      assert_eq(send_b.message.recipient_bot_id, bot_b.id)
+      assert_eq(send_b.message.role, @contracts.CHAT_MESSAGE_ROLE_USER)
+      assert_eq(send_b.session.id, session_b.id)
+      assert_eq(bots_host_chat_messages(state, chat.id).length(), 1)
+
+      // Same client_request_id replays without a duplicate append, runtime
+      // send, switch, or audit.
+      let seq_after_send_b = match state.store.last_seq() {
+        Ok(value) => value
+        Err(message) => fail("last_seq failed: " + message)
+      }
+      let audits_after_send_b = bots_host_audit_records(
+        state,
+        "cid_p4_runtime_audits_after_send_b",
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let send_b_replay_text = bots_host_call(
+        state,
+        @contracts.RpcRequest::new(
+          "req_p4_runtime_send_b_replay",
+          @contracts.METHOD_CHAT_SEND,
+          send_b_params,
+        ),
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let send_b_replay = match
+        @contracts.chat_send_result_from_json(bots_host_result(send_b_replay_text)) {
+        Some(value) => value
+        None => fail("chat.send replay result did not decode")
+      }
+      assert_eq(send_b_replay.message.id, send_b.message.id)
+      assert_eq(send_b_replay.session.id, session_b.id)
+      assert_eq(send_b_replay.routed_bot_id, bot_b.id)
+      assert_eq(bots_host_chat_messages(state, chat.id).length(), 1)
+      assert_eq(
+        match state.store.last_seq() {
+          Ok(value) => value
+          Err(message) => { fail("last_seq failed: " + message); 0L }
+        },
+        seq_after_send_b,
+      )
+      assert_eq(
+        bots_host_audit_records(state, "cid_p4_runtime_audits_after_replay").length(),
+        audits_after_send_b.length(),
+      )
+
+      let mut cursor_b = 0L
+      let mut transcript_b = ""
+      let read_b_deadline = @async.now() + 10_000L
+      let mut read_b_attempt = 0
+      while @async.now() < read_b_deadline {
+        let read_text = bots_host_call(
+          state,
+          @contracts.RpcRequest::new(
+            "req_p4_runtime_read_b_" + read_b_attempt.to_string(),
+            @contracts.METHOD_CHAT_READ,
+            @contracts.chat_read_params(
+              "cid_p4_runtime_read_b_" + read_b_attempt.to_string(),
+              chat.id,
+              cursor_b,
+              session_id=session_b.id,
+            ),
+          ),
+        ) catch {
+          error => fail(error.to_string())
+        }
+        let read = match
+          @contracts.chat_read_result_from_json(bots_host_result(read_text)) {
+          Some(value) => value
+          None => fail("chat.read Bot B result did not decode")
+        }
+        assert_eq(read.session_id, session_b.id)
+        transcript_b = transcript_b + read.text
+        cursor_b = read.cursor
+        if transcript_b.contains("done") {
+          break
+        }
+        read_b_attempt = read_b_attempt + 1
+        @async.sleep(50)
+      }
+      assert_true(transcript_b.contains("MOCK#1 start"))
+      assert_true(transcript_b.contains("done"))
+      assert_true(!transcript_b.contains("hello first bot"))
+
+      let mut messages_b : Array[@contracts.ChatMessage] = []
+      let messages_b_deadline = @async.now() + 10_000L
+      while @async.now() < messages_b_deadline {
+        messages_b = bots_host_chat_messages(state, chat.id) catch {
+          error => fail(error.to_string())
+        }
+        if messages_b.length() >= 2 &&
+          messages_b[1].role == @contracts.CHAT_MESSAGE_ROLE_ASSISTANT &&
+          messages_b[1].agent_session_id == session_b.id {
+          break
+        }
+        @async.sleep(50)
+      }
+      assert_eq(messages_b.length(), 2)
+      assert_eq(messages_b[0].role, @contracts.CHAT_MESSAGE_ROLE_USER)
+      assert_eq(messages_b[0].recipient_bot_id, bot_b.id)
+      assert_eq(messages_b[0].body, "hello second bot")
+      assert_eq(messages_b[1].role, @contracts.CHAT_MESSAGE_ROLE_ASSISTANT)
+      assert_eq(messages_b[1].agent_session_id, session_b.id)
+
+      // Bot A's transcript stayed isolated from Bot B's turn.
+      let read_a_empty_text = bots_host_call(
+        state,
+        @contracts.RpcRequest::new(
+          "req_p4_runtime_read_a_empty",
+          @contracts.METHOD_CHAT_READ,
+          @contracts.chat_read_params(
+            "cid_p4_runtime_read_a_empty",
+            chat.id,
+            0L,
+            session_id=session_a.id,
+          ),
+        ),
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let read_a_empty = match
+        @contracts.chat_read_result_from_json(bots_host_result(read_a_empty_text)) {
+        Some(value) => value
+        None => fail("chat.read Bot A empty result did not decode")
+      }
+      assert_eq(read_a_empty.session_id, session_a.id)
+      assert_true(!read_a_empty.text.contains("hello second bot"))
+
+      // Explicit recipient Bot A routes to Bot A's session, receives the
+      // shared Chat transcript handoff, and appends its own assistant turn.
+      let send_a_text = bots_host_call(
+        state,
+        @contracts.RpcRequest::new(
+          "req_p4_runtime_send_a",
+          @contracts.METHOD_CHAT_SEND,
+          @contracts.chat_send_params(
+            "cid_p4_runtime_send_a",
+            chat.id,
+            "hello first bot",
+            recipient_bot_id=bot_a.id,
+          ),
+        ),
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let send_a = match
+        @contracts.chat_send_result_from_json(bots_host_result(send_a_text)) {
+        Some(value) => value
+        None => fail("chat.send to Bot A result did not decode")
+      }
+      assert_eq(send_a.routed_bot_id, bot_a.id)
+      assert_eq(send_a.message.recipient_bot_id, bot_a.id)
+      assert_eq(send_a.session.id, session_a.id)
+
+      let mut cursor_a = 0L
+      let mut transcript_a = ""
+      let read_a_deadline = @async.now() + 10_000L
+      let mut read_a_attempt = 0
+      while @async.now() < read_a_deadline {
+        let read_text = bots_host_call(
+          state,
+          @contracts.RpcRequest::new(
+            "req_p4_runtime_read_a_" + read_a_attempt.to_string(),
+            @contracts.METHOD_CHAT_READ,
+            @contracts.chat_read_params(
+              "cid_p4_runtime_read_a_" + read_a_attempt.to_string(),
+              chat.id,
+              cursor_a,
+              session_id=session_a.id,
+            ),
+          ),
+        ) catch {
+          error => fail(error.to_string())
+        }
+        let read = match
+          @contracts.chat_read_result_from_json(bots_host_result(read_text)) {
+          Some(value) => value
+          None => fail("chat.read Bot A result did not decode")
+        }
+        assert_eq(read.session_id, session_a.id)
+        transcript_a = transcript_a + read.text
+        cursor_a = read.cursor
+        if transcript_a.contains("done") {
+          break
+        }
+        read_a_attempt = read_a_attempt + 1
+        @async.sleep(50)
+      }
+      assert_true(transcript_a.contains("MOCK#1 start"))
+      assert_true(transcript_a.contains("done"))
+      assert_true(transcript_a.contains("RECOVERY_CONTEXT_SEEN"))
+      assert_true(!transcript_a.contains("hello second bot"))
+
+      let mut messages_ab : Array[@contracts.ChatMessage] = []
+      let messages_ab_deadline = @async.now() + 10_000L
+      while @async.now() < messages_ab_deadline {
+        messages_ab = bots_host_chat_messages(state, chat.id) catch {
+          error => fail(error.to_string())
+        }
+        if messages_ab.length() >= 4 &&
+          messages_ab[3].role == @contracts.CHAT_MESSAGE_ROLE_ASSISTANT &&
+          messages_ab[3].agent_session_id == session_a.id {
+          break
+        }
+        @async.sleep(50)
+      }
+      assert_eq(messages_ab.length(), 4)
+      assert_eq(messages_ab[2].body, "hello first bot")
+      assert_eq(messages_ab[2].recipient_bot_id, bot_a.id)
+      assert_eq(messages_ab[3].agent_session_id, session_a.id)
+
+      // Unqualified Chat-level stop is ambiguous with two active sessions.
+      let stop_no_id_text = bots_host_call(
+        state,
+        @contracts.RpcRequest::new(
+          "req_p4_runtime_stop_no_id",
+          @contracts.METHOD_CHAT_STOP,
+          @contracts.chat_stop_params(
+            "cid_p4_runtime_stop_no_id",
+            chat.id,
+          ),
+        ),
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let stop_no_id_error = bots_host_error(stop_no_id_text)
+      assert_eq(bots_host_error_kind(stop_no_id_error), "conflict")
+      assert_true(stop_no_id_error.message.contains("session_id is required"))
+      assert_eq(bots_host_runtime_count(state), 2)
+      assert_eq(bots_host_list_chat_sessions(state, chat.id).length(), 2)
+
+      // Same-Bot switch succeeds while Bot B has an active session; Bot B's
+      // session/runtime and participant relation are untouched.
+      let switch_text = bots_host_call(
+        state,
+        @contracts.RpcRequest::new(
+          "req_p4_runtime_switch_a_alt",
+          @contracts.METHOD_CHAT_AGENT_SWITCH,
+          @contracts.chat_agent_switch_params(
+            "cid_p4_runtime_switch_a_alt",
+            chat.id,
+            agent_a_alt.id,
+            workspace.id,
+            workspace.root,
+          ),
+        ),
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let switched = match
+        @contracts.chat_agent_switch_from_result(bots_host_result(switch_text)) {
+        Ok(value) => value
+        Err(message) => fail("same-Bot switch with another Bot active: " + message)
+      }
+      assert_eq(switched.from_session.id, session_a.id)
+      assert_eq(switched.from_session.state, @contracts.AGENT_SESSION_STATE_ENDED)
+      assert_eq(switched.to_session.state, @contracts.AGENT_SESSION_STATE_ACTIVE)
+      assert_eq(switched.to_session.agent_id, agent_a_alt.id)
+      match switched.chat.active_agent_session {
+        Some(_) => fail("post-switch multi-active Chat exposed legacy active")
+        None => ()
+      }
+      assert_eq(switched.chat.participant_states.length(), 2)
+      let mut saw_switched_a = false
+      let mut saw_untouched_b = false
+      for item in switched.chat.participant_states {
+        if item.participant.bot_id == bot_a.id {
+          match item.active_agent_session {
+            Some(active) =>
+              if active.id == switched.to_session.id {
+                saw_switched_a = true
+              }
+            None => ()
+          }
+        }
+        if item.participant.bot_id == bot_b.id {
+          match item.active_agent_session {
+            Some(active) =>
+              if active.id == session_b.id {
+                saw_untouched_b = true
+              }
+            None => ()
+          }
+        }
+      }
+      assert_true(saw_switched_a)
+      assert_true(saw_untouched_b)
+      assert_true(
+        !bots_host_has_runtime(state, session_a.runtime_session_id),
+      )
+      assert_true(
+        bots_host_has_runtime(state, switched.to_session.runtime_session_id),
+      )
+      assert_true(bots_host_has_runtime(state, session_b.runtime_session_id))
+      assert_eq(bots_host_runtime_count(state), 2)
+      @async.sleep(500)
+
+      // Removing Bot B ends only Bot B's session and stops only its runtime;
+      // the Chat remains active with Bot A's switched session running.
+      let seq_before_remove_b = match state.store.last_seq() {
+        Ok(value) => value
+        Err(message) => fail("last_seq failed: " + message)
+      }
+      let remove_b_text = bots_host_call(
+        state,
+        @contracts.RpcRequest::new(
+          "req_p4_runtime_remove_b",
+          @contracts.METHOD_CHAT_PARTICIPANT_REMOVE,
+          @contracts.chat_participant_remove_params(
+            "cid_p4_runtime_remove_b",
+            chat.id,
+            bot_b.id,
+            reason="owner removed second Bot during Chat",
+          ),
+        ),
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let removed_b_detail = match
+        @contracts.chat_from_result(bots_host_result(remove_b_text)) {
+        Ok(value) => value
+        Err(message) => fail("chat.participant.remove Bot B: " + message)
+      }
+      match removed_b_detail.active_agent_session {
+        Some(active) => assert_eq(active.id, switched.to_session.id)
+        None => fail("single remaining active session should stay legacy active")
+      }
+      assert_eq(removed_b_detail.participant_states.length(), 2)
+      let mut saw_removed_b = false
+      let mut saw_running_a = false
+      for item in removed_b_detail.participant_states {
+        if item.participant.bot_id == bot_b.id {
+          saw_removed_b =
+            item.participant.state == @contracts.PARTICIPANT_STATE_REMOVED
+          match item.active_agent_session {
+            Some(_) => fail("removed Bot B still reported an active session")
+            None => ()
+          }
+          match item.latest_agent_session {
+            Some(latest) => {
+              assert_eq(latest.id, session_b.id)
+              assert_eq(latest.state, @contracts.AGENT_SESSION_STATE_ENDED)
+              assert_eq(
+                latest.end_reason,
+                @contracts.AGENT_SESSION_END_REASON_PARTICIPANT_REMOVED,
+              )
+            }
+            None => fail("removed Bot B lost its latest session")
+          }
+        }
+        if item.participant.bot_id == bot_a.id {
+          match item.active_agent_session {
+            Some(active) =>
+              if active.id == switched.to_session.id {
+                saw_running_a = true
+              }
+            None => ()
+          }
+        }
+      }
+      assert_true(saw_removed_b)
+      assert_true(saw_running_a)
+      assert_eq(bots_host_runtime_count(state), 1)
+      assert_true(!bots_host_has_runtime(state, session_b.runtime_session_id))
+      assert_true(
+        bots_host_has_runtime(state, switched.to_session.runtime_session_id),
+      )
+      let sessions_after_remove = bots_host_list_chat_sessions(state, chat.id) catch {
+        error => fail(error.to_string())
+      }
+      let mut saw_session_b_ended = false
+      let mut saw_switched_active = false
+      for session in sessions_after_remove {
+        if session.id == session_b.id {
+          saw_session_b_ended =
+            session.state == @contracts.AGENT_SESSION_STATE_ENDED &&
+            session.end_reason == @contracts.AGENT_SESSION_END_REASON_PARTICIPANT_REMOVED
+        }
+        if session.id == switched.to_session.id {
+          saw_switched_active = session.state == @contracts.AGENT_SESSION_STATE_ACTIVE
+        }
+      }
+      assert_true(saw_session_b_ended)
+      assert_true(saw_switched_active)
+      let remove_events = bots_host_events_of_type(
+        state,
+        seq_before_remove_b,
+        @contracts.EVENT_CHAT_PARTICIPANT_REMOVED,
+      ) catch {
+        error => fail(error.to_string())
+      }
+      assert_eq(remove_events.length(), 1)
+      let remove_payload = match @contracts.as_object(remove_events[0].payload) {
+        Some(value) => value
+        None => fail("chat.participant.removed payload is not an object")
+      }
+      assert_eq(
+        @contracts.string_field_or(remove_payload, "reason", ""),
+        "owner removed second Bot during Chat",
+      )
+      assert_eq(
+        @contracts.string_field_or(remove_payload, "actor", ""),
+        "owner",
+      )
+      match remove_payload.get("active_session_ended") {
+        Some(@json.Json::True) => ()
+        _ => fail("participant removal with active session should report active_session_ended=true")
+      }
+
+      let messages_before_removed_send = bots_host_chat_messages(state, chat.id) catch {
+        error => fail(error.to_string())
+      }
+      let send_removed_b_text = bots_host_call(
+        state,
+        @contracts.RpcRequest::new(
+          "req_p4_runtime_send_removed_b",
+          @contracts.METHOD_CHAT_SEND,
+          @contracts.chat_send_params(
+            "cid_p4_runtime_send_removed_b",
+            chat.id,
+            "removed recipient must be refused",
+            recipient_bot_id=bot_b.id,
+          ),
+        ),
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let removed_b_error = bots_host_error(send_removed_b_text)
+      assert_eq(bots_host_error_kind(removed_b_error), "conflict")
+      assert_true(
+        removed_b_error.message.contains("not an active Bot participant"),
+      )
+      assert_eq(
+        bots_host_chat_messages(state, chat.id).length(),
+        messages_before_removed_send.length(),
+      )
+
+      // With one active participant left, a default send auto-routes to Bot A
+      // and binds its switched active session.
+      let send_default_text = bots_host_call(
+        state,
+        @contracts.RpcRequest::new(
+          "req_p4_runtime_send_default_after_remove",
+          @contracts.METHOD_CHAT_SEND,
+          @contracts.chat_send_params(
+            "cid_p4_runtime_send_default_after_remove",
+            chat.id,
+            "hello after removal",
+          ),
+        ),
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let send_default = match
+        @contracts.chat_send_result_from_json(bots_host_result(send_default_text)) {
+        Some(value) => value
+        None => fail("default chat.send after removal did not decode")
+      }
+      assert_eq(send_default.routed_bot_id, bot_a.id)
+      assert_eq(send_default.message.recipient_bot_id, bot_a.id)
+      assert_eq(send_default.session.id, switched.to_session.id)
+
+      let mut cursor_alt = 0L
+      let mut transcript_alt = ""
+      let read_alt_deadline = @async.now() + 10_000L
+      let mut read_alt_attempt = 0
+      while @async.now() < read_alt_deadline {
+        let read_text = bots_host_call(
+          state,
+          @contracts.RpcRequest::new(
+            "req_p4_runtime_read_alt_" + read_alt_attempt.to_string(),
+            @contracts.METHOD_CHAT_READ,
+            @contracts.chat_read_params(
+              "cid_p4_runtime_read_alt_" + read_alt_attempt.to_string(),
+              chat.id,
+              cursor_alt,
+              session_id=switched.to_session.id,
+            ),
+          ),
+        ) catch {
+          error => fail(error.to_string())
+        }
+        let read = match
+          @contracts.chat_read_result_from_json(bots_host_result(read_text)) {
+          Some(value) => value
+          None => fail("chat.read switched Bot A result did not decode")
+        }
+        assert_eq(read.session_id, switched.to_session.id)
+        transcript_alt = transcript_alt + read.text
+        cursor_alt = read.cursor
+        if transcript_alt.contains("done") {
+          break
+        }
+        read_alt_attempt = read_alt_attempt + 1
+        @async.sleep(50)
+      }
+      assert_true(transcript_alt.contains("CWD="))
+      assert_true(transcript_alt.contains("RECOVERY_CONTEXT_SEEN"))
+      assert_true(transcript_alt.contains("done"))
+
+      let expected_after_send = messages_before_removed_send.length() + 2
+      let messages_default_deadline = @async.now() + 10_000L
+      let mut messages_default : Array[@contracts.ChatMessage] = messages_before_removed_send
+      while @async.now() < messages_default_deadline {
+        messages_default = bots_host_chat_messages(state, chat.id) catch {
+          error => fail(error.to_string())
+        }
+        if messages_default.length() >= expected_after_send &&
+          messages_default[messages_default.length() - 1].role ==
+          @contracts.CHAT_MESSAGE_ROLE_ASSISTANT &&
+          messages_default[messages_default.length() - 1].agent_session_id ==
+          switched.to_session.id {
+          break
+        }
+        @async.sleep(50)
+      }
+      assert_eq(messages_default.length(), expected_after_send)
+      assert_eq(
+        messages_default[messages_default.length() - 2].body,
+        "hello after removal",
+      )
+      assert_eq(
+        messages_default[messages_default.length() - 2].recipient_bot_id,
+        bot_a.id,
+      )
+      assert_eq(
+        messages_default[messages_default.length() - 1].agent_session_id,
+        switched.to_session.id,
+      )
+
+      let audits = bots_host_audit_records(state, "cid_p4_runtime_audits") catch {
+        error => fail(error.to_string())
+      }
+      let mut saw_add_b_audit = false
+      let mut saw_remove_b_audit = false
+      let mut saw_send_b_audit = false
+      let mut saw_send_a_audit = false
+      let mut saw_send_default_audit = false
+      for record in audits {
+        if record.action == "chat.participant.add" && record.outcome == "added" &&
+          record.target == bot_b.id {
+          saw_add_b_audit = true
+        }
+        if record.action == "chat.participant.remove" &&
+          record.outcome == "removed" &&
+          record.target == bot_b.id &&
+          record.detail.contains("ended AgentSession: " + session_b.id) &&
+          record.detail.contains("Reason: owner removed second Bot during Chat") {
+          saw_remove_b_audit = true
+        }
+        if record.action == "chat.send" && record.outcome == "sent" {
+          if record.target == bot_b.id &&
+            record.detail.contains("recipient Bot: " + bot_b.id) &&
+            record.detail.contains("AgentSession: " + session_b.id) {
+            saw_send_b_audit = true
+          }
+          if record.target == bot_a.id &&
+            record.detail.contains("AgentSession: " + session_a.id) {
+            saw_send_a_audit = true
+          }
+          if record.target == bot_a.id &&
+            record.detail.contains("AgentSession: " + switched.to_session.id) {
+            saw_send_default_audit = true
+          }
+        }
+      }
+      assert_true(saw_add_b_audit)
+      assert_true(saw_remove_b_audit)
+      assert_true(saw_send_b_audit)
+      assert_true(saw_send_a_audit)
+      assert_true(saw_send_default_audit)
+
+      let stop_alt_text = bots_host_call(
+        state,
+        @contracts.RpcRequest::new(
+          "req_p4_runtime_stop_alt",
+          @contracts.METHOD_CHAT_STOP,
+          @contracts.chat_stop_params(
+            "cid_p4_runtime_stop_alt",
+            chat.id,
+            session_id=switched.to_session.id,
+          ),
+        ),
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let stopped_alt = match
+        @contracts.chat_stop_result_from_json(bots_host_result(stop_alt_text)) {
+        Some(value) => value
+        None => fail("chat.stop for switched Bot A did not decode")
+      }
+      assert_true(stopped_alt.stopped)
+      assert_eq(stopped_alt.session.id, switched.to_session.id)
+      assert_eq(stopped_alt.session.state, @contracts.AGENT_SESSION_STATE_ENDED)
+      assert_eq(bots_host_runtime_count(state), 0)
+      assert_true(
+        !bots_host_has_runtime(state, switched.to_session.runtime_session_id),
+      )
+
+      let final_detail_text = bots_host_call(
+        state,
+        @contracts.RpcRequest::new(
+          "req_p4_runtime_detail_final",
+          @contracts.METHOD_CHAT_GET,
+          @contracts.chat_get_params("cid_p4_runtime_detail_final", chat.id),
+        ),
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let final_detail = match
+        @contracts.chat_from_result(bots_host_result(final_detail_text)) {
+        Ok(value) => value
+        Err(message) => fail("final chat.get: " + message)
+      }
+      match final_detail.active_agent_session {
+        Some(_) => fail("stopped Chat exposed a legacy active session")
+        None => ()
+      }
+      assert_eq(final_detail.participant_states.length(), 2)
+      let send_after_stop_text = bots_host_call(
+        state,
+        @contracts.RpcRequest::new(
+          "req_p4_runtime_send_after_stop",
+          @contracts.METHOD_CHAT_SEND,
+          @contracts.chat_send_params(
+            "cid_p4_runtime_send_after_stop",
+            chat.id,
+            "no active session left",
+            recipient_bot_id=bot_a.id,
+          ),
+        ),
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let after_stop_error = bots_host_error(send_after_stop_text)
+      assert_eq(bots_host_error_kind(after_stop_error), "conflict")
+      assert_true(
+        after_stop_error.message.contains("recipient Bot has no active AgentSession"),
+      )
+      assert_true(after_stop_error.message.contains(bot_a.id))
+      done.put(())
+    })
+  })
+  match state_ref.val {
+    Some(state) => state.store.close()
+    None => ()
+  }
+}
+
+///|
+fn p4_task_create_params(
+  client_request_id : String,
+  chat_id : String,
+  recipient_bot_id : String,
+) -> Map[String, @json.Json] {
+  let fields : Map[String, @json.Json] = Map([
+    ("client_request_id", @contracts.json_string(client_request_id)),
+    ("title", @contracts.json_string("P4 routed task")),
+    ("goal", @contracts.json_string("Route work to the selected participant Bot")),
+    ("status", @contracts.json_string(@contracts.TASK_STATUS_RUNNING)),
+    ("accept_mode", @contracts.json_string(@contracts.TASK_ACCEPT_MODE_HUMAN)),
+  ])
+  if chat_id != "" {
+    fields.set("chat_id", @contracts.json_string(chat_id))
+  }
+  if recipient_bot_id != "" {
+    fields.set("recipient_bot_id", @contracts.json_string(recipient_bot_id))
+  }
+  fields
+}
+
+///|
+async test "ADR-0024 Chat Task and Run route to the recipient Bot and reject a removed assignee" {
+  let dir = @fs.tmpdir(prefix="monexus-host-p4-task-routing-") catch {
+    _ => fail("cannot create a temp directory")
+  }
+  defer @async.protect_from_cancel(async fn() {
+    @fs.rmdir(dir, recursive=true) catch { _ => () }
+  })
+  let state = host_test_state(dir + "/state", false) catch {
+    error => fail(error.to_string())
+  }
+  let now = "2026-12-21T06:40:00Z"
+  let project_id = @contracts.new_project_id(8_400L)
+  bots_host_seed_project(state, project_id, now) catch {
+    error => fail(error.to_string())
+  }
+  let bot_a = bots_host_seed_bot(
+    state,
+    {
+      ..bots_host_bot(),
+      id: @contracts.new_bot_id(8_401L),
+      name: "P4 Task First Bot",
+      home: dir + "/bot-home-a",
+    },
+    now,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let bot_b = bots_host_seed_bot(
+    state,
+    {
+      ..bots_host_bot(),
+      id: @contracts.new_bot_id(8_402L),
+      name: "P4 Task Second Bot",
+      home: dir + "/bot-home-b",
+    },
+    now,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let bot_c = bots_host_seed_bot(
+    state,
+    {
+      ..bots_host_bot(),
+      id: @contracts.new_bot_id(8_403L),
+      name: "P4 Task Outsider Bot",
+      home: dir + "/bot-home-c",
+    },
+    now,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  state.mutex.acquire()
+  let membership_a = state.store.add_project_membership(
+    @contracts.ProjectMembership::new(
+      project_id~,
+      bot_id=bot_a.id,
+      added_at=now,
+      access=["repo:read"],
+      reason="first participant grant",
+    ),
+    "owner",
+    now,
+  )
+  let membership_b = state.store.add_project_membership(
+    @contracts.ProjectMembership::new(
+      project_id~,
+      bot_id=bot_b.id,
+      added_at=now,
+      access=["repo:read"],
+      reason="second participant grant",
+    ),
+    "owner",
+    now,
+  )
+  match membership_a {
+    Ok(_) => ()
+    Err(message) => {
+      state.mutex.release()
+      fail("seed first membership failed: " + message)
+    }
+  }
+  match membership_b {
+    Ok(_) => ()
+    Err(message) => {
+      state.mutex.release()
+      fail("seed second membership failed: " + message)
+    }
+  }
+  let agent_a = match
+    state.store.create_agent(
+      { ..bots_host_agent(bot_a), id: @contracts.new_agent_id(8_411L) },
+      "",
+      "owner",
+      "test",
+      now,
+    ) {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      fail("create first Agent failed: " + message)
+    }
+  }
+  let agent_b = match
+    state.store.create_agent(
+      { ..bots_host_agent(bot_b), id: @contracts.new_agent_id(8_412L) },
+      "",
+      "owner",
+      "test",
+      now,
+    ) {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      fail("create second Agent failed: " + message)
+    }
+  }
+  let chat = match
+    state.store.create_chat(
+      @contracts.ChatRecord::new(
+        id=@contracts.new_chat_id(8_430L),
+        org_id=@contracts.ORG_LOCAL,
+        title="P4 routed Chat",
+        created_at=now,
+        project_id~,
+      ),
+      [bot_a.id],
+      "owner",
+      "test",
+      now,
+    ) {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      fail("create P4 routed Chat failed: " + message)
+    }
+  }
+  let started_a = match
+    state.store.start_chat_agent_session(
+      @contracts.AgentSession::new(
+        id=@contracts.new_agent_session_id(8_421L),
+        chat_id=chat.id,
+        agent_id=agent_a.id,
+        permission_snapshot_hash="sha256:p4-task-routing-a",
+        started_at=now,
+        project_id~,
+      ),
+      "owner",
+      now,
+    ) {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      fail("start first Chat AgentSession failed: " + message)
+    }
+  }
+  let session_a = match
+    state.store.update_chat_agent_session(
+      started_a.id,
+      @contracts.AGENT_SESSION_STATE_ACTIVE,
+      "rt_p4_routing_a",
+      "",
+      0,
+      0,
+      now,
+    ) {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      fail("activate first Chat AgentSession failed: " + message)
+    }
+  }
+  state.mutex.release()
+
+  let add_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p4_task_add_b",
+      @contracts.METHOD_CHAT_PARTICIPANT_ADD,
+      @contracts.chat_participant_add_params(
+        "cid_p4_task_add_b",
+        chat.id,
+        bot_b.id,
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  match @contracts.chat_from_result(bots_host_result(add_text)) {
+    Ok(detail) => assert_eq(detail.participants.length(), 2)
+    Err(message) => fail("chat.participant.add for task routing: " + message)
+  }
+
+  // Multi-Bot Chat must name a recipient. An Agent id or outsider Bot never
+  // counts as a participant, and a recipient without its own session is
+  // rejected instead of borrowing Bot A's session.
+  let no_recipient_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p4_task_no_recipient",
+      @contracts.METHOD_TASK_CREATE,
+      p4_task_create_params("cid_p4_task_no_recipient", chat.id, ""),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let no_recipient_error = bots_host_error(no_recipient_text)
+  assert_eq(bots_host_error_kind(no_recipient_error), "conflict")
+  assert_true(
+    no_recipient_error.message.contains("recipient_bot_id is required for multi-Bot Chat"),
+  )
+
+  let agent_recipient_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p4_task_agent_recipient",
+      @contracts.METHOD_TASK_CREATE,
+      p4_task_create_params(
+        "cid_p4_task_agent_recipient",
+        chat.id,
+        agent_b.id,
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let agent_recipient_error = bots_host_error(agent_recipient_text)
+  assert_eq(bots_host_error_kind(agent_recipient_error), "conflict")
+  assert_true(
+    agent_recipient_error.message.contains("must be a canonical Bot id, not an Agent id"),
+  )
+
+  let outsider_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p4_task_outsider",
+      @contracts.METHOD_TASK_CREATE,
+      p4_task_create_params("cid_p4_task_outsider", chat.id, bot_c.id),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let outsider_error = bots_host_error(outsider_text)
+  assert_eq(bots_host_error_kind(outsider_error), "conflict")
+  assert_true(
+    outsider_error.message.contains("not an active Bot participant in this Chat"),
+  )
+
+  let no_session_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p4_task_b_no_session",
+      @contracts.METHOD_TASK_CREATE,
+      p4_task_create_params("cid_p4_task_b_no_session", chat.id, bot_b.id),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let no_session_error = bots_host_error(no_session_text)
+  assert_eq(bots_host_error_kind(no_session_error), "conflict")
+  assert_true(
+    no_session_error.message.contains("recipient Bot has no active AgentSession"),
+  )
+  assert_true(no_session_error.message.contains(bot_b.id))
+
+  let no_chat_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p4_task_recipient_without_chat",
+      @contracts.METHOD_TASK_CREATE,
+      Map([
+        ("client_request_id", @contracts.json_string("cid_p4_task_no_chat")),
+        ("title", @contracts.json_string("P4 routed task without Chat")),
+        ("goal", @contracts.json_string("A Task without Chat cannot name a recipient")),
+        ("status", @contracts.json_string(@contracts.TASK_STATUS_DRAFT)),
+        ("recipient_bot_id", @contracts.json_string(bot_a.id)),
+      ]),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let no_chat_error = bots_host_error(no_chat_text)
+  assert_eq(bots_host_error_kind(no_chat_error), "invalid")
+  assert_true(no_chat_error.message.contains("recipient_bot_id requires a chat_id"))
+
+  state.mutex.acquire()
+  let started_b = match
+    state.store.start_chat_agent_session(
+      @contracts.AgentSession::new(
+        id=@contracts.new_agent_session_id(8_422L),
+        chat_id=chat.id,
+        agent_id=agent_b.id,
+        permission_snapshot_hash="sha256:p4-task-routing-b",
+        started_at=now,
+        project_id~,
+      ),
+      "owner",
+      now,
+    ) {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      fail("start second Chat AgentSession failed: " + message)
+    }
+  }
+  let session_b = match
+    state.store.update_chat_agent_session(
+      started_b.id,
+      @contracts.AGENT_SESSION_STATE_ACTIVE,
+      "rt_p4_routing_b",
+      "",
+      0,
+      0,
+      now,
+    ) {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      fail("activate second Chat AgentSession failed: " + message)
+    }
+  }
+  state.mutex.release()
+
+  let task_b_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p4_task_b",
+      @contracts.METHOD_TASK_CREATE,
+      p4_task_create_params("cid_p4_task_b", chat.id, bot_b.id),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let task_b = w4_task_of(task_b_text) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(task_b.assignee_bot_id, bot_b.id)
+  assert_true(task_b.assignee_bot_id != bot_a.id)
+  assert_eq(task_b.agent_session_id, session_b.id)
+  assert_true(task_b.agent_session_id != session_a.id)
+
+  let task_a_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p4_task_a",
+      @contracts.METHOD_TASK_CREATE,
+      p4_task_create_params("cid_p4_task_a", chat.id, bot_a.id),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let task_a = w4_task_of(task_a_text) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(task_a.assignee_bot_id, bot_a.id)
+  assert_eq(task_a.agent_session_id, session_a.id)
+
+  host_test_put_run_workspace(state) catch {
+    error => fail(error.to_string())
+  }
+  let run_b_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p4_run_task_b",
+      @contracts.METHOD_RUN_CREATE,
+      p3_run_create_params(
+        "cid_p4_run_task_b",
+        task_b.id,
+        agent_b.id,
+        "rm -rf build",
+        "p4/" + task_b.id + "/run",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let run_b = p3_run_of(run_b_text) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(run_b.task_id, task_b.id)
+  assert_eq(run_b.chat_id, chat.id)
+  assert_eq(run_b.agent_session_id, session_b.id)
+  assert_true(run_b.agent_session_id != session_a.id)
+  let run_a_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p4_run_task_a",
+      @contracts.METHOD_RUN_CREATE,
+      p3_run_create_params(
+        "cid_p4_run_task_a",
+        task_a.id,
+        agent_a.id,
+        "rm -rf dist",
+        "p4/" + task_a.id + "/run",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let run_a = p3_run_of(run_a_text) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(run_a.agent_session_id, session_a.id)
+
+  // Removing Bot B's membership converges only Bot B; Bot A keeps the Chat
+  // usable and becomes the sole active default recipient.
+  let remove_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p4_task_remove_b",
+      @contracts.METHOD_PROJECT_MEMBERSHIP_REMOVE,
+      @contracts.project_membership_remove_params(
+        "cid_p4_task_remove_b",
+        project_id,
+        bot_b.id,
+        reason="owner revoked second participant",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  match @contracts.project_membership_from_result(bots_host_result(remove_text)) {
+    Ok(removed) => {
+      assert_eq(removed.state, @contracts.MEMBERSHIP_STATE_REMOVED)
+      assert_eq(removed.reason, "owner revoked second participant")
+    }
+    Err(message) => fail("project.membership.remove for Bot B: " + message)
+  }
+  state.mutex.acquire()
+  let b_session_result = state.store.get_bot_agent_session(session_b.id)
+  let a_session_result = state.store.get_bot_agent_session(session_a.id)
+  let chat_result = state.store.get_chat(chat.id)
+  let participants_result = state.store.list_chat_participants(chat.id)
+  state.mutex.release()
+  match b_session_result {
+    Ok(Some(value)) => {
+      assert_eq(value.state, @contracts.AGENT_SESSION_STATE_ENDED)
+      assert_eq(
+        value.end_reason,
+        @contracts.AGENT_SESSION_END_REASON_PROJECT_ACCESS_REVOKED,
+      )
+    }
+    Ok(None) => fail("Bot B AgentSession disappeared after its revocation")
+    Err(message) => fail("get Bot B AgentSession after revoke: " + message)
+  }
+  match a_session_result {
+    Ok(Some(value)) => assert_eq(value.state, @contracts.AGENT_SESSION_STATE_ACTIVE)
+    Ok(None) => fail("Bot A AgentSession disappeared after Bot B revocation")
+    Err(message) => fail("get Bot A AgentSession after revoke: " + message)
+  }
+  match chat_result {
+    Ok(Some(value)) => assert_eq(value.state, @contracts.CHAT_STATE_ACTIVE)
+    Ok(None) => fail("Chat disappeared after Bot B revocation")
+    Err(message) => fail("get Chat after Bot B revocation: " + message)
+  }
+  match participants_result {
+    Ok(value) => {
+      assert_eq(value.length(), 2)
+      let mut active_a = false
+      let mut removed_b = false
+      for participant in value {
+        if participant.bot_id == bot_a.id &&
+          participant.state == @contracts.PARTICIPANT_STATE_ACTIVE {
+          active_a = true
+        }
+        if participant.bot_id == bot_b.id &&
+          participant.state == @contracts.PARTICIPANT_STATE_REMOVED {
+          removed_b = true
+        }
+      }
+      assert_true(active_a)
+      assert_true(removed_b)
+    }
+    Err(message) => fail("list participants after Bot B revocation: " + message)
+  }
+
+  let removed_recipient_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p4_task_removed_recipient",
+      @contracts.METHOD_TASK_CREATE,
+      p4_task_create_params("cid_p4_task_removed_recipient", chat.id, bot_b.id),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let removed_recipient_error = bots_host_error(removed_recipient_text)
+  assert_eq(bots_host_error_kind(removed_recipient_error), "conflict")
+  assert_true(
+    removed_recipient_error.message.contains("not an active Bot participant in this Chat"),
+  )
+
+  let default_task_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p4_task_default_sole",
+      @contracts.METHOD_TASK_CREATE,
+      p4_task_create_params("cid_p4_task_default_sole", chat.id, ""),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let default_task = w4_task_of(default_task_text) catch {
+    error => fail(error.to_string())
+  }
+  assert_eq(default_task.assignee_bot_id, bot_a.id)
+  assert_eq(default_task.agent_session_id, session_a.id)
+
+  // A Task created for the removed Bot is stale: creating a Run fails even
+  // though Bot A keeps the Chat active and usable.
+  let stale_run_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_p4_run_stale_task_b",
+      @contracts.METHOD_RUN_CREATE,
+      p3_run_create_params(
+        "cid_p4_run_stale_task_b",
+        task_b.id,
+        agent_b.id,
+        "rm -rf build",
+        "p4/" + task_b.id + "/run-stale",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let stale_run_error = bots_host_error(stale_run_text)
+  assert_eq(bots_host_error_kind(stale_run_error), "conflict")
+  assert_true(
+    stale_run_error.message.contains("task assignee Bot is not an active participant in this Chat"),
+  )
+  assert_true(stale_run_error.message.contains(bot_b.id))
 }

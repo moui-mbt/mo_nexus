@@ -1163,3 +1163,308 @@ test "P2 policy update params, creation Decision binding and pending result roun
   }
   assert_eq(string_field_or(object, "kind", ""), BOTS_ERR_AGENT_CREATION_DISABLED)
 }
+
+///|
+test "ADR-0024 multi-Bot Chat JSON extensions and routing params round-trip" {
+  let bot_a = bots_rpc_test_bot()
+  let agent_a = bots_rpc_test_agent(bot_a)
+  let bot_b = { ..bots_rpc_test_bot(), id: new_bot_id(9_101L), name: "Second RPC Builder" }
+  let agent_b = { ..bots_rpc_test_agent(bot_b), id: new_agent_id(9_102L), bot_id: bot_b.id }
+  let chat = bots_rpc_test_chat()
+  let session_a = bots_rpc_test_session(chat, agent_a)
+  let session_b = {
+    ..bots_rpc_test_session(chat, agent_b),
+    id: new_agent_session_id(9_103L),
+    runtime_session_id: "agt_rpc_runtime_b",
+  }
+  let participant_a = ChatParticipant::new(
+    chat_id=chat.id,
+    bot_id=bot_a.id,
+    added_at="2026-11-27T03:00:02Z",
+  )
+  let participant_b = ChatParticipant::new(
+    chat_id=chat.id,
+    bot_id=bot_b.id,
+    added_at="2026-11-27T03:00:05Z",
+  )
+  let state_a = ChatParticipantState::new(
+    participant=participant_a,
+    active_agent_session=Some(session_a),
+    latest_agent_session=Some(session_a),
+    agent=Some(agent_a),
+  )
+  let state_b = ChatParticipantState::new(
+    participant=participant_b,
+    active_agent_session=Some(session_b),
+    latest_agent_session=Some(session_b),
+    agent=Some(agent_b),
+  )
+  let detail = ChatDetail::new(
+    chat~,
+    participants=[participant_a, participant_b],
+    participant_states=[state_a, state_b],
+  )
+  let detail_json = round_trip_json(chat_result(detail))
+  let detail_object = match as_object(detail_json) {
+    Some(value) => value
+    None => fail("ChatDetail JSON is not an object")
+  }
+  match detail_object.get("participant_states") {
+    Some(@json.Json::Array(items)) => assert_eq(items.length(), 2)
+    _ => fail("ChatDetail omitted participant_states")
+  }
+  match chat_from_result(detail_json) {
+    Ok(parsed) => {
+      assert_eq(parsed.participants.length(), 2)
+      assert_eq(parsed.participant_states.length(), 2)
+      let first = parsed.participant_states[0]
+      assert_eq(first.participant.bot_id, bot_a.id)
+      match first.active_agent_session {
+        Some(active) => assert_eq(active.id, session_a.id)
+        None => fail("participant_states lost active session A")
+      }
+      match first.agent {
+        Some(bound) => assert_eq(bound.bot_id, bot_a.id)
+        None => fail("participant_states lost agent A")
+      }
+      let second = parsed.participant_states[1]
+      assert_eq(second.participant.bot_id, bot_b.id)
+      match second.latest_agent_session {
+        Some(latest) => assert_eq(latest.runtime_session_id, "agt_rpc_runtime_b")
+        None => fail("participant_states lost latest session B")
+      }
+      match parsed.active_agent_session {
+        Some(_) => fail("multi-Bot detail synthesized a legacy active session")
+        None => ()
+      }
+    }
+    Err(reason) => fail("multi-Bot ChatDetail did not decode: " + reason)
+  }
+  // Legacy single-Bot ChatDetail payloads omit participant_states entirely.
+  let legacy_detail = ChatDetail::new(
+    chat~,
+    participants=[participant_a],
+    active_agent_session=Some(session_a),
+    agent=Some(agent_a),
+  )
+  let legacy_detail_object = match as_object(round_trip_json(chat_result(legacy_detail))) {
+    Some(value) => value
+    None => fail("legacy ChatDetail JSON is not an object")
+  }
+  match legacy_detail_object.get("participant_states") {
+    Some(_) => fail("legacy ChatDetail emitted participant_states")
+    None => ()
+  }
+  // Empty participant state omits all optional session/agent fields.
+  let bare_state_json = round_trip_json(
+    ChatParticipantState::new(participant=participant_b).to_json(),
+  )
+  let bare_object = match as_object(bare_state_json) {
+    Some(value) => value
+    None => fail("ChatParticipantState JSON is not an object")
+  }
+  match bare_object.get("active_agent_session") {
+    Some(_) => fail("empty participant state emitted active_agent_session")
+    None => ()
+  }
+  match bare_object.get("latest_agent_session") {
+    Some(_) => fail("empty participant state emitted latest_agent_session")
+    None => ()
+  }
+  match bare_object.get("agent") {
+    Some(_) => fail("empty participant state emitted agent")
+    None => ()
+  }
+  match chat_participant_state_from_json(bare_state_json) {
+    Some(parsed) => {
+      assert_eq(parsed.participant.bot_id, participant_b.bot_id)
+      match parsed.active_agent_session {
+        Some(_) => fail("empty participant state decoded an active session")
+        None => ()
+      }
+    }
+    None => fail("bare ChatParticipantState did not decode")
+  }
+
+  // Owner messages carry recipient_bot_id; assistant/legacy messages omit it.
+  let routed_message = ChatMessage::new(
+    id=new_id("msg", 9_104L),
+    chat_id=chat.id,
+    role=CHAT_MESSAGE_ROLE_USER,
+    body_ref="",
+    body="ask the second Bot",
+    digest=chat_message_digest("ask the second Bot", ""),
+    created_at="2026-11-27T03:00:20Z",
+    actor="owner",
+    recipient_bot_id=bot_b.id,
+  )
+  let routed_message_json = round_trip_json(routed_message.to_json())
+  let routed_object = match as_object(routed_message_json) {
+    Some(value) => value
+    None => fail("routed ChatMessage JSON is not an object")
+  }
+  assert_eq(string_field_or(routed_object, "recipient_bot_id", ""), bot_b.id)
+  match chat_message_from_json(routed_message_json) {
+    Some(parsed) => assert_eq(parsed.recipient_bot_id, bot_b.id)
+    None => fail("routed ChatMessage did not decode")
+  }
+  let legacy_message = bots_rpc_test_message(chat, session_a.id)
+  let legacy_message_json = round_trip_json(legacy_message.to_json())
+  let legacy_message_object = match as_object(legacy_message_json) {
+    Some(value) => value
+    None => fail("legacy ChatMessage JSON is not an object")
+  }
+  match legacy_message_object.get("recipient_bot_id") {
+    Some(_) => fail("legacy ChatMessage emitted recipient_bot_id")
+    None => ()
+  }
+  match chat_message_from_json(legacy_message_json) {
+    Some(parsed) => assert_eq(parsed.recipient_bot_id, "")
+    None => fail("legacy ChatMessage did not decode")
+  }
+  let message_payload = chat_message_appended_payload(routed_message)
+  let message_payload_object = match as_object(message_payload) {
+    Some(value) => value
+    None => fail("chat.message.appended payload is not an object")
+  }
+  assert_eq(string_field_or(message_payload_object, "recipient_bot_id", ""), bot_b.id)
+  match chat_message_appended_record(message_payload) {
+    Some(record) => assert_eq(record.recipient_bot_id, bot_b.id)
+    None => fail("chat.message.appended payload lost the record")
+  }
+  let legacy_payload_object = match as_object(chat_message_appended_payload(legacy_message)) {
+    Some(value) => value
+    None => fail("legacy message payload is not an object")
+  }
+  match legacy_payload_object.get("recipient_bot_id") {
+    Some(_) => fail("legacy message payload emitted recipient_bot_id")
+    None => ()
+  }
+
+  // ChatSendResult routed_bot_id round-trips and is omitted when empty.
+  let send_json = round_trip_json(chat_send_result(routed_message, session_b, routed_bot_id=bot_b.id))
+  match chat_send_result_from_json(send_json) {
+    Some(parsed) => {
+      assert_eq(parsed.routed_bot_id, bot_b.id)
+      assert_eq(parsed.message.recipient_bot_id, bot_b.id)
+      assert_eq(parsed.session.id, session_b.id)
+    }
+    None => fail("routed ChatSendResult did not decode")
+  }
+  let legacy_send = chat_send_result(legacy_message, session_a)
+  let legacy_send_object = match as_object(legacy_send) {
+    Some(value) => value
+    None => fail("legacy ChatSendResult JSON is not an object")
+  }
+  match legacy_send_object.get("routed_bot_id") {
+    Some(_) => fail("legacy ChatSendResult emitted routed_bot_id")
+    None => ()
+  }
+  match chat_send_result_from_json(round_trip_json(legacy_send)) {
+    Some(parsed) => assert_eq(parsed.routed_bot_id, "")
+    None => fail("legacy ChatSendResult did not decode")
+  }
+
+  // Participant events keep project_access_check, actor, reason and
+  // active_session_ended while replaying the canonical relation record.
+  let added_payload = chat_participant_added_payload(
+    participant_b,
+    "active_project_membership",
+    "owner",
+  )
+  let added_object = match as_object(added_payload) {
+    Some(value) => value
+    None => fail("participant.added payload is not an object")
+  }
+  assert_eq(string_field_or(added_object, "project_access_check", ""), "active_project_membership")
+  assert_eq(string_field_or(added_object, "actor", ""), "owner")
+  match chat_participant_added_record(added_payload) {
+    Some(record) => {
+      assert_eq(record.chat_id, chat.id)
+      assert_eq(record.bot_id, bot_b.id)
+      assert_eq(record.state, PARTICIPANT_STATE_ACTIVE)
+    }
+    None => fail("participant.added payload lost the relation record")
+  }
+  let removed_participant = {
+    ..participant_b,
+    state: PARTICIPANT_STATE_REMOVED,
+    removed_at: "2026-11-27T03:00:30Z",
+  }
+  let removed_payload = chat_participant_removed_payload(
+    removed_participant,
+    "participant removed by owner",
+    true,
+    "owner",
+  )
+  let removed_object = match as_object(removed_payload) {
+    Some(value) => value
+    None => fail("participant.removed payload is not an object")
+  }
+  assert_eq(string_field_or(removed_object, "reason", ""), "participant removed by owner")
+  match removed_object.get("active_session_ended") {
+    Some(@json.Json::True) => ()
+    _ => fail("participant.removed payload lost active_session_ended")
+  }
+  assert_eq(string_field_or(removed_object, "actor", ""), "owner")
+  match chat_participant_removed_record(removed_payload) {
+    Some(record) => {
+      assert_eq(record.bot_id, bot_b.id)
+      assert_eq(record.state, PARTICIPANT_STATE_REMOVED)
+      assert_eq(record.removed_at, "2026-11-27T03:00:30Z")
+    }
+    None => fail("participant.removed payload lost the relation record")
+  }
+
+  // Routing params: recipient_bot_id is always sent (empty means omitted by
+  // the caller), participant add/remove carry their audit fields.
+  assert_eq(METHOD_CHAT_PARTICIPANT_ADD, "chat.participant.add")
+  assert_eq(METHOD_CHAT_PARTICIPANT_REMOVE, "chat.participant.remove")
+  let send_without = chat_send_params("cid_send_default", chat.id, "hello")
+  assert_eq(string_field_or(send_without, "recipient_bot_id", "missing"), "")
+  assert_eq(chat_recipient_bot_id_param(send_without), "")
+  let send_with = chat_send_params("cid_send_to_b", chat.id, "hello B", recipient_bot_id=bot_b.id)
+  assert_eq(chat_recipient_bot_id_param(send_with), bot_b.id)
+  let add_params = chat_participant_add_params("cid_add_b", chat.id, bot_b.id, actor="owner")
+  assert_eq(string_field_or(add_params, "chat_id", ""), chat.id)
+  assert_eq(string_field_or(add_params, "bot_id", ""), bot_b.id)
+  assert_eq(string_field_or(add_params, "actor", ""), "owner")
+  let remove_params = chat_participant_remove_params(
+    "cid_remove_b",
+    chat.id,
+    bot_b.id,
+    reason="owner removed participant",
+    actor="owner",
+  )
+  assert_eq(string_field_or(remove_params, "reason", ""), "owner removed participant")
+  assert_eq(chat_participant_reason_param(remove_params), "owner removed participant")
+  let legacy_read_params = chat_read_params("cid_read_default", chat.id, 0L)
+  assert_eq(
+    string_field_or(legacy_read_params, "session_id", "missing"),
+    "missing",
+  )
+  let targeted_read_params = chat_read_params(
+    "cid_read_target",
+    chat.id,
+    12L,
+    session_id=session_b.id,
+  )
+  assert_eq(chat_session_id_param(targeted_read_params), session_b.id)
+  assert_eq(
+    string_field_or(targeted_read_params, "session_id", ""),
+    session_b.id,
+  )
+
+  assert_true(
+    bots_error_from_message("Chat has no active Bot participant").message.contains("Conflict"),
+  )
+  assert_true(
+    bots_error_from_message("recipient Bot has no active AgentSession: bot_x").message.contains("Conflict"),
+  )
+  assert_true(
+    bots_error_from_message("Chat must keep at least one active Bot participant").message.contains("Conflict"),
+  )
+  assert_true(
+    bots_error_from_message("recipient_bot_id is invalid: must be a canonical Bot id").message.contains("InvalidRequest"),
+  )
+}

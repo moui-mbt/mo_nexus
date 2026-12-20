@@ -2453,6 +2453,22 @@ async fn handle_task_create(
       return
     }
   }
+  // ADR-0024 §1/§6: a Chat Task routes to one recipient Bot. Single-Bot Chats
+  // keep the legacy omitted-recipient default; multi-Bot Chats must name an
+  // active participant explicitly.
+  let recipient_requested = @contracts.chat_recipient_bot_id_param(
+    request.params,
+  )
+  if chat_id == "" && recipient_requested != "" {
+    task_io_error(
+      state,
+      sink,
+      request,
+      client_request_id,
+      task_invalid("recipient_bot_id requires a chat_id"),
+    )
+    return
+  }
   let parent_id = @contracts.string_field_or(request.params, "parent_id", "")
   let mut project_id = @contracts.string_field_or(request.params, "project_id", "")
   let workspace_id = @contracts.string_field_or(
@@ -2535,8 +2551,8 @@ async fn handle_task_create(
     if project_id == "" {
       project_id = chat.project_id
     }
-    // Attribute the Task to the Chat's active Bot so it appears on that Bot's
-    // home and in 今日 (ADR-0022 §1).
+    // Attribute the Task to the Chat's recipient Bot so it appears on that
+    // Bot's home and in 今日 (ADR-0022 §1, ADR-0024 §1).
     let participants = match state.store.list_chat_participants(chat_id) {
       Ok(value) => value
       Err(message) => {
@@ -2551,14 +2567,14 @@ async fn handle_task_create(
         return
       }
     }
+    let active_bot_ids : Array[String] = []
     for participant in participants {
-      if assignee_bot_id == "" &&
-        participant.role == @contracts.CHAT_PARTICIPANT_ROLE_BOT &&
+      if participant.role == @contracts.CHAT_PARTICIPANT_ROLE_BOT &&
         participant.state == @contracts.PARTICIPANT_STATE_ACTIVE {
-        assignee_bot_id = participant.bot_id
+        active_bot_ids.push(participant.bot_id)
       }
     }
-    if assignee_bot_id == "" {
+    if active_bot_ids.length() == 0 {
       state.mutex.release()
       task_io_error(
         state,
@@ -2566,6 +2582,51 @@ async fn handle_task_create(
         request,
         client_request_id,
         task_conflict("chat has no active Bot participant"),
+      )
+      return
+    }
+    assignee_bot_id = if recipient_requested != "" {
+      if @contracts.is_agent_id(recipient_requested) ||
+        @contracts.is_legacy_agent_id(recipient_requested) ||
+        !@contracts.is_bot_id(recipient_requested) {
+        state.mutex.release()
+        task_io_error(
+          state,
+          sink,
+          request,
+          client_request_id,
+          task_conflict(
+            "recipient_bot_id is invalid: must be a canonical Bot id, not an Agent id: " +
+            recipient_requested,
+          ),
+        )
+        return
+      }
+      if !active_bot_ids.contains(recipient_requested) {
+        state.mutex.release()
+        task_io_error(
+          state,
+          sink,
+          request,
+          client_request_id,
+          task_conflict(
+            "recipient_bot_id is not an active Bot participant in this Chat: " +
+            recipient_requested,
+          ),
+        )
+        return
+      }
+      recipient_requested
+    } else if active_bot_ids.length() == 1 {
+      active_bot_ids[0]
+    } else {
+      state.mutex.release()
+      task_io_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        task_conflict("recipient_bot_id is required for multi-Bot Chat"),
       )
       return
     }
@@ -2582,10 +2643,59 @@ async fn handle_task_create(
         return
       }
       Ok(_) => {
-        match state.store.list_chat_agent_sessions(chat_id) {
-          Ok(sessions) => match bots_active_session_of(sessions) {
-            Some(session) => agent_session_id = session.id
-            None => ()
+        let recipient_bot = match state.store.get_bot(assignee_bot_id) {
+          Ok(Some(value)) => value
+          Ok(None) => {
+            state.mutex.release()
+            task_io_error(
+              state,
+              sink,
+              request,
+              client_request_id,
+              task_not_found("Bot not found: " + assignee_bot_id),
+            )
+            return
+          }
+          Err(message) => {
+            state.mutex.release()
+            task_io_error(
+              state,
+              sink,
+              request,
+              client_request_id,
+              task_invalid("cannot read Bot: " + message),
+            )
+            return
+          }
+        }
+        if recipient_bot.state != @contracts.BOT_STATE_ACTIVE {
+          state.mutex.release()
+          task_io_error(
+            state,
+            sink,
+            request,
+            client_request_id,
+            task_conflict("Bot is not active: " + recipient_bot.state),
+          )
+          return
+        }
+        // Bind the Task to the recipient Bot's own non-terminal session. Never
+        // pick another participant's session (ADR-0024 §1).
+        match bots_active_session_for_bot_locked(state, chat_id, assignee_bot_id) {
+          Ok(Some(session)) => agent_session_id = session.id
+          Ok(None) => {
+            state.mutex.release()
+            task_io_error(
+              state,
+              sink,
+              request,
+              client_request_id,
+              task_conflict(
+                "recipient Bot has no active AgentSession; start an AgentSession for this Bot: " +
+                assignee_bot_id,
+              ),
+            )
+            return
           }
           Err(message) => {
             state.mutex.release()
@@ -3284,14 +3394,106 @@ if @contracts.task_status_is_terminal(task.status) {
             return
           }
           Ok(_) => {
-            // New Runs reference the Chat's current canonical AgentSession
-            // boundary. A Task created under an ended session still resolves
-            // to its Chat, while the Run's execution scope uses the active one.
-            match state.store.list_chat_agent_sessions(chat.id) {
-              Ok(sessions) => match bots_active_session_of(sessions) {
-                Some(session) => run_agent_session_id = session.id
-                None => ()
+            // ADR-0024 §1/§5: a Chat Task belongs to its assignee Bot. Use
+            // that Bot's own canonical active session boundary, and reject a
+            // stale Task whose assignee was removed even when another Bot
+            // keeps the Chat usable.
+            let participants = match state.store.list_chat_participants(chat.id) {
+              Ok(value) => value
+              Err(message) => {
+                state.mutex.release()
+                task_io_error(
+                  state,
+                  sink,
+                  request,
+                  client_request_id,
+                  task_invalid("cannot read chat participants: " + message),
+                )
+                return
               }
+            }
+            let active_bot_ids : Array[String] = []
+            for participant in participants {
+              if participant.role == @contracts.CHAT_PARTICIPANT_ROLE_BOT &&
+                participant.state == @contracts.PARTICIPANT_STATE_ACTIVE {
+                active_bot_ids.push(participant.bot_id)
+              }
+            }
+            let assignee_bot_id = if task.assignee_bot_id != "" {
+              task.assignee_bot_id
+            } else if active_bot_ids.length() == 1 {
+              active_bot_ids[0]
+            } else {
+              state.mutex.release()
+              task_io_error(
+                state,
+                sink,
+                request,
+                client_request_id,
+                task_conflict("task has no assignee Bot for multi-Bot Chat"),
+              )
+              return
+            }
+            if !active_bot_ids.contains(assignee_bot_id) {
+              state.mutex.release()
+              task_io_error(
+                state,
+                sink,
+                request,
+                client_request_id,
+                task_conflict(
+                  "task assignee Bot is not an active participant in this Chat: " +
+                  assignee_bot_id,
+                ),
+              )
+              return
+            }
+            let assignee_bot = match state.store.get_bot(assignee_bot_id) {
+              Ok(Some(value)) => value
+              Ok(None) => {
+                state.mutex.release()
+                task_io_error(
+                  state,
+                  sink,
+                  request,
+                  client_request_id,
+                  task_not_found("Bot not found: " + assignee_bot_id),
+                )
+                return
+              }
+              Err(message) => {
+                state.mutex.release()
+                task_io_error(
+                  state,
+                  sink,
+                  request,
+                  client_request_id,
+                  task_invalid("cannot read Bot: " + message),
+                )
+                return
+              }
+            }
+            if assignee_bot.state != @contracts.BOT_STATE_ACTIVE {
+              state.mutex.release()
+              task_io_error(
+                state,
+                sink,
+                request,
+                client_request_id,
+                task_conflict("task assignee Bot is not active: " + assignee_bot.state),
+              )
+              return
+            }
+            // A Task created under an ended session still resolves to its Chat;
+            // when the assignee has a current non-terminal session, the Run
+            // uses that boundary. Another Bot's session is never substituted.
+            match bots_active_session_for_bot_locked(
+              state,
+              chat.id,
+              assignee_bot_id,
+            ) {
+              Ok(Some(session)) => run_agent_session_id = session.id
+              Ok(None) => ()
               Err(message) => {
                 state.mutex.release()
                 task_io_error(

@@ -1194,7 +1194,7 @@ EVENTS_REVOKE="$(rpc events.list '{"since":0,"limit":3000}')"
 check_args "membership removal writes one correlated revocation trail and stops the runtime" \
   '([ .events[] | select(.correlation_id == $cid) | .type ]) ==
    ["project.member.removed","chat.agent_session.updated",
-    "chat.agent_session.ended","decision.requested"] and
+    "chat.agent_session.ended","chat.participant.removed","decision.requested"] and
    ([ .events[] | select(.correlation_id == $cid and .type == "project.member.removed") ][0].payload |
     (.project_id == $project and .bot_id == $bot and
      .reason == "owner revoke smoke" and .actor == "owner")) and
@@ -1203,6 +1203,10 @@ check_args "membership removal writes one correlated revocation trail and stops 
    ([ .events[] | select(.correlation_id == $cid and .type == "chat.agent_session.ended") ][0].payload |
     (.agent_session_id == $sid and .end_reason == "project_access_revoked" and
      (.ended_at | length) > 0)) and
+   ([ .events[] | select(.correlation_id == $cid and .type == "chat.participant.removed") ][0].payload |
+    (.chat_id == $chat and .bot_id == $bot and
+     .reason == "owner revoke smoke" and .active_session_ended == true and
+     .actor == "owner")) and
    ([ .events[] | select(.correlation_id == $cid and .type == "decision.requested") ][0].payload |
     (.kind == "project_access_revoked" and .status == "pending" and
      .project_id == $project and .bot_id == $bot and .chat_id == $chat and
@@ -1237,20 +1241,20 @@ check_args "the revoked Chat keeps its transcript and drops late output" \
 RSEND_DENIED="$(rpc chat.send "$(jq -cn --arg chat "$RCHAT_ID" \
   '{chat_id:$chat,text:"after revoke",actor:"owner"}')")"
 contains "chat.send after revocation is denied by the membership gate" \
-  'no active Project membership' "$RSEND_DENIED"
+  'Chat has no active Bot participant' "$RSEND_DENIED"
 contains "revoked chat.send reports Unauthorized" 'Unauthorized' "$RSEND_DENIED"
 RTASK_DENIED="$(rpc task.create "$(jq -cn --arg chat "$RCHAT_ID" \
   '{client_request_id:"cid_w4_revocation_task_denied",
     title:"Denied revoked task",goal:"Should not be created",
     status:"running",chat_id:$chat,accept_mode:"human"}')")"
 contains "task.create on a revoked Chat is denied" \
-  'no active Project membership' "$RTASK_DENIED"
+  'chat has no active Bot participant' "$RTASK_DENIED"
 contains "revoked task.create reports Conflict" 'Conflict' "$RTASK_DENIED"
 RRUN_DENIED="$(rpc run.create "$(jq -cn --arg task "$RTASK_ID" \
   '{client_request_id:"cid_w4_revocation_run_denied",
     task_id:$task,mode:"agent"}')")"
 contains "run.create on a revoked Chat Task is denied" \
-  'no active Project membership' "$RRUN_DENIED"
+  'Chat has no active Bot participant' "$RRUN_DENIED"
 contains "revoked run.create reports Conflict" 'Conflict' "$RRUN_DENIED"
 RSTART_DENIED="$(rpc chat.agent_session.start "$(jq -cn --arg chat "$RCHAT_ID" \
   --arg agent "$AGENT_ID" --arg ws "$WS_ID" --arg root "$WS_ROOT_RESOLVED" \

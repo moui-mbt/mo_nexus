@@ -109,6 +109,32 @@ pub fn nonterminal_agent_session_count(
 }
 
 ///|
+/// Non-terminal AgentSessions in a Chat owned by one Bot. ADR-0024 §2 allows
+/// at most one per `(chat_id, bot_id)` while different Bots may each keep one.
+pub fn nonterminal_agent_session_count_for_bot(
+  chat_id : String,
+  bot_id : String,
+  agents : Array[@contracts.AgentRecord],
+  sessions : Array[@contracts.AgentSession],
+) -> Int {
+  let mut count = 0
+  for session in sessions {
+    if session.chat_id != chat_id ||
+      !agent_session_is_nonterminal(session.state) {
+      continue
+    }
+    match find_agent(session.agent_id, agents) {
+      Some(agent) =>
+        if agent.bot_id == bot_id {
+          count = count + 1
+        }
+      None => ()
+    }
+  }
+  count
+}
+
+///|
 pub fn bot_has_nonterminal_agent_session(
   bot_id : String,
   agents : Array[@contracts.AgentRecord],
@@ -269,6 +295,7 @@ pub fn validate_agent_session_start(
   participants : Array[@contracts.ChatParticipant],
   memberships : Array[@contracts.ProjectMembership],
   existing_sessions : Array[@contracts.AgentSession],
+  agents : Array[@contracts.AgentRecord],
 ) -> Result[Unit, String] {
   if chat.state != @contracts.CHAT_STATE_ACTIVE {
     return Err("archived Chat is read-only; AgentSession cannot start")
@@ -276,8 +303,14 @@ pub fn validate_agent_session_start(
   if session.state != @contracts.AGENT_SESSION_STATE_STARTING {
     return Err("a new AgentSession must start in state=starting")
   }
-  if nonterminal_agent_session_count(chat.id, existing_sessions) > 0 {
-    return Err("V1 allows at most one non-terminal AgentSession per Chat")
+  let bot_active = nonterminal_agent_session_count_for_bot(
+    chat.id,
+    agent.bot_id,
+    agents,
+    existing_sessions,
+  )
+  if bot_active > 0 {
+    return Err("Chat allows at most one non-terminal AgentSession per Bot")
   }
   validate_agent_session_scope(
     chat,
@@ -289,9 +322,10 @@ pub fn validate_agent_session_start(
 }
 
 ///|
-/// Full V1 Chat invariant check: exactly one active Bot participant, at most
-/// one non-terminal AgentSession, project access for every active participant,
-/// and no Agent-as-participant relation.
+/// Full Chat invariant check (ADR-0024 §2): at least one active Bot participant
+/// (or an owner-blocked Chat whose participants are all removed), at most one
+/// non-terminal AgentSession per `(chat_id, bot_id)`, project access for every
+/// active participant, and no Agent-as-participant relation.
 pub fn validate_v1_chat(
   chat : @contracts.ChatRecord,
   participants : Array[@contracts.ChatParticipant],
@@ -300,32 +334,47 @@ pub fn validate_v1_chat(
   memberships : Array[@contracts.ProjectMembership],
 ) -> Result[Unit, String] {
   let mut active_participants = 0
+  let mut total_participants = 0
+  let mut removed_participants = 0
+  let seen_participant_bot_ids : Array[String] = []
   for participant in participants {
     if participant.chat_id != chat.id {
       continue
     }
+    total_participants = total_participants + 1
     match validate_chat_participant_identity(participant) {
       Ok(_) => ()
       Err(reason) => return Err(reason)
     }
+    if seen_participant_bot_ids.contains(participant.bot_id) {
+      return Err(
+        "Chat allows at most one participant relation per Bot: " +
+        participant.bot_id,
+      )
+    }
+    seen_participant_bot_ids.push(participant.bot_id)
     if participant.state == @contracts.PARTICIPANT_STATE_ACTIVE {
       active_participants = active_participants + 1
+    } else if participant.state == @contracts.PARTICIPANT_STATE_REMOVED {
+      removed_participants = removed_participants + 1
     }
   }
-  if active_participants != 1 {
-    return Err("V1 requires exactly one active Bot participant per Chat")
+  // A Chat whose only participants were removed by membership revocation is
+  // the explicit owner-blocked state pending a Decision (ADR-0024 §5). Every
+  // other Chat must keep at least one active Bot participant.
+  if total_participants == 0 ||
+    (active_participants == 0 && removed_participants < total_participants) {
+    return Err("Chat requires at least one active Bot participant")
   }
   match validate_project_chat_participants(chat, participants, memberships) {
     Ok(_) => ()
     Err(reason) => return Err(reason)
   }
   let nonterminal = nonterminal_agent_session_count(chat.id, sessions)
-  if nonterminal > 1 {
-    return Err("V1 allows at most one non-terminal AgentSession per Chat")
-  }
   if chat.state == @contracts.CHAT_STATE_ARCHIVED && nonterminal > 0 {
     return Err("archived Chat cannot have an active AgentSession")
   }
+  let seen_bot_ids : Array[String] = []
   for session in sessions {
     if session.chat_id != chat.id ||
       !agent_session_is_nonterminal(session.state) {
@@ -335,6 +384,10 @@ pub fn validate_v1_chat(
       Some(found) => found
       None => return Err("AgentSession references an unknown Agent")
     }
+    if seen_bot_ids.contains(agent.bot_id) {
+      return Err("Chat allows at most one non-terminal AgentSession per Bot")
+    }
+    seen_bot_ids.push(agent.bot_id)
     match validate_agent_session_scope(
       chat,
       agent,

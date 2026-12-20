@@ -101,6 +101,10 @@ async fn handle_bots_rpc(
       handle_chat_get(state, sink, request, client_request_id)
     @contracts.METHOD_CHAT_CREATE =>
       handle_chat_create(state, sink, request, client_request_id)
+    @contracts.METHOD_CHAT_PARTICIPANT_ADD =>
+      handle_chat_participant_add(state, sink, request, client_request_id)
+    @contracts.METHOD_CHAT_PARTICIPANT_REMOVE =>
+      handle_chat_participant_remove(state, sink, request, client_request_id)
     @contracts.METHOD_CHAT_AGENT_SESSION_START =>
       handle_chat_agent_session_start(state, sink, request, client_request_id)
     @contracts.METHOD_CHAT_AGENT_SESSION_END =>
@@ -216,11 +220,24 @@ fn bots_record_assistant_message_locked(
       if chat.state != @contracts.CHAT_STATE_ACTIVE {
         return None
       }
+      let agent = match state.store.get_agent(session.agent_id) {
+        Ok(Some(value)) => value
+        _ => return None
+      }
+      let participants = match state.store.list_chat_participants(chat.id) {
+        Ok(value) => value
+        _ => return None
+      }
+      // ADR-0024 §1/§5: an owner may only project assistant output while its
+      // Bot is still an active participant with active Project membership.
+      if !@bots.chat_has_active_bot_participant(
+        chat.id,
+        agent.bot_id,
+        participants,
+      ) {
+        return None
+      }
       if chat.project_id != "" {
-        let agent = match state.store.get_agent(session.agent_id) {
-          Ok(Some(value)) => value
-          _ => return None
-        }
         let memberships = match state.store.list_project_memberships(chat.project_id) {
           Ok(value) => value
           _ => return None
@@ -282,6 +299,36 @@ fn bots_active_session_of(
     }
   }
   found
+}
+
+///|
+/// The non-terminal AgentSession owned by one Bot in a Chat, if any. Caller
+/// holds `state.mutex`. ADR-0024 §1/§2 routes and starts per `(chat, bot)` so a
+/// session of another Bot never blocks or receives this Bot's turn.
+fn bots_active_session_for_bot_locked(
+  state : HostState,
+  chat_id : String,
+  bot_id : String,
+) -> Result[@contracts.AgentSession?, String] {
+  let sessions = match state.store.list_chat_agent_sessions(chat_id) {
+    Ok(value) => value
+    Err(message) => return Err(message)
+  }
+  let mut found : @contracts.AgentSession? = None
+  for session in sessions {
+    if !@bots.agent_session_is_nonterminal(session.state) {
+      continue
+    }
+    match state.store.get_agent(session.agent_id) {
+      Ok(Some(agent)) =>
+        if agent.bot_id == bot_id {
+          found = Some(session)
+        }
+      Ok(None) => ()
+      Err(message) => return Err(message)
+    }
+  }
+  Ok(found)
 }
 
 ///|
@@ -446,7 +493,20 @@ fn HostState::chat_detail_locked(
     Ok(value) => value
     Err(message) => return Err(message)
   }
-  let active = bots_active_session_of(sessions)
+  // Legacy single-session fields stay compatible for one active session; a
+  // multi-Bot Chat exposes each Bot's session in participant_states and leaves
+  // the legacy active field empty (ADR-0024 §3).
+  let active_sessions : Array[@contracts.AgentSession] = []
+  for session in sessions {
+    if @bots.agent_session_is_nonterminal(session.state) {
+      active_sessions.push(session)
+    }
+  }
+  let active = if active_sessions.length() == 1 {
+    Some(active_sessions[0])
+  } else {
+    None
+  }
   let latest = bots_latest_session_of(sessions)
   // Keep the bound Agent visible after a terminal session (revocation, archive
   // or normal end) so the Chat still names its Agent in read-only and Decision
@@ -467,6 +527,52 @@ fn HostState::chat_detail_locked(
       }
     None => None
   }
+  let participant_states : Array[@contracts.ChatParticipantState] = []
+  for participant in participants {
+    let mut active_for_bot : @contracts.AgentSession? = None
+    let mut latest_for_bot : @contracts.AgentSession? = None
+    for session in sessions {
+      let session_agent = match self.store.get_agent(session.agent_id) {
+        Ok(Some(value)) => Some(value)
+        Ok(None) => None
+        Err(message) => return Err(message)
+      }
+      match session_agent {
+        Some(session_agent) =>
+          if session_agent.bot_id == participant.bot_id {
+            latest_for_bot = Some(session)
+            if @bots.agent_session_is_nonterminal(session.state) {
+              active_for_bot = Some(session)
+            }
+          }
+        None => ()
+      }
+    }
+    let bound_for_bot = match active_for_bot {
+      Some(session) => Some(session)
+      None =>
+        match latest_for_bot {
+          Some(session) => Some(session)
+          None => None
+        }
+    }
+    let agent_for_bot = match bound_for_bot {
+      Some(session) =>
+        match self.store.get_agent(session.agent_id) {
+          Ok(value) => value
+          Err(message) => return Err(message)
+        }
+      None => None
+    }
+    participant_states.push(
+      @contracts.ChatParticipantState::new(
+        participant~,
+        active_agent_session=active_for_bot,
+        latest_agent_session=latest_for_bot,
+        agent=agent_for_bot,
+      ),
+    )
+  }
   Ok(
     @contracts.ChatDetail::new(
       chat~,
@@ -474,6 +580,7 @@ fn HostState::chat_detail_locked(
       active_agent_session=active,
       agent~,
       latest_agent_session=latest,
+      participant_states~,
     ),
   )
 }
@@ -486,36 +593,36 @@ fn bots_chat_project_access_locked(
   state : HostState,
   chat : @contracts.ChatRecord,
 ) -> Result[Unit, String] {
-  if chat.project_id == "" {
-    return Ok(())
-  }
   let participants = match state.store.list_chat_participants(chat.id) {
     Ok(value) => value
     Err(message) => return Err(message)
   }
-  let mut active_bot_id = ""
+  let active_bot_ids : Array[String] = []
   for participant in participants {
-    if active_bot_id == "" &&
-      participant.role == @contracts.CHAT_PARTICIPANT_ROLE_BOT &&
+    if participant.role == @contracts.CHAT_PARTICIPANT_ROLE_BOT &&
       participant.state == @contracts.PARTICIPANT_STATE_ACTIVE {
-      active_bot_id = participant.bot_id
+      active_bot_ids.push(participant.bot_id)
     }
   }
-  if active_bot_id == "" {
+  if active_bot_ids.length() == 0 {
     return Err("Chat has no active Bot participant")
+  }
+  if chat.project_id == "" {
+    return Ok(())
   }
   let memberships = match state.store.list_project_memberships(chat.project_id) {
     Ok(value) => value
     Err(message) => return Err(message)
   }
-  if !@bots.project_membership_active(
-    chat.project_id,
-    active_bot_id,
-    memberships,
-  ) {
-    return Err(
-      "Chat Bot has no active Project membership: " + chat.project_id,
-    )
+  // ADR-0024 §2: every active participant in a Project Chat must still hold
+  // active Project membership. A revoked Bot is removed from participants by
+  // convergence, so a remaining participant keeps the Chat usable.
+  for bot_id in active_bot_ids {
+    if !@bots.project_membership_active(chat.project_id, bot_id, memberships) {
+      return Err(
+        "Chat Bot has no active Project membership: " + bot_id,
+      )
+    }
   }
   Ok(())
 }
@@ -1237,6 +1344,234 @@ async fn handle_chat_create(
 }
 
 ///|
+/// ADR-0024 §3 `chat.participant.add`. Adds one active Bot participant to an
+/// active Chat without changing the Chat id/record/transcript. Adding an
+/// already-active participant is an idempotent no-op with no event or audit.
+async fn handle_chat_participant_add(
+  state : HostState,
+  sink : Sink,
+  request : @contracts.RpcRequest,
+  client_request_id : String,
+) -> Unit {
+  let chat_id = match @contracts.chat_id_param(request.params) {
+    Ok(value) => value
+    Err(message) => {
+      bots_param_error(state, sink, request, client_request_id, message)
+      return
+    }
+  }
+  let bot_id = match @contracts.bot_id_param(request.params) {
+    Ok(value) => value
+    Err(message) => {
+      bots_param_error(state, sink, request, client_request_id, message)
+      return
+    }
+  }
+  let actor = @contracts.bot_actor_param(request.params)
+  let now = @contracts.format_rfc3339(@async.now())
+  state.mutex.acquire()
+  let before = bots_last_seq_or_zero(state)
+  let added = state.store.add_chat_participant(chat_id, bot_id, actor, now)
+  state.sync_bots_events_after(before)
+  let detail : Result[@contracts.ChatDetail, String] = match added {
+    Ok(_) =>
+      match state.store.get_chat(chat_id) {
+        Ok(Some(chat)) => state.chat_detail_locked(chat)
+        Ok(None) => Err("Chat not found: " + chat_id)
+        Err(message) => Err(message)
+      }
+    Err(message) => Err(message)
+  }
+  state.mutex.release()
+  match added {
+    Ok(outcome) =>
+      match detail {
+        Ok(value) => {
+          if outcome.changed {
+            let project_label = if value.chat.project_id == "" {
+              "not_project_scoped"
+            } else {
+              value.chat.project_id
+            }
+            audit(
+              state,
+              "chat.participant.add",
+              actor,
+              "chat/" + chat_id,
+              "added",
+              target=bot_id,
+              policy="participant",
+              detail="Chat: " +
+              chat_id +
+              "\nBot: " +
+              bot_id +
+              "\nProject: " +
+              project_label,
+            )
+          }
+          send_machine_result(
+            state,
+            sink,
+            request,
+            client_request_id,
+            @contracts.chat_result(value),
+          )
+        }
+        Err(message) =>
+          bots_domain_error(state, sink, request, client_request_id, message)
+      }
+    Err(message) =>
+      bots_domain_error(state, sink, request, client_request_id, message)
+  }
+}
+
+///|
+/// ADR-0024 §3 `chat.participant.remove`. Ends the removed Bot's non-terminal
+/// AgentSession with `end_reason=participant_removed`, expires its pending
+/// decisions, stops its live runtime, appends `chat.participant.removed` and
+/// leaves every other Bot's participant/session untouched. Removing the last
+/// active participant is refused.
+async fn handle_chat_participant_remove(
+  state : HostState,
+  sink : Sink,
+  request : @contracts.RpcRequest,
+  client_request_id : String,
+) -> Unit {
+  let chat_id = match @contracts.chat_id_param(request.params) {
+    Ok(value) => value
+    Err(message) => {
+      bots_param_error(state, sink, request, client_request_id, message)
+      return
+    }
+  }
+  let bot_id = match @contracts.bot_id_param(request.params) {
+    Ok(value) => value
+    Err(message) => {
+      bots_param_error(state, sink, request, client_request_id, message)
+      return
+    }
+  }
+  let reason = @contracts.chat_participant_reason_param(request.params)
+  let actor = @contracts.bot_actor_param(request.params)
+  let now = @contracts.format_rfc3339(@async.now())
+  state.mutex.acquire()
+  let before = bots_last_seq_or_zero(state)
+  let removed = state.store.remove_chat_participant(
+    chat_id,
+    bot_id,
+    reason,
+    actor,
+    now,
+    client_request_id=client_request_id,
+  )
+  state.sync_bots_events_after(before)
+  let mut runtime_id = ""
+  match removed {
+    Ok(outcome) =>
+      match outcome.ended_session {
+        Some(session) => {
+          expire_agent_session_decisions_locked(
+            state,
+            session.runtime_session_id,
+            session.id,
+            session.chat_id,
+            now,
+            "participant removed before the decision was answered",
+          )
+          if session.runtime_session_id != "" &&
+            state.agent_sessions.contains(session.runtime_session_id) {
+            runtime_id = session.runtime_session_id
+          }
+        }
+        None => ()
+      }
+    Err(_) => ()
+  }
+  let detail : Result[@contracts.ChatDetail, String] = match removed {
+    Ok(_) =>
+      match state.store.get_chat(chat_id) {
+        Ok(Some(chat)) => state.chat_detail_locked(chat)
+        Ok(None) => Err("Chat not found: " + chat_id)
+        Err(message) => Err(message)
+      }
+    Err(message) => Err(message)
+  }
+  state.mutex.release()
+  match removed {
+    Ok(outcome) => {
+      let mut stop_error = ""
+      if runtime_id != "" {
+        match bot_runtime_stop(state, runtime_id) {
+          Ok(_) => ()
+          Err(message) => {
+            stop_error = message
+            state.mutex.acquire()
+            let fallback = state.agent_sessions.get(runtime_id)
+            state.mutex.release()
+            match fallback {
+              Some(runtime) =>
+                finalize_agent_session(
+                  state,
+                  runtime,
+                  @contracts.AGENT_STOP_CANCELLED,
+                  "stopped after participant removed",
+                )
+              None => ()
+            }
+          }
+        }
+      }
+      let ended_id = match outcome.ended_session {
+        Some(session) => session.id
+        None => ""
+      }
+      let detail_lines : Array[String] = [
+        "Chat: " + chat_id,
+        "Bot: " + bot_id,
+        "Reason: " +
+        (if reason.trim() == "" {
+          "participant removed"
+        } else {
+          reason
+        }),
+        "ended AgentSession: " + (if ended_id == "" { "none" } else { ended_id }),
+      ]
+      if stop_error != "" {
+        detail_lines.push("runtime stop error: " + stop_error)
+      }
+      audit(
+        state,
+        "chat.participant.remove",
+        actor,
+        "chat/" + chat_id,
+        if stop_error == "" {
+          "removed"
+        } else {
+          "removed_with_runtime_stop_error"
+        },
+        target=bot_id,
+        policy="participant",
+        detail=detail_lines.join("\n"),
+      )
+      match detail {
+        Ok(value) =>
+          send_machine_result(
+            state,
+            sink,
+            request,
+            client_request_id,
+            @contracts.chat_result(value),
+          )
+        Err(message) =>
+          bots_domain_error(state, sink, request, client_request_id, message)
+      }
+    }
+    Err(message) =>
+      bots_domain_error(state, sink, request, client_request_id, message)
+  }
+}
+
+///|
 fn bots_permission_snapshot(
   bot : @contracts.BotRecord,
   agent : @contracts.AgentRecord,
@@ -1542,19 +1877,15 @@ async fn handle_chat_agent_session_start(
     )
     return
   }
-  let existing_sessions = match state.store.list_chat_agent_sessions(chat.id) {
-    Ok(value) => value
+  // ADR-0024 §2/§3: only this Agent's Bot is blocked by its own non-terminal
+  // session; a different Bot's active session in the same Chat is allowed.
+  match bots_active_session_for_bot_locked(state, chat.id, bot.id) {
     Err(message) => {
       state.mutex.release()
       bots_domain_error(state, sink, request, client_request_id, message)
       return
     }
-  }
-  // Switching the Agent is allowed once the previous session is terminal.
-  // A still-active session must be stopped first so two runtimes never write
-  // to the same Chat at once.
-  match bots_active_session_of(existing_sessions) {
-    Some(previous) =>
+    Ok(Some(previous)) =>
       if previous.agent_id != agent_id {
         state.mutex.release()
         send_machine_error(
@@ -1569,7 +1900,7 @@ async fn handle_chat_agent_session_start(
         )
         return
       }
-    None => ()
+    Ok(None) => ()
   }
   let workspace = match state.store.get_workspace(workspace_id) {
     Ok(Some(value)) => value
@@ -1748,9 +2079,22 @@ async fn handle_chat_agent_session_start(
       return
     }
   }
-  let handoff_from = match bots_latest_session_of(existing_sessions) {
-    Some(value) => value.id
-    None => ""
+  // Continuation metadata follows the same Bot only (ADR-0024 §1): a new
+  // session of Bot B never references Bot A's session as its handoff source.
+  let mut handoff_from = ""
+  for candidate in existing_sessions {
+    match state.store.get_agent(candidate.agent_id) {
+      Ok(Some(candidate_agent)) =>
+        if candidate_agent.bot_id == bot.id {
+          handoff_from = candidate.id
+        }
+      Ok(None) => ()
+      Err(message) => {
+        state.mutex.release()
+        bots_domain_error(state, sink, request, client_request_id, message)
+        return
+      }
+    }
   }
   let session = @contracts.AgentSession::new(
     id=bots_new_session_id(now_ms),
@@ -2100,60 +2444,6 @@ async fn handle_chat_agent_switch(
     }
     None => ()
   }
-  let from_session = match bots_active_session_of(existing_sessions) {
-    Some(value) => value
-    None => {
-      state.mutex.release()
-      send_machine_error(
-        state,
-        sink,
-        request,
-        client_request_id,
-        @contracts.bots_error(
-          @contracts.BOTS_ERR_CONFLICT,
-          "Chat has no active AgentSession to switch",
-        ),
-      )
-      return
-    }
-  }
-  if from_session.state != @contracts.AGENT_SESSION_STATE_ACTIVE &&
-    from_session.state != @contracts.AGENT_SESSION_STATE_WAITING {
-    state.mutex.release()
-    send_machine_error(
-      state,
-      sink,
-      request,
-      client_request_id,
-      @contracts.bots_error(
-        @contracts.BOTS_ERR_CONFLICT,
-        "AgentSession is not active: " + from_session.state,
-      ),
-    )
-    return
-  }
-  let from_agent = match state.store.get_agent(from_session.agent_id) {
-    Ok(Some(value)) => value
-    Ok(None) => {
-      state.mutex.release()
-      send_machine_error(
-        state,
-        sink,
-        request,
-        client_request_id,
-        @contracts.bots_error(
-          @contracts.BOTS_ERR_NOT_FOUND,
-          "Agent not found: " + from_session.agent_id,
-        ),
-      )
-      return
-    }
-    Err(message) => {
-      state.mutex.release()
-      bots_domain_error(state, sink, request, client_request_id, message)
-      return
-    }
-  }
   let target_agent = match state.store.get_agent(agent_id) {
     Ok(Some(value)) => value
     Ok(None) => {
@@ -2211,6 +2501,86 @@ async fn handle_chat_agent_switch(
       ),
     )
     return
+  }
+  // ADR-0024 §3: switch only within the target Agent's Bot. Select that Bot's
+  // own non-terminal session; a session of another Bot never becomes the
+  // switch source and cannot be hijacked to start this Bot's Agent.
+  let mut session_for_bot : @contracts.AgentSession? = None
+  let mut other_bot_active = false
+  for candidate in existing_sessions {
+    if !@bots.agent_session_is_nonterminal(candidate.state) {
+      continue
+    }
+    match state.store.get_agent(candidate.agent_id) {
+      Ok(Some(candidate_agent)) =>
+        if candidate_agent.bot_id == bot.id {
+          session_for_bot = Some(candidate)
+        } else {
+          other_bot_active = true
+        }
+      Ok(None) => ()
+      Err(message) => {
+        state.mutex.release()
+        bots_domain_error(state, sink, request, client_request_id, message)
+        return
+      }
+    }
+  }
+  let from_session = match session_for_bot {
+    Some(value) => value
+    None => {
+      state.mutex.release()
+      let message = if other_bot_active {
+        "target Agent belongs to a different Bot than the current Agent"
+      } else {
+        "Chat has no active AgentSession to switch"
+      }
+      send_machine_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        @contracts.bots_error(@contracts.BOTS_ERR_CONFLICT, message),
+      )
+      return
+    }
+  }
+  if from_session.state != @contracts.AGENT_SESSION_STATE_ACTIVE &&
+    from_session.state != @contracts.AGENT_SESSION_STATE_WAITING {
+    state.mutex.release()
+    send_machine_error(
+      state,
+      sink,
+      request,
+      client_request_id,
+      @contracts.bots_error(
+        @contracts.BOTS_ERR_CONFLICT,
+        "AgentSession is not active: " + from_session.state,
+      ),
+    )
+    return
+  }
+  let from_agent = match state.store.get_agent(from_session.agent_id) {
+    Ok(Some(value)) => value
+    Ok(None) => {
+      state.mutex.release()
+      send_machine_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        @contracts.bots_error(
+          @contracts.BOTS_ERR_NOT_FOUND,
+          "Agent not found: " + from_session.agent_id,
+        ),
+      )
+      return
+    }
+    Err(message) => {
+      state.mutex.release()
+      bots_domain_error(state, sink, request, client_request_id, message)
+      return
+    }
   }
   if from_agent.bot_id != bot.id {
     state.mutex.release()
@@ -2480,12 +2850,13 @@ async fn handle_chat_agent_switch(
       return
     }
   }
-  let still_active = match bots_active_session_of(sessions_now) {
-    Some(session) =>
-      session.id == from_session.id &&
-      (session.state == @contracts.AGENT_SESSION_STATE_ACTIVE ||
-        session.state == @contracts.AGENT_SESSION_STATE_WAITING)
-    None => false
+  let mut still_active = false
+  for candidate in sessions_now {
+    if candidate.id == from_session.id &&
+      (candidate.state == @contracts.AGENT_SESSION_STATE_ACTIVE ||
+        candidate.state == @contracts.AGENT_SESSION_STATE_WAITING) {
+      still_active = true
+    }
   }
   if !still_active {
     state.mutex.release()
@@ -3000,6 +3371,9 @@ async fn handle_chat_send(
     return
   }
   let actor = @contracts.bot_actor_param(request.params)
+  let recipient_requested = @contracts.chat_recipient_bot_id_param(
+    request.params,
+  )
   let now_ms = @async.now()
   let now = @contracts.format_rfc3339(now_ms)
   state.mutex.acquire()
@@ -3033,6 +3407,8 @@ async fn handle_chat_send(
     )
     return
   }
+  // Gate project membership for every active participant and reject blocked
+  // Chats before routing a turn (ADR-0024 §1/§5).
   match bots_chat_project_access_locked(state, chat) {
     Err(message) => {
       state.mutex.release()
@@ -3047,7 +3423,7 @@ async fn handle_chat_send(
     }
     Ok(_) => ()
   }
-  let sessions = match state.store.list_chat_agent_sessions(chat.id) {
+  let participants = match state.store.list_chat_participants(chat.id) {
     Ok(value) => value
     Err(message) => {
       state.mutex.release()
@@ -3055,7 +3431,126 @@ async fn handle_chat_send(
       return
     }
   }
-  let session = match bots_active_session_of(sessions) {
+  let active_bot_ids : Array[String] = []
+  for participant in participants {
+    if participant.role == @contracts.CHAT_PARTICIPANT_ROLE_BOT &&
+      participant.state == @contracts.PARTICIPANT_STATE_ACTIVE {
+      active_bot_ids.push(participant.bot_id)
+    }
+  }
+  if active_bot_ids.length() == 0 {
+    state.mutex.release()
+    send_machine_error(
+      state,
+      sink,
+      request,
+      client_request_id,
+      @contracts.bots_error(
+        @contracts.BOTS_ERR_CONFLICT,
+        "Chat has no active Bot participant",
+      ),
+    )
+    return
+  }
+  // ADR-0024 §1 recipient resolution: single-Bot default keeps legacy callers
+  // working; multi-Bot requires explicit recipient_bot_id; Agent ids are never
+  // valid recipients and an inactive Bot is rejected without fallback.
+  let recipient_bot_id = if recipient_requested != "" {
+    if @contracts.is_agent_id(recipient_requested) ||
+      @contracts.is_legacy_agent_id(recipient_requested) ||
+      !@contracts.is_bot_id(recipient_requested) {
+      state.mutex.release()
+      send_machine_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        @contracts.bots_error(
+          @contracts.BOTS_ERR_CONFLICT,
+          "recipient_bot_id is invalid: must be a canonical Bot id, not an Agent id: " +
+          recipient_requested,
+        ),
+      )
+      return
+    }
+    if !active_bot_ids.contains(recipient_requested) {
+      state.mutex.release()
+      send_machine_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        @contracts.bots_error(
+          @contracts.BOTS_ERR_CONFLICT,
+          "recipient_bot_id is not an active Bot participant in this Chat: " +
+          recipient_requested,
+        ),
+      )
+      return
+    }
+    recipient_requested
+  } else if active_bot_ids.length() == 1 {
+    active_bot_ids[0]
+  } else {
+    state.mutex.release()
+    send_machine_error(
+      state,
+      sink,
+      request,
+      client_request_id,
+      @contracts.bots_error(
+        @contracts.BOTS_ERR_CONFLICT,
+        "recipient_bot_id is required for multi-Bot Chat",
+      ),
+    )
+    return
+  }
+  let recipient_bot = match state.store.get_bot(recipient_bot_id) {
+    Ok(Some(value)) => value
+    Ok(None) => {
+      state.mutex.release()
+      send_machine_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        @contracts.bots_error(
+          @contracts.BOTS_ERR_NOT_FOUND,
+          "Bot not found: " + recipient_bot_id,
+        ),
+      )
+      return
+    }
+    Err(message) => {
+      state.mutex.release()
+      bots_domain_error(state, sink, request, client_request_id, message)
+      return
+    }
+  }
+  if recipient_bot.state != @contracts.BOT_STATE_ACTIVE {
+    state.mutex.release()
+    send_machine_error(
+      state,
+      sink,
+      request,
+      client_request_id,
+      @contracts.bots_error(
+        @contracts.BOTS_ERR_CONFLICT,
+        "Bot is not active: " + recipient_bot.state,
+      ),
+    )
+    return
+  }
+  let session_for_bot = match
+    bots_active_session_for_bot_locked(state, chat.id, recipient_bot_id) {
+    Ok(value) => value
+    Err(message) => {
+      state.mutex.release()
+      bots_domain_error(state, sink, request, client_request_id, message)
+      return
+    }
+  }
+  let session = match session_for_bot {
     Some(value) => value
     None => {
       state.mutex.release()
@@ -3066,7 +3561,8 @@ async fn handle_chat_send(
         client_request_id,
         @contracts.bots_error(
           @contracts.BOTS_ERR_CONFLICT,
-          "Chat has no active AgentSession",
+          "recipient Bot has no active AgentSession; start an AgentSession for this Bot: " +
+          recipient_bot_id,
         ),
       )
       return
@@ -3081,7 +3577,9 @@ async fn handle_chat_send(
       client_request_id,
       @contracts.bots_error(
         @contracts.BOTS_ERR_CONFLICT,
-        "AgentSession is not active: " + session.state,
+        "recipient Bot AgentSession is not active: " +
+        session.state +
+        "; start the session again",
       ),
     )
     return
@@ -3108,29 +3606,7 @@ async fn handle_chat_send(
       return
     }
   }
-  let bot = match state.store.get_bot(agent.bot_id) {
-    Ok(Some(value)) => value
-    Ok(None) => {
-      state.mutex.release()
-      send_machine_error(
-        state,
-        sink,
-        request,
-        client_request_id,
-        @contracts.bots_error(
-          @contracts.BOTS_ERR_NOT_FOUND,
-          "Bot not found: " + agent.bot_id,
-        ),
-      )
-      return
-    }
-    Err(message) => {
-      state.mutex.release()
-      bots_domain_error(state, sink, request, client_request_id, message)
-      return
-    }
-  }
-  if bot.state != @contracts.BOT_STATE_ACTIVE {
+  if agent.bot_id != recipient_bot_id {
     state.mutex.release()
     send_machine_error(
       state,
@@ -3139,7 +3615,7 @@ async fn handle_chat_send(
       client_request_id,
       @contracts.bots_error(
         @contracts.BOTS_ERR_CONFLICT,
-        "Bot is not active: " + bot.state,
+        "recipient Bot AgentSession belongs to a different Bot",
       ),
     )
     return
@@ -3161,7 +3637,9 @@ async fn handle_chat_send(
   }
   // Build the first-send continuation context before appending the current
   // message, so a history read failure leaves no partial send and cannot burn
-  // the one-time injection marker.
+  // the one-time injection marker. The shared Chat transcript is injected
+  // only into the recipient Bot's session; other sessions/contexts stay
+  // isolated (ADR-0024 §1).
   let handoff = match
     load_chat_handoff_messages(state, chat.id) {
     Ok(history) => chat_handoff_prefix(history)
@@ -3180,6 +3658,7 @@ async fn handle_chat_send(
     digest=@contracts.chat_message_digest(text, ""),
     actor~,
     created_at=now,
+    recipient_bot_id~,
   )
   let before = bots_last_seq_or_zero(state)
   let appended = state.store.append_chat_message(message, now)
@@ -3202,14 +3681,36 @@ async fn handle_chat_send(
       }
       state.mutex.release()
       match bot_runtime_send(state, session.runtime_session_id, runtime_text) {
-        Ok(_) =>
+        Ok(_) => {
+          audit(
+            state,
+            "chat.send",
+            actor,
+            "chat/" + chat.id,
+            "sent",
+            target=recipient_bot_id,
+            policy="chat",
+            detail="Chat: " +
+            chat.id +
+            "\nrecipient Bot: " +
+            recipient_bot_id +
+            "\nAgentSession: " +
+            session.id +
+            "\nruntime Session: " +
+            session.runtime_session_id,
+          )
           send_machine_result(
             state,
             sink,
             request,
             client_request_id,
-            @contracts.chat_send_result(record, session),
+            @contracts.chat_send_result(
+              record,
+              session,
+              routed_bot_id=recipient_bot_id,
+            ),
           )
+        }
         Err(error) =>
           send_machine_error(
             state,
@@ -3227,7 +3728,6 @@ async fn handle_chat_send(
   }
 }
 
-///|
 async fn handle_chat_read(
   state : HostState,
   sink : Sink,
@@ -3242,6 +3742,7 @@ async fn handle_chat_read(
     }
   }
   let requested = @contracts.chat_cursor_param(request.params)
+  let requested_session_id = @contracts.chat_session_id_param(request.params)
   state.mutex.acquire()
   let chat = match state.store.get_chat(chat_id) {
     Ok(Some(value)) => value
@@ -3270,14 +3771,29 @@ async fn handle_chat_read(
       return
     }
   }
-  let session = match bots_active_session_of(sessions) {
-    Some(value) => Some(value)
-    None => bots_latest_session_of(sessions)
+  let session = if requested_session_id != "" {
+    let mut found : @contracts.AgentSession? = None
+    for candidate in sessions {
+      if candidate.id == requested_session_id {
+        found = Some(candidate)
+      }
+    }
+    found
+  } else {
+    match bots_active_session_of(sessions) {
+      Some(value) => Some(value)
+      None => bots_latest_session_of(sessions)
+    }
   }
   let current = match session {
     Some(value) => value
     None => {
       state.mutex.release()
+      let message = if requested_session_id != "" {
+        "Chat AgentSession not found: " + requested_session_id
+      } else {
+        "Chat has no AgentSession"
+      }
       send_machine_error(
         state,
         sink,
@@ -3285,7 +3801,7 @@ async fn handle_chat_read(
         client_request_id,
         @contracts.bots_error(
           @contracts.BOTS_ERR_NOT_FOUND,
-          "Chat has no AgentSession",
+          message,
         ),
       )
       return
@@ -3437,6 +3953,21 @@ async fn handle_chat_stop(
     }
     found
   } else {
+    let nonterminal_count = @bots.nonterminal_agent_session_count(chat.id, sessions)
+    if nonterminal_count > 1 {
+      state.mutex.release()
+      send_machine_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        @contracts.bots_error(
+          @contracts.BOTS_ERR_CONFLICT,
+          "session_id is required when the Chat has multiple active AgentSessions",
+        ),
+      )
+      return
+    }
     match bots_active_session_of(sessions) {
       Some(value) => Some(value)
       None => bots_latest_session_of(sessions)

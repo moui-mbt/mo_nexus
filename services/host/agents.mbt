@@ -3113,6 +3113,114 @@ fn approval_stale_reason_locked(
 }
 
 ///|
+///|
+/// ADR-0024 §4 `add_participant` convergence. Caller holds `state.mutex`.
+/// Resolve the authorized target participant (explicit `target_bot_id` or the
+/// unique other active authorized participant when omitted), add it when it is
+/// not already active, and remove a still-active revoked participant. Returns
+/// `(routed_bot_id, target_participant_added)`. Any validation error leaves the
+/// Decision pending for the owner to retry with an authorized target.
+fn project_access_add_participant_locked(
+  state : HostState,
+  record : @contracts.DecisionRecord,
+  decision_id : String,
+  target_requested : String,
+  actor : String,
+  timestamp : String,
+) -> Result[(String, Bool), String] {
+  if record.project_id == "" || record.chat_id == "" || record.bot_id == "" {
+    return Err("project access Decision is missing Project/Chat/Bot scope")
+  }
+  let chat = match state.store.get_chat(record.chat_id) {
+    Ok(Some(value)) => value
+    Ok(None) => return Err("Chat not found: " + record.chat_id)
+    Err(message) => return Err(message)
+  }
+  if chat.state != @contracts.CHAT_STATE_ACTIVE {
+    return Err("Chat is archived; add_participant requires an active Chat")
+  }
+  let participants = match state.store.list_chat_participants(chat.id) {
+    Ok(value) => value
+    Err(message) => return Err(message)
+  }
+  let memberships = match state.store.list_project_memberships(record.project_id) {
+    Ok(value) => value
+    Err(message) => return Err(message)
+  }
+  let other_active_ids : Array[String] = []
+  let mut revoked_participant_active = false
+  for participant in participants {
+    if participant.role != @contracts.CHAT_PARTICIPANT_ROLE_BOT ||
+      participant.state != @contracts.PARTICIPANT_STATE_ACTIVE {
+      continue
+    }
+    if participant.bot_id == record.bot_id {
+      revoked_participant_active = true
+    } else {
+      other_active_ids.push(participant.bot_id)
+    }
+  }
+  let mut target = ""
+  if target_requested != "" {
+    if @contracts.is_agent_id(target_requested) ||
+      @contracts.is_legacy_agent_id(target_requested) ||
+      !@contracts.is_bot_id(target_requested) {
+      return Err("target_bot_id is invalid: must be a canonical Bot id, not an Agent id: " +
+        target_requested)
+    }
+    if target_requested == record.bot_id {
+      return Err("target_bot_id must be a different Bot than the revoked Bot")
+    }
+    target = target_requested
+  } else {
+    let candidates : Array[String] = []
+    for bot_id in other_active_ids {
+      if @bots.project_membership_active(record.project_id, bot_id, memberships) {
+        candidates.push(bot_id)
+      }
+    }
+    if candidates.length() == 1 {
+      target = candidates[0]
+    } else {
+      return Err("target_bot_id required")
+    }
+  }
+  let target_bot = match state.store.get_bot(target) {
+    Ok(Some(value)) => value
+    Ok(None) => return Err("target Bot not found: " + target)
+    Err(message) => return Err(message)
+  }
+  if target_bot.state != @contracts.BOT_STATE_ACTIVE {
+    return Err("target Bot is not active: " + target_bot.state)
+  }
+  if !@bots.project_membership_active(record.project_id, target, memberships) {
+    return Err("target Bot has no active Project membership: " + target)
+  }
+  let target_already_active = other_active_ids.contains(target)
+  let mut target_added = false
+  if !target_already_active {
+    match state.store.add_chat_participant(chat.id, target, actor, timestamp) {
+      Ok(outcome) => target_added = outcome.changed
+      Err(message) => return Err(message)
+    }
+  }
+  if revoked_participant_active {
+    match
+      state.store.remove_chat_participant(
+        chat.id,
+        record.bot_id,
+        "replaced via Decision " + decision_id,
+        actor,
+        timestamp,
+        client_request_id="decision:" + decision_id + "/revoked-participant",
+      ) {
+      Ok(_) => ()
+      Err(message) => return Err(message)
+    }
+  }
+  Ok((target, target_added))
+}
+
 async fn handle_decision_respond(
   state : HostState,
   sink : Sink,
@@ -3135,6 +3243,11 @@ async fn handle_decision_respond(
   let option_id = @contracts.decision_option_param(request.params)
   let answer_text = @contracts.decision_text_param(request.params)
   let answered_by = @contracts.decision_answered_by_param(request.params)
+  let target_bot_requested = @contracts.decision_target_bot_id_param(
+    request.params,
+  )
+  .trim()
+  .to_owned()
   state.mutex.acquire()
   let record = match state.store.get_decision(decision_id) {
     Ok(Some(value)) => value
@@ -3365,13 +3478,17 @@ async fn handle_decision_respond(
     }
     None => ()
   }
-  // ADR-0017 §3.6: resolving a project access revocation Decision performs the
-  // owner's selected convergence action through the store and publishes the
-  // resulting Bot/Chat/Project events before the Decision answer is recorded.
+  // ADR-0017 §3.6 / ADR-0024 §4: resolving a project access revocation
+  // Decision performs the owner's selected convergence action through the store
+  // and publishes the resulting Bot/Chat/Project events before the Decision
+  // answer is recorded.
+  let mut routed_bot_id = ""
+  let mut target_participant_added = false
   if record.kind == @contracts.DECISION_KIND_PROJECT_ACCESS_REVOKED &&
     option_id != "" {
     let before = bots_last_seq_or_zero(state)
     let mut action_error = ""
+    let mut add_route_error = ""
     if option_id == @contracts.PROJECT_ACCESS_REVOKED_DECISION_REGRANT {
       match state.store.get_project_membership(
         record.project_id,
@@ -3392,7 +3509,20 @@ async fn handle_decision_respond(
               answer_actor,
               timestamp,
             ) {
-            Ok(_) => ()
+            Ok(_) =>
+              // ADR-0024 §4: regrant also restores the revoked Bot's active
+              // participant relation (chat.participant.added). The old ended
+              // session stays ended and is never reused.
+              match
+                state.store.add_chat_participant(
+                  record.chat_id,
+                  record.bot_id,
+                  answer_actor,
+                  timestamp,
+                ) {
+                Ok(_) => ()
+                Err(message) => action_error = message
+              }
             Err(message) => action_error = message
           }
         }
@@ -3418,12 +3548,37 @@ async fn handle_decision_respond(
         Err(message) => action_error = message
       }
     } else if option_id == @contracts.PROJECT_ACCESS_REVOKED_DECISION_ADD_PARTICIPANT {
-      // V1 has one Bot participant per Chat. Selecting this option records the
-      // owner's intent in the answered Decision and audit; re-granting or
-      // archiving remains available through the Chat's own controls.
-      action_error = ""
+      match
+        project_access_add_participant_locked(
+          state,
+          record,
+          decision_id,
+          target_bot_requested,
+          answer_actor,
+          timestamp,
+        ) {
+        Ok((target, added)) => {
+          routed_bot_id = target
+          target_participant_added = added
+        }
+        Err(message) => add_route_error = message
+      }
     }
     state.sync_bots_events_after(before)
+    if add_route_error != "" {
+      // ADR-0024 §4: no authorized target leaves the Decision pending so the
+      // owner can retry with target_bot_id or choose regrant/archive.
+      state.decision_inflight.remove(decision_id)
+      state.mutex.release()
+      agent_io_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        agent_conflict(add_route_error),
+      )
+      return
+    }
     if action_error != "" {
       delivery_error = "project access action failed: " + action_error
     }
@@ -3436,6 +3591,7 @@ async fn handle_decision_respond(
     answered_by,
     delivery_error,
     answered_at: timestamp,
+    routed_bot_id: routed_bot_id,
   }
   let persisted = state.append_decision_event(
     @contracts.EVENT_DECISION_RESPONDED,
@@ -3506,7 +3662,17 @@ async fn handle_decision_respond(
           @contracts.PROJECT_ACCESS_REVOKED_DECISION_ARCHIVE_CHAT {
           "chat.archive"
         } else {
-          "project.access.add_participant.requested"
+          "project.access.add_participant"
+        }
+        let detail_lines : Array[String] = [
+          "Project: " + record.project_id,
+          "Bot: " + record.bot_id,
+          "Chat: " + record.chat_id,
+          "option: " + option_id,
+        ]
+        if option_id == @contracts.PROJECT_ACCESS_REVOKED_DECISION_ADD_PARTICIPANT &&
+          routed_bot_id != "" {
+          detail_lines.push("target Bot: " + routed_bot_id)
         }
         audit(
           state,
@@ -3516,14 +3682,31 @@ async fn handle_decision_respond(
           "resolved",
           target=record.chat_id,
           policy=record.kind,
-          detail="Bot: " +
-          record.bot_id +
-          "\nChat: " +
-          record.chat_id +
-          "\noption: " +
-          option_id,
+          detail=detail_lines.join("\n"),
           decision_id~,
         )
+        if option_id == @contracts.PROJECT_ACCESS_REVOKED_DECISION_ADD_PARTICIPANT &&
+          target_participant_added &&
+          routed_bot_id != "" {
+          audit(
+            state,
+            "chat.participant.add",
+            answer_actor,
+            "chat/" + record.chat_id,
+            "added",
+            target=routed_bot_id,
+            policy="participant",
+            detail="Chat: " +
+            record.chat_id +
+            "\nBot: " +
+            routed_bot_id +
+            "\nProject: " +
+            record.project_id +
+            "\nsource: Decision " +
+            decision_id,
+            decision_id~,
+          )
+        }
       }
       if record.kind == @contracts.DECISION_KIND_SKILL {
         state.mutex.acquire()

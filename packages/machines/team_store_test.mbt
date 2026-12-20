@@ -807,7 +807,7 @@ fn team_store_test_meta_version(path : String) -> String raise {
 }
 
 ///|
-test "v2 to v3 migration adds budget reservations and keeps old rows" {
+test "v2 migration adds budget reservations and keeps old rows" {
   let path = "/tmp/monexus-team-v2-v3-migrate-test.db"
   reset_team_migrate_db(path)
   let store = match @machines.MachineStore::open(path) {
@@ -870,23 +870,23 @@ test "v2 to v3 migration adds budget reservations and keeps old rows" {
   conn.close() catch { _ => () }
   let migrated = match @machines.MachineStore::open(path) {
     Ok(value) => value
-    Err(message) => fail("v2 to v3 migration failed: " + message)
+    Err(message) => fail("v2 migration failed: " + message)
   }
   match migrated.schema_version() {
-    Ok(Some(value)) => assert_eq(value, 3)
-    _ => fail("migration did not stamp schema v3")
+    Ok(Some(value)) => assert_eq(value, @machines.SCHEMA_VERSION)
+    _ => fail("migration did not stamp the current schema version")
   }
   match migrated.get_team(team.id) {
     Ok(Some(value)) => assert_eq(value.version, 1)
-    _ => fail("Team row was lost during v3 migration")
+    _ => fail("Team row was lost during migration")
   }
   match migrated.get_plan(plan.id) {
     Ok(Some(value)) => assert_eq(value.hash, plan.hash)
-    _ => fail("Plan row was lost during v3 migration")
+    _ => fail("Plan row was lost during migration")
   }
   match migrated.get_handoff(handoff.id) {
     Ok(Some(value)) => assert_eq(value.status, @contracts.HANDOFF_STATUS_SUBMITTED)
-    _ => fail("Handoff row was lost during v3 migration")
+    _ => fail("Handoff row was lost during migration")
   }
   for column in [
     "plan_version", "failure_kind", "dead_lettered", "budget_reserved_json",
@@ -909,10 +909,10 @@ test "v2 to v3 migration adds budget reservations and keeps old rows" {
   migrated.close()
   let reopened = match @machines.MachineStore::open(path) {
     Ok(value) => value
-    Err(message) => fail("idempotent v3 reopen failed: " + message)
+    Err(message) => fail("idempotent reopen failed: " + message)
   }
   match reopened.schema_version() {
-    Ok(Some(value)) => assert_eq(value, 3)
+    Ok(Some(value)) => assert_eq(value, @machines.SCHEMA_VERSION)
     _ => fail("schema version disappeared after idempotent reopen")
   }
   match reopened.get_team(team.id) {
@@ -976,8 +976,8 @@ test "a failed migration leaves schema v2 unstamped and can be retried" {
     Err(message) => fail("retried migration failed: " + message)
   }
   match retried.schema_version() {
-    Ok(Some(value)) => assert_eq(value, 3)
-    _ => fail("retried migration did not stamp v3")
+    Ok(Some(value)) => assert_eq(value, @machines.SCHEMA_VERSION)
+    _ => fail("retried migration did not stamp the current schema version")
   }
   assert_true(
     team_store_test_has_column(
