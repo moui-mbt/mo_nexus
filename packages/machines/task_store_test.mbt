@@ -116,6 +116,105 @@ test "task projection persists and lists with filters" {
 }
 
 ///|
+fn p3_assert_linked_task_and_run(
+  store : MachineStore,
+  task_id : String,
+  run_id : String,
+  expected_run_session : String,
+) -> Unit raise {
+  match store.get_task(task_id) {
+    Ok(Some(value)) => {
+      assert_eq(value.chat_id, "cht_1")
+      assert_eq(value.agent_session_id, "asn_old")
+      assert_eq(value.assignee_bot_id, "bot_1")
+      assert_eq(value.accept_mode, @contracts.TASK_ACCEPT_MODE_HUMAN)
+    }
+    Ok(None) => fail("linked chat Task projection missing")
+    Err(message) => fail("get_task failed: " + message)
+  }
+  match store.get_run(run_id) {
+    Ok(Some(value)) => {
+      assert_eq(value.chat_id, "cht_1")
+      assert_eq(value.agent_session_id, expected_run_session)
+    }
+    Ok(None) => fail("linked chat Run projection missing")
+    Err(message) => fail("get_run failed: " + message)
+  }
+}
+
+///|
+test "P3 linked chat Task and Run fields persist through projections and replay" {
+  let store = open_test_store()
+  let project = test_project()
+  match
+    store.record_project_event(
+      task_event(1L, @contracts.EVENT_PROJECT_CREATED, "project/prj_1", project.to_json()),
+      project,
+    ) {
+    Ok(_) => ()
+    Err(message) => fail("record_project_event failed: " + message)
+  }
+  let task = @contracts.TaskRecord::new(
+    id="tsk_p3_link",
+    title="chat linked task",
+    goal="keep the Chat boundary",
+    parent_id="",
+    project_id="prj_1",
+    agent_id="agt_1",
+    workspace_id="wsp_1",
+    verify=[],
+    created_at="2026-12-20T00:00:00Z",
+    status=@contracts.TASK_STATUS_RUNNING,
+    chat_id="cht_1",
+    agent_session_id="asn_old",
+    accept_mode=@contracts.TASK_ACCEPT_MODE_HUMAN,
+    assignee_bot_id="bot_1",
+  )
+  match
+    store.record_task_event(
+      task_event(2L, @contracts.EVENT_TASK_CREATED, "task/" + task.id, task.to_json()),
+      task,
+    ) {
+    Ok(_) => ()
+    Err(message) => fail("record_task_event failed: " + message)
+  }
+  let run = @contracts.RunRecord::new(
+    id="run_p3_link",
+    task_id=task.id,
+    agent_id="agt_1",
+    machine_id="",
+    workspace_id="wsp_1",
+    worktree_id="",
+    mode=@contracts.RUN_MODE_COMMAND,
+    command="echo ok",
+    prompt="",
+    idempotency_key="key/run_p3_link",
+    created_at="2026-12-20T00:00:00Z",
+    chat_id="cht_1",
+    agent_session_id="asn_new",
+  )
+  match
+    store.record_run_event(
+      task_event(3L, @contracts.EVENT_RUN_QUEUED, "run/" + run.id, run.to_json()),
+      run,
+    ) {
+    Ok(_) => ()
+    Err(message) => fail("record_run_event failed: " + message)
+  }
+  p3_assert_linked_task_and_run(store, task.id, run.id, "asn_new")
+  match store.reconcile_task_projection() {
+    Ok((projects, tasks, runs)) => {
+      assert_eq(projects, 1)
+      assert_eq(tasks, 1)
+      assert_eq(runs, 1)
+    }
+    Err(message) => fail("reconcile_task_projection failed: " + message)
+  }
+  p3_assert_linked_task_and_run(store, task.id, run.id, "asn_new")
+  store.close()
+}
+
+///|
 test "idempotency key finds the already dispatched run" {
   let store = open_test_store()
   let run = test_run("run_1", "", @contracts.RUN_STATUS_QUEUED)

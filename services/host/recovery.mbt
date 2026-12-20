@@ -649,6 +649,7 @@ async fn request_recovery_decision(
       kind="reject_once",
     ),
   ]
+  let scope = decision_scope_for_run(state, run_id, run.agent_id)
   let record = @contracts.DecisionRecord::new(
     id=@contracts.new_id("dec", @async.now()),
     kind=@contracts.DECISION_KIND_RECOVERY,
@@ -661,6 +662,11 @@ async fn request_recovery_decision(
     options~,
     created_at=@contracts.format_rfc3339(@async.now()),
     run_id~,
+  ).with_project_scope(
+    project_id=scope.project_id,
+    bot_id=scope.bot_id,
+    chat_id=scope.chat_id,
+    agent_session_id=scope.agent_session_id,
   )
   state.mutex.acquire()
   let appended = state.append_decision_event(
@@ -1332,6 +1338,7 @@ async fn request_approval_decision(
       kind="reject_once",
     ),
   ]
+  let scope = decision_scope_for_run(state, run_id, run.agent_id)
   let record = @contracts.DecisionRecord::new(
     id=@contracts.new_id("dec", @async.now()),
     kind=@contracts.DECISION_KIND_APPROVAL,
@@ -1343,6 +1350,12 @@ async fn request_approval_decision(
     options~,
     created_at=@contracts.format_rfc3339(@async.now()),
     run_id~,
+  ).with_project_scope(
+    project_id=scope.project_id,
+    bot_id=scope.bot_id,
+    chat_id=scope.chat_id,
+    agent_session_id=scope.agent_session_id,
+    risk~,
   )
   state.mutex.acquire()
   let appended = state.append_decision_event(
@@ -1378,6 +1391,8 @@ async fn handle_approval_decision_respond(
   run_id : String,
   option_id : String,
   answered_by : String,
+  agent_session_id : String,
+  chat_id : String,
 ) -> Unit {
   let run = match state.load_run(run_id) {
     Ok(value) => value
@@ -1391,45 +1406,68 @@ async fn handle_approval_decision_respond(
         run_id,
         @contracts.RUN_STATUS_QUEUED,
         summary="owner approved the command",
+        require_waiting_approval=true,
+        require_session_id=agent_session_id,
+        require_chat_id=chat_id,
       ) {
-      Ok(_) => ()
+      Ok(_) => {
+        audit(
+          state,
+          "policy.approve",
+          answered_by,
+          "run/" + run_id,
+          "approved",
+          target=run.task_id,
+          policy=@contracts.POLICY_ASK,
+          risk~,
+          detail="owner approved the high-risk command",
+          run_id~,
+        )
+        dispatch_queued(state)
+      }
       Err(message) =>
-        println("monexus-host: cannot queue approved run: " + message)
+        println(
+          "monexus-host: stale approval did not queue run " +
+          run_id +
+          ": " +
+          message,
+        )
     }
-    audit(
-      state,
-      "policy.approve",
-      answered_by,
-      "run/" + run_id,
-      "approved",
-      target=run.task_id,
-      policy=@contracts.POLICY_ASK,
-      risk~,
-      detail="owner approved the high-risk command",
-      run_id~,
-    )
-    dispatch_queued(state)
   } else {
-    let _ = transition_run(
-      state,
-      run_id,
-      @contracts.RUN_STATUS_FAILED,
-      stop_reason=@contracts.STOP_REASON_APPROVAL_DENIED,
-      summary="owner denied the high-risk command",
-    )
-    audit(
-      state,
-      "policy.deny",
-      answered_by,
-      "run/" + run_id,
-      "denied",
-      target=run.task_id,
-      policy=@contracts.POLICY_ASK,
-      risk~,
-      detail="owner denied the high-risk command",
-      run_id~,
-    )
-    update_task_rollup_for_run(state, run_id)
+    match
+      transition_run(
+        state,
+        run_id,
+        @contracts.RUN_STATUS_FAILED,
+        stop_reason=@contracts.STOP_REASON_APPROVAL_DENIED,
+        summary="owner denied the high-risk command",
+        require_waiting_approval=true,
+        require_session_id=agent_session_id,
+        require_chat_id=chat_id,
+      ) {
+      Ok(_) => {
+        audit(
+          state,
+          "policy.deny",
+          answered_by,
+          "run/" + run_id,
+          "denied",
+          target=run.task_id,
+          policy=@contracts.POLICY_ASK,
+          risk~,
+          detail="owner denied the high-risk command",
+          run_id~,
+        )
+        update_task_rollup_for_run(state, run_id)
+      }
+      Err(message) =>
+        println(
+          "monexus-host: stale approval did not fail run " +
+          run_id +
+          ": " +
+          message,
+        )
+    }
   }
 }
 

@@ -204,6 +204,10 @@ pub struct HostState {
   credential_ports : Map[String, @credentials.RemoteCredentialPort]
   webhook_inflight : Map[String, Int32]
   webhook_audit : Map[String, TriggerWebhookAuditState]
+  /// Decision ids whose answer is currently in flight. Claimed under `mutex`
+  /// before any ACP/process action, so concurrent answers cannot both consume
+  /// the same Decision or re-run an approval.
+  decision_inflight : Map[String, Bool]
   // A2.1: owner trust store and its verifier probe. Both are loaded once at
   // host start; recipe signatures are re-verified against them before use.
   trust : @recipes.TrustStore
@@ -419,6 +423,7 @@ fn HostState::new(
     credential_ports: Map([]),
     webhook_inflight: Map([]),
     webhook_audit: Map([]),
+    decision_inflight: Map([]),
     trust,
     verifier,
     skill_enabled: options.skill_enabled,

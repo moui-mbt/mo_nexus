@@ -516,6 +516,7 @@ pub fn project_access_revoked_decision(
     project_id=project.id,
     bot_id=bot.id,
     chat_id=chat.id,
+    agent_session_id=ended_session_id,
   )
 }
 

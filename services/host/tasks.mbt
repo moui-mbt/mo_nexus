@@ -143,6 +143,9 @@ async fn transition_run(
   session_id~ : String = "",
   worktree_id~ : String = "",
   exit_code~ : Int? = None,
+  require_waiting_approval~ : Bool = false,
+  require_session_id~ : String = "",
+  require_chat_id~ : String = "",
 ) -> Result[@contracts.RunRecord, String] {
   state.mutex.acquire()
   let current = match state.store.get_run(run_id) {
@@ -154,6 +157,51 @@ async fn transition_run(
     Err(message) => {
       state.mutex.release()
       return Err(message)
+    }
+  }
+  if require_waiting_approval &&
+    current.status != @contracts.RUN_STATUS_WAITING_APPROVAL {
+    state.mutex.release()
+    return Err(
+      "stale approval: run is already " + current.status +
+      ", no longer waiting_approval",
+    )
+  }
+  if require_session_id != "" {
+    match state.store.get_bot_agent_session(require_session_id) {
+      Ok(Some(session)) =>
+        if session.state != @contracts.AGENT_SESSION_STATE_ACTIVE &&
+          session.state != @contracts.AGENT_SESSION_STATE_WAITING {
+          state.mutex.release()
+          return Err(
+            "stale approval: AgentSession is already " + session.state,
+          )
+        }
+      Ok(None) => {
+        state.mutex.release()
+        return Err("stale approval: AgentSession not found")
+      }
+      Err(message) => {
+        state.mutex.release()
+        return Err(message)
+      }
+    }
+  }
+  if require_chat_id != "" {
+    match state.store.get_chat(require_chat_id) {
+      Ok(Some(chat)) =>
+        if chat.state != @contracts.CHAT_STATE_ACTIVE {
+          state.mutex.release()
+          return Err("stale approval: Chat is " + chat.state)
+        }
+      Ok(None) => {
+        state.mutex.release()
+        return Err("stale approval: Chat not found")
+      }
+      Err(message) => {
+        state.mutex.release()
+        return Err(message)
+      }
     }
   }
   if current.status == to {
@@ -1549,6 +1597,7 @@ async fn request_verify_decision(
       ),
     )
   }
+  let scope = decision_scope_for_run(state, run_id, run.agent_id)
   let decision = @contracts.DecisionRecord::new(
     id=@contracts.new_id("dec", @async.now()),
     kind=@contracts.DECISION_KIND_VERIFY,
@@ -1559,6 +1608,11 @@ async fn request_verify_decision(
     options~,
     created_at=@contracts.format_rfc3339(@async.now()),
     run_id=run_id,
+  ).with_project_scope(
+    project_id=scope.project_id,
+    bot_id=scope.bot_id,
+    chat_id=scope.chat_id,
+    agent_session_id=scope.agent_session_id,
   )
   state.mutex.acquire()
   let appended = state.append_decision_event(
@@ -2437,6 +2491,9 @@ async fn handle_task_create(
     }
   }
   let mut assignee_bot_id = ""
+  // ADR-0017 P3: a Chat Task records the canonical AgentSession boundary it
+  // was created under, so Task cards can resolve the right Chat and session.
+  let mut agent_session_id = ""
   state.mutex.acquire()
   if chat_id != "" {
     let chat = match state.store.get_chat(chat_id) {
@@ -2524,7 +2581,25 @@ async fn handle_task_create(
         )
         return
       }
-      Ok(_) => ()
+      Ok(_) => {
+        match state.store.list_chat_agent_sessions(chat_id) {
+          Ok(sessions) => match bots_active_session_of(sessions) {
+            Some(session) => agent_session_id = session.id
+            None => ()
+          }
+          Err(message) => {
+            state.mutex.release()
+            task_io_error(
+              state,
+              sink,
+              request,
+              client_request_id,
+              task_invalid("cannot read Chat AgentSessions: " + message),
+            )
+            return
+          }
+        }
+      }
     }
   }
   if parent_id != "" {
@@ -2602,6 +2677,7 @@ async fn handle_task_create(
     chat_id~,
     accept_mode~,
     assignee_bot_id~,
+    agent_session_id~,
   )
   let appended = state.append_task_event(
     @contracts.EVENT_TASK_CREATED,
@@ -3156,6 +3232,8 @@ if @contracts.task_status_is_terminal(task.status) {
   }
   // ADR-0017 §4.1: a Chat Task's Run start is denied once its project-scoped
   // Chat Bot no longer has active Project membership (or the Chat archived).
+  let run_chat_id = task.chat_id
+  let mut run_agent_session_id = task.agent_session_id
   if task.chat_id != "" {
     state.mutex.acquire()
     match state.store.get_chat(task.chat_id) {
@@ -3205,7 +3283,28 @@ if @contracts.task_status_is_terminal(task.status) {
             )
             return
           }
-          Ok(_) => ()
+          Ok(_) => {
+            // New Runs reference the Chat's current canonical AgentSession
+            // boundary. A Task created under an ended session still resolves
+            // to its Chat, while the Run's execution scope uses the active one.
+            match state.store.list_chat_agent_sessions(chat.id) {
+              Ok(sessions) => match bots_active_session_of(sessions) {
+                Some(session) => run_agent_session_id = session.id
+                None => ()
+              }
+              Err(message) => {
+                state.mutex.release()
+                task_io_error(
+                  state,
+                  sink,
+                  request,
+                  client_request_id,
+                  task_invalid("cannot read Chat AgentSessions: " + message),
+                )
+                return
+              }
+            }
+          }
         }
       }
     }
@@ -3565,6 +3664,8 @@ if @contracts.task_status_is_terminal(task.status) {
     agent_args=@contracts.string_array_field(request.params, "agent_args"),
     agent_env~,
     environment_id=run_environment_id,
+    chat_id=run_chat_id,
+    agent_session_id=run_agent_session_id,
   )
   let record = if policy.action == @contracts.POLICY_ASK {
     {

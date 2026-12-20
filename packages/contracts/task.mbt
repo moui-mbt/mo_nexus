@@ -399,6 +399,9 @@ pub(all) struct TaskRecord {
   origin : TriggerOrigin?
   /// Chat-originated work (ADR-0022 §1). Empty for ordinary Tasks.
   chat_id : String
+  /// Canonical Chat AgentSession that owns a Chat-originated Task (ADR-0017
+  /// P3). Empty for ordinary Tasks so their JSON stays byte-identical.
+  agent_session_id : String
   /// "" = the existing evidence gate; `human` = owner review (ADR-0022 §2).
   accept_mode : String
   /// Latest owner review of a human-acceptance Task (ADR-0022 §4).
@@ -437,6 +440,7 @@ pub fn TaskRecord::new(
   skills~ : Array[SkillBinding] = [],
   origin~ : TriggerOrigin? = None,
   chat_id~ : String = "",
+  agent_session_id~ : String = "",
   accept_mode~ : String = "",
   review~ : TaskReview? = None,
   team_id~ : String = "",
@@ -476,6 +480,7 @@ pub fn TaskRecord::new(
     skills,
     origin,
     chat_id,
+    agent_session_id,
     accept_mode,
     review,
     team_id,
@@ -527,6 +532,9 @@ pub fn TaskRecord::to_json(self : TaskRecord) -> @json.Json {
   }
   if self.chat_id != "" {
     entries.push(("chat_id", json_string(self.chat_id)))
+  }
+  if self.agent_session_id != "" {
+    entries.push(("agent_session_id", json_string(self.agent_session_id)))
   }
   if self.accept_mode != "" {
     entries.push(("accept_mode", json_string(self.accept_mode)))
@@ -605,6 +613,7 @@ pub fn task_from_json(json : @json.Json) -> TaskRecord? {
       None => None
     },
     chat_id: string_field_or(object, "chat_id", ""),
+    agent_session_id: string_field_or(object, "agent_session_id", ""),
     accept_mode: string_field_or(object, "accept_mode", ""),
     review: match object.get("review") {
       Some(value) => task_review_from_json(value)
@@ -687,6 +696,10 @@ pub(all) struct RunRecord {
   started_at : String
   finished_at : String
   updated_at : String
+  /// Chat/Run linkage for a Chat-originated Task (ADR-0017 P3). Empty on
+  /// ordinary Runs so pre-Team run events stay byte-compatible.
+  chat_id : String
+  agent_session_id : String
   /// Team Lite linkage. A plain Run serializes none of these fields, keeping
   /// pre-Team run events byte-compatible.
   team_id : String
@@ -716,6 +729,8 @@ pub fn RunRecord::new(
   agent_args~ : Array[String] = [],
   agent_env~ : Map[String, String] = Map([]),
   environment_id~ : String = "",
+  chat_id~ : String = "",
+  agent_session_id~ : String = "",
   team_id~ : String = "",
   plan_id~ : String = "",
   plan_node_id~ : String = "",
@@ -756,6 +771,8 @@ pub fn RunRecord::new(
     started_at: "",
     finished_at: "",
     updated_at: created_at,
+    chat_id,
+    agent_session_id,
     team_id,
     plan_id,
     plan_node_id,
@@ -801,6 +818,12 @@ pub fn RunRecord::to_json(self : RunRecord) -> @json.Json {
     ("finished_at", json_string(self.finished_at)),
     ("updated_at", json_string(self.updated_at)),
   ]
+  if self.chat_id != "" {
+    entries.push(("chat_id", json_string(self.chat_id)))
+  }
+  if self.agent_session_id != "" {
+    entries.push(("agent_session_id", json_string(self.agent_session_id)))
+  }
   if self.team_id != "" || self.budget_reservation_id != "" {
     entries.push(("team_id", json_string(self.team_id)))
     entries.push(("plan_id", json_string(self.plan_id)))
@@ -865,6 +888,8 @@ pub fn run_from_json(json : @json.Json) -> RunRecord? {
     started_at: string_field_or(object, "started_at", ""),
     finished_at: string_field_or(object, "finished_at", ""),
     updated_at: string_field_or(object, "updated_at", ""),
+    chat_id: string_field_or(object, "chat_id", ""),
+    agent_session_id: string_field_or(object, "agent_session_id", ""),
     team_id: string_field_or(object, "team_id", ""),
     plan_id: string_field_or(object, "plan_id", ""),
     plan_node_id: string_field_or(object, "plan_node_id", ""),

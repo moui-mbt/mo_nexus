@@ -632,11 +632,17 @@ pub(all) struct DecisionRecord {
   budget_dimension : String
   plan_version : Int
   plan_node_id : String
-  // Project access revocation scope (ADR-0017 §3.6). Empty on every other
-  // Decision so old records round-trip byte-compatibly.
+  // Chat/Run/Project approval scope (ADR-0017 P3, §3.6). Empty on every
+  // pre-scope Decision so old records round-trip byte-compatibly.
   project_id : String
   bot_id : String
   chat_id : String
+  /// Canonical Chat AgentSession that owns the Decision. Old-session answers
+  /// stay linked as history but never authorize a new AgentSession.
+  agent_session_id : String
+  /// Risk label bound by the host (for approval/recovery Decisions). Empty on
+  /// Decision kinds that carry no risk classification.
+  risk : String
 }
 
 ///|
@@ -686,6 +692,8 @@ pub fn DecisionRecord::new(
     project_id: "",
     bot_id: "",
     chat_id: "",
+    agent_session_id: "",
+    risk: "",
   }
 }
 
@@ -723,8 +731,10 @@ pub fn DecisionRecord::with_project_scope(
   project_id~ : String,
   bot_id~ : String,
   chat_id~ : String,
+  agent_session_id~ : String = "",
+  risk~ : String = "",
 ) -> DecisionRecord {
-  { ..self, project_id, bot_id, chat_id }
+  { ..self, project_id, bot_id, chat_id, agent_session_id, risk }
 }
 
 ///|
@@ -782,10 +792,16 @@ pub fn DecisionRecord::to_json(self : DecisionRecord) -> @json.Json {
     ("expires_at", json_string(self.expires_at)),
     ("consumed_at", json_string(self.consumed_at)),
   ]
-  if self.project_id != "" {
+  if self.project_id != "" || self.bot_id != "" || self.chat_id != "" {
     entries.push(("project_id", json_string(self.project_id)))
     entries.push(("bot_id", json_string(self.bot_id)))
     entries.push(("chat_id", json_string(self.chat_id)))
+  }
+  if self.agent_session_id != "" {
+    entries.push(("agent_session_id", json_string(self.agent_session_id)))
+  }
+  if self.risk != "" {
+    entries.push(("risk", json_string(self.risk)))
   }
   if self.team_id != "" {
     entries.push(("team_id", json_string(self.team_id)))
@@ -860,6 +876,8 @@ pub fn decision_from_json(json : @json.Json) -> DecisionRecord? {
     project_id: string_field_or(object, "project_id", ""),
     bot_id: string_field_or(object, "bot_id", ""),
     chat_id: string_field_or(object, "chat_id", ""),
+    agent_session_id: string_field_or(object, "agent_session_id", ""),
+    risk: string_field_or(object, "risk", ""),
   })
 }
 

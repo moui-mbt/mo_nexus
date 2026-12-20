@@ -371,6 +371,150 @@ fn session_event_for(stop_reason : String) -> String {
 }
 
 ///|
+/// Expire one pending Decision and clear any runtime waiter/ACP pending entry.
+/// Caller holds the host mutex.
+fn expire_decision_locked(
+  state : HostState,
+  record : @contracts.DecisionRecord,
+  timestamp : String,
+  reason : String,
+) -> Unit {
+  let expired = {
+    ..record,
+    status: @contracts.DECISION_STATUS_EXPIRED,
+    answered_at: timestamp,
+    answered_by: "host",
+    delivery_error: reason,
+  }
+  let _ = state.append_decision_event(
+    @contracts.EVENT_DECISION_EXPIRED,
+    expired.id,
+    @contracts.decision_payload(expired),
+    expired,
+  )
+  // Clear the ACP waiter even when the runtime has already disappeared so a
+  // late answer cannot believe it still owns the permission request.
+  match state.agent_sessions.get(record.session_id) {
+    Some(runtime) => runtime.pending.remove(record.id)
+    None => ()
+  }
+  if record.kind == @contracts.DECISION_KIND_SKILL {
+    let waiter = state.skill_waiters.get(record.id)
+    state.skill_waiters.remove(record.id)
+    match waiter {
+      Some(queue) => ignore(queue.try_put("expired") catch { _ => false })
+      None => ()
+    }
+  }
+}
+
+///|
+/// Does a Run-bound Decision belong to the given old session boundary? New
+/// Decisions carry both canonical `agent_session_id` and Run links; legacy
+/// Decisions have empty scope and are matched through their Run/Task Chat.
+fn decision_belongs_to_session_locked(
+  state : HostState,
+  record : @contracts.DecisionRecord,
+  runtime_session_id : String,
+  canonical_session_id : String,
+  chat_id : String,
+) -> Bool {
+  if record.kind == @contracts.DECISION_KIND_PROJECT_ACCESS_REVOKED {
+    // The owner convergence Decision is a durable history item for the ended
+    // session and must stay pending after switch/revocation/restart.
+    return false
+  }
+  if runtime_session_id != "" && record.session_id == runtime_session_id {
+    return true
+  }
+  if canonical_session_id != "" {
+    if record.session_id == canonical_session_id ||
+      record.agent_session_id == canonical_session_id {
+      return true
+    }
+  }
+  if record.run_id == "" {
+    return false
+  }
+  let run = match state.store.get_run(record.run_id) {
+    Ok(Some(value)) => value
+    _ => return false
+  }
+  if runtime_session_id != "" && run.session_id == runtime_session_id {
+    return true
+  }
+  if canonical_session_id != "" && run.agent_session_id == canonical_session_id {
+    return true
+  }
+  let mut run_chat = run.chat_id
+  let mut run_agent_session = run.agent_session_id
+  if run_chat == "" || run_agent_session == "" {
+    match state.store.get_task(run.task_id) {
+      Ok(Some(task)) => {
+        if run_chat == "" {
+          run_chat = task.chat_id
+        }
+        if run_agent_session == "" {
+          run_agent_session = task.agent_session_id
+        }
+      }
+      _ => ()
+    }
+  }
+  if canonical_session_id != "" &&
+    run_agent_session == canonical_session_id {
+    return true
+  }
+  // Legacy approval/recovery Decisions had no session scope. If the Run
+  // belongs to this Chat and has no newer session link, it was created under
+  // the session that just ended and its pending approval must expire too.
+  record.session_id == "" &&
+  chat_id != "" &&
+  run_chat == chat_id &&
+  (run_agent_session == "" || run_agent_session == canonical_session_id)
+}
+
+///|
+/// Expire every pending Decision bound to an ended/switched Chat AgentSession.
+/// Matching by the canonical id and Run links, not only the runtime handle,
+/// makes old approvals expire even when the runtime process is already gone.
+/// Caller holds the host mutex.
+fn expire_agent_session_decisions_locked(
+  state : HostState,
+  runtime_session_id : String,
+  canonical_session_id : String,
+  chat_id : String,
+  timestamp : String,
+  reason : String,
+) -> Unit {
+  let pending = match
+    state.store.list_decisions(@contracts.DECISION_STATUS_PENDING, "") {
+    Ok(records) => records
+    Err(message) => {
+      println("monexus-host: cannot list pending decisions: " + message)
+      []
+    }
+  }
+  for record in pending {
+    if record.kind == @contracts.DECISION_KIND_PROJECT_ACCESS_REVOKED {
+      continue
+    }
+    if record.status != @contracts.DECISION_STATUS_PENDING {
+      continue
+    }
+    if decision_belongs_to_session_locked(
+      state,
+      record,
+      runtime_session_id,
+      canonical_session_id,
+      chat_id,
+    ) {
+      expire_decision_locked(state, record, timestamp, reason)
+    }
+  }
+}
+
+///|
 /// Mark every still-pending decision of a session expired. Caller holds the
 /// host mutex.
 fn expire_session_decisions(
@@ -379,7 +523,7 @@ fn expire_session_decisions(
   timestamp : String,
 ) -> Unit {
   let pending = match
-    state.store.list_decisions(@contracts.DECISION_STATUS_PENDING, session_id) {
+    state.store.list_decisions(@contracts.DECISION_STATUS_PENDING, "") {
     Ok(records) => records
     Err(message) => {
       println("monexus-host: cannot list pending decisions: " + message)
@@ -387,26 +531,19 @@ fn expire_session_decisions(
     }
   }
   for record in pending {
-    let expired = {
-      ..record,
-      status: @contracts.DECISION_STATUS_EXPIRED,
-      answered_at: timestamp,
-      answered_by: "host",
-      delivery_error: "session ended before the decision was answered",
+    if record.kind == @contracts.DECISION_KIND_PROJECT_ACCESS_REVOKED {
+      continue
     }
-    let _ = state.append_decision_event(
-      @contracts.EVENT_DECISION_EXPIRED,
-      expired.id,
-      @contracts.decision_payload(expired),
-      expired,
-    )
-    if record.kind == @contracts.DECISION_KIND_SKILL {
-      let waiter = state.skill_waiters.get(record.id)
-      state.skill_waiters.remove(record.id)
-      match waiter {
-        Some(queue) => ignore(queue.try_put("expired") catch { _ => false })
-        None => ()
-      }
+    let matched = session_id != "" &&
+      (record.session_id == session_id ||
+      record.agent_session_id == session_id)
+    if matched {
+      expire_decision_locked(
+        state,
+        record,
+        timestamp,
+        "session ended before the decision was answered",
+      )
     }
   }
 }
@@ -433,7 +570,15 @@ async fn finalize_agent_session(
   let now = @async.now()
   let timestamp = @contracts.format_rfc3339(now)
   state.mutex.acquire()
-  expire_session_decisions(state, runtime.id, timestamp)
+  let scope = decision_scope_locked(state, runtime.id, "", runtime.agent_id)
+  expire_agent_session_decisions_locked(
+    state,
+    runtime.id,
+    scope.agent_session_id,
+    scope.chat_id,
+    timestamp,
+    "session ended before the decision was answered",
+  )
   let record = match state.store.get_agent_session(runtime.id) {
     Ok(Some(value)) => value
     _ =>
@@ -557,6 +702,157 @@ fn decision_detail(params : Map[String, @json.Json]) -> String {
 }
 
 ///|
+/// Immutable scope a Decision inherits from its AgentSession/Run/Task/Chat.
+/// All fields stay empty when an operation has no Chat context.
+struct DecisionScope {
+  mut project_id : String
+  mut bot_id : String
+  mut chat_id : String
+  mut agent_session_id : String
+}
+
+///|
+fn decision_scope_locked(
+  state : HostState,
+  session_id : String,
+  run_id : String,
+  agent_id : String,
+) -> DecisionScope {
+  let scope : DecisionScope = {
+    project_id: "",
+    bot_id: "",
+    chat_id: "",
+    agent_session_id: "",
+  }
+  let mut scope_agent_id = agent_id
+  let mut canonical_id = ""
+  if session_id != "" {
+    match state.chat_runtime_sessions.get(session_id) {
+      Some(id) => canonical_id = id
+      None => ()
+    }
+    if canonical_id == "" {
+      match state.store.get_bot_agent_session(session_id) {
+        Ok(Some(session)) => canonical_id = session.id
+        _ => ()
+      }
+    }
+    if canonical_id == "" {
+      match state.store.list_all_bot_agent_sessions() {
+        Ok(sessions) =>
+          for session in sessions {
+            if session.runtime_session_id == session_id && session.id != "" {
+              canonical_id = session.id
+            }
+          }
+        Err(_) => ()
+      }
+    }
+    if canonical_id != "" {
+      match state.store.get_bot_agent_session(canonical_id) {
+        Ok(Some(session)) => {
+          scope.agent_session_id = session.id
+          scope.chat_id = session.chat_id
+          scope.project_id = session.project_id
+          if scope_agent_id == "" {
+            scope_agent_id = session.agent_id
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+  if run_id != "" {
+    match state.store.get_run(run_id) {
+      Ok(Some(run)) => {
+        if scope.chat_id == "" && run.chat_id != "" {
+          scope.chat_id = run.chat_id
+        }
+        if scope.agent_session_id == "" && run.agent_session_id != "" {
+          scope.agent_session_id = run.agent_session_id
+        }
+        if scope_agent_id == "" && run.agent_id != "" {
+          scope_agent_id = run.agent_id
+        }
+        match state.store.get_task(run.task_id) {
+          Ok(Some(task)) => {
+            if scope.chat_id == "" && task.chat_id != "" {
+              scope.chat_id = task.chat_id
+            }
+            if scope.agent_session_id == "" && task.agent_session_id != "" {
+              scope.agent_session_id = task.agent_session_id
+            }
+            if scope.project_id == "" && task.project_id != "" {
+              scope.project_id = task.project_id
+            }
+            if scope.bot_id == "" && task.assignee_bot_id != "" {
+              scope.bot_id = task.assignee_bot_id
+            }
+          }
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  if scope.agent_session_id != "" && (scope.chat_id == "" || scope.project_id == "") {
+    match state.store.get_bot_agent_session(scope.agent_session_id) {
+      Ok(Some(session)) => {
+        if scope.chat_id == "" {
+          scope.chat_id = session.chat_id
+        }
+        if scope.project_id == "" {
+          scope.project_id = session.project_id
+        }
+      }
+      _ => ()
+    }
+  }
+  if scope.chat_id != "" {
+    match state.store.get_chat(scope.chat_id) {
+      Ok(Some(chat)) => {
+        if scope.project_id == "" {
+          scope.project_id = chat.project_id
+        }
+        if scope.bot_id == "" {
+          match state.store.list_chat_participants(chat.id) {
+            Ok(participants) =>
+              for participant in participants {
+                if scope.bot_id == "" &&
+                  participant.role == @contracts.CHAT_PARTICIPANT_ROLE_BOT &&
+                  participant.state == @contracts.PARTICIPANT_STATE_ACTIVE {
+                  scope.bot_id = participant.bot_id
+                }
+              }
+            Err(_) => ()
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  if scope.bot_id == "" && scope_agent_id != "" {
+    match state.store.get_agent(scope_agent_id) {
+      Ok(Some(agent)) => scope.bot_id = agent.bot_id
+      _ => ()
+    }
+  }
+  scope
+}
+
+///|
+async fn decision_scope_for_run(
+  state : HostState,
+  run_id : String,
+  agent_id : String,
+) -> DecisionScope {
+  state.mutex.acquire()
+  let scope = decision_scope_locked(state, "", run_id, agent_id)
+  state.mutex.release()
+  scope
+}
+
+///|
 /// Turn a `session/request_permission` into a pending Decision. No automatic
 /// allow/deny: the ACP reply is deferred until `decision.respond`.
 async fn record_permission_decision(
@@ -586,6 +882,9 @@ async fn record_permission_decision(
       }
     Err(_) => ()
   }
+  // Bind the permission Decision to the canonical Chat AgentSession boundary
+  // (ADR-0017 §4.1) so an old-session answer can never authorize a new one.
+  let scope = decision_scope_locked(state, runtime.id, run_id, runtime.agent_id)
   let decision = @contracts.DecisionRecord::new(
     id=@contracts.new_id("dec", now),
     kind=@contracts.DECISION_KIND_PERMISSION,
@@ -596,6 +895,11 @@ async fn record_permission_decision(
     options=permission_options(params),
     created_at=timestamp,
     run_id~,
+  ).with_project_scope(
+    project_id=scope.project_id,
+    bot_id=scope.bot_id,
+    chat_id=scope.chat_id,
+    agent_session_id=scope.agent_session_id,
   )
   let _ = state.append_decision_event(
     @contracts.EVENT_DECISION_REQUESTED,
@@ -2757,6 +3061,58 @@ fn is_runtime_approval_decision(record : @contracts.DecisionRecord) -> Bool {
 }
 
 ///|
+/// Fail-closed guard for a pending policy approval. A Decision that is still
+/// marked pending after its Run stopped waiting, or after its bound Chat
+/// AgentSession ended/switched/revoked, must never be consumed as authority.
+/// Caller holds the host mutex.
+fn approval_stale_reason_locked(
+  state : HostState,
+  record : @contracts.DecisionRecord,
+) -> String? {
+  if record.kind != @contracts.DECISION_KIND_APPROVAL {
+    return None
+  }
+  if record.run_id == "" {
+    return Some("approval decision is stale: missing Run reference")
+  }
+  let run = match state.store.get_run(record.run_id) {
+    Ok(Some(value)) => value
+    Ok(None) => return Some("approval decision is stale: Run not found")
+    Err(message) => return Some("cannot read approval Run: " + message)
+  }
+  if run.status != @contracts.RUN_STATUS_WAITING_APPROVAL {
+    return Some("approval decision is stale: run is already " + run.status)
+  }
+  if record.agent_session_id != "" {
+    let session = match state.store.get_bot_agent_session(record.agent_session_id) {
+      Ok(Some(value)) => value
+      Ok(None) =>
+        return Some("approval decision is stale: AgentSession not found")
+      Err(message) =>
+        return Some("cannot read approval AgentSession: " + message)
+    }
+    if session.state != @contracts.AGENT_SESSION_STATE_ACTIVE &&
+      session.state != @contracts.AGENT_SESSION_STATE_WAITING {
+      return Some(
+        "approval decision is stale: AgentSession is already " +
+        session.state,
+      )
+    }
+  }
+  if record.chat_id != "" {
+    let chat = match state.store.get_chat(record.chat_id) {
+      Ok(Some(value)) => value
+      Ok(None) => return Some("approval decision is stale: Chat not found")
+      Err(message) => return Some("cannot read approval Chat: " + message)
+    }
+    if chat.state != @contracts.CHAT_STATE_ACTIVE {
+      return Some("approval decision is stale: Chat is " + chat.state)
+    }
+  }
+  None
+}
+
+///|
 async fn handle_decision_respond(
   state : HostState,
   sink : Sink,
@@ -2869,6 +3225,21 @@ async fn handle_decision_respond(
       return
     }
   }
+  // Claim the Decision under the host mutex before any ACP/runtime side effect.
+  // A concurrent answer sees this claim and fails closed instead of delivering
+  // twice or consuming an approval again.
+  if state.decision_inflight.contains(decision_id) {
+    state.mutex.release()
+    agent_io_error(
+      state,
+      sink,
+      request,
+      client_request_id,
+      agent_conflict("decision answer is already in progress"),
+    )
+    return
+  }
+  state.decision_inflight.set(decision_id, true)
   // Claim the pending entry first so a double answer cannot be delivered
   // twice; the ACP reply is written after the mutex is released.
   let runtime = state.agent_sessions.get(record.session_id)
@@ -2917,6 +3288,83 @@ async fn handle_decision_respond(
   let timestamp = @contracts.format_rfc3339(now)
   let answer_actor = if answered_by == "" { "owner" } else { answered_by }
   state.mutex.acquire()
+  // Re-read under the lock. A concurrent switch, revocation, cancel or another
+  // answer may have expired/answered this Decision while the ACP reply or
+  // prepare step ran outside the mutex. Never persist a stale answer.
+  let current = match state.store.get_decision(decision_id) {
+    Ok(Some(value)) => Some(value)
+    Ok(None) => None
+    Err(message) => {
+      state.decision_inflight.remove(decision_id)
+      state.mutex.release()
+      agent_io_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        agent_internal("cannot re-read decision: " + message),
+      )
+      return
+    }
+  }
+  match current {
+    Some(now_record) if now_record.status == @contracts.DECISION_STATUS_PENDING =>
+      ()
+    Some(now_record) => {
+      state.decision_inflight.remove(decision_id)
+      state.mutex.release()
+      agent_io_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        agent_conflict("decision is already " + now_record.status),
+      )
+      return
+    }
+    None => {
+      state.decision_inflight.remove(decision_id)
+      state.mutex.release()
+      agent_io_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        agent_not_found("decision not found"),
+      )
+      return
+    }
+  }
+  // Pending approvals that survived past their Run/AgentSession boundary fail
+  // closed: record as expired and never transition/dispatch the Run.
+  match approval_stale_reason_locked(state, record) {
+    Some(reason) => {
+      expire_decision_locked(state, record, timestamp, reason)
+      state.decision_inflight.remove(decision_id)
+      state.mutex.release()
+      audit(
+        state,
+        "decision.expire",
+        "host",
+        "decision/" + decision_id,
+        "expired",
+        target=record.run_id,
+        policy=record.kind,
+        detail=reason,
+        decision_id~,
+        run_id=record.run_id,
+      )
+      agent_io_error(
+        state,
+        sink,
+        request,
+        client_request_id,
+        agent_conflict(reason),
+      )
+      return
+    }
+    None => ()
+  }
   // ADR-0017 §3.6: resolving a project access revocation Decision performs the
   // owner's selected convergence action through the store and publishes the
   // resulting Bot/Chat/Project events before the Decision answer is recorded.
@@ -3022,6 +3470,12 @@ async fn handle_decision_respond(
       }
     None => ()
   }
+  // Release the in-flight claim only after a successful durable answer. A
+  // failed append keeps the claim so replay cannot deliver/execute twice.
+  match persisted {
+    Ok(_) => state.decision_inflight.remove(decision_id)
+    Err(_) => ()
+  }
   state.mutex.release()
   match persisted {
     Ok(_) => {
@@ -3091,6 +3545,8 @@ async fn handle_decision_respond(
           } else {
             answered_by
           },
+          record.agent_session_id,
+          record.chat_id,
         )
       } else if record.kind == @contracts.DECISION_KIND_RECOVERY {
         handle_recovery_decision_respond(
@@ -3238,11 +3694,14 @@ fn reconcile_chat_agent_sessions_locked(
       }
       state.sync_bots_events_after(before)
       final_record = ended
-      expire_session_decisions(state, record.id, timestamp)
-      if record.runtime_session_id != "" &&
-        record.runtime_session_id != record.id {
-        expire_session_decisions(state, record.runtime_session_id, timestamp)
-      }
+      expire_agent_session_decisions_locked(
+        state,
+        record.runtime_session_id,
+        record.id,
+        record.chat_id,
+        timestamp,
+        "session ended before the decision was answered",
+      )
     }
     if final_record.end_reason ==
       @contracts.AGENT_SESSION_END_REASON_HOST_RESTARTED {
@@ -3312,6 +3771,11 @@ pub async fn reconcile_agent_sessions(
     }
   }
   for record in p {
+    if record.kind == @contracts.DECISION_KIND_PROJECT_ACCESS_REVOKED {
+      // Owner convergence Decisions survive host restart; otherwise a revoked
+      // project Chat would lose its only readable recovery action.
+      continue
+    }
     let expired = {
       ..record,
       status: @contracts.DECISION_STATUS_EXPIRED,

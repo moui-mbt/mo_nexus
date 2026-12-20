@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # MoNexus M5 — task/run scheduling, evidence gate, events and search smoke.
 #
+# Also covers ADR-0017 P3 compatibility: plain Task/Run JSON omits Chat linkage
+# keys, and every Run-owned Artifact carries its `run_id` backlink both before
+# and after a host restart.
+#
 # TEST HARNESS ONLY. The SSH section starts an ephemeral, non-root sshd on a
 # random loopback port with a temp HOME, exactly like the M3 smoke script. If
 # sshd is unavailable that section is skipped; everything else still runs.
@@ -94,6 +98,16 @@ rpc() { # method params-json [state_dir]
   "$HOST_BIN" rpc --state-dir "$state" --method "$1" --params "$2" 2>&1
 }
 
+port_open() { # tcp_port
+  if command -v nc >/dev/null 2>&1; then
+    nc -z 127.0.0.1 "$1" >/dev/null 2>&1
+  elif command -v ss >/dev/null 2>&1; then
+    ss -ltn 2>/dev/null | grep -Fq "127.0.0.1:$1"
+  else
+    return 1
+  fi
+}
+
 run_status() { # run_id
   rpc run.get "$(jq -n --arg id "$1" '{run_id:$id}')" | jq -r '.run.status // "missing"'
 }
@@ -173,6 +187,10 @@ RUN2="$(rpc run.create "$(jq -n --arg tk "$TK" --arg ws "$WS" '{
   command:"true", idempotency_key:"demo/0"
 }')")"
 eq 'idempotent dispatch returns the same run' "$RID" "$(printf '%s' "$RUN2" | jq -r '.run.id')"
+eq 'plain Task JSON omits chat linkage keys' 'false' \
+  "$(printf '%s' "$TASK" | jq -r '.task | has("chat_id") or has("agent_session_id")')"
+eq 'plain Run JSON omits chat linkage keys' 'false' \
+  "$(printf '%s' "$RUN" | jq -r '.run | has("chat_id") or has("agent_session_id")')"
 
 if wait_run "$RID" succeeded 200; then pass 'run reached succeeded'; else fail 'run reached succeeded' "$(rpc run.get "$(jq -n --arg id "$RID" '{run_id:$id}')")"; fi
 DETAIL="$(rpc run.get "$(jq -n --arg id "$RID" '{run_id:$id}')")"
@@ -180,6 +198,8 @@ eq 'run stop_reason records the gate' 'verified' "$(printf '%s' "$DETAIL" | jq -
 eq 'two verify commands produced two evidence rows' '2' "$(printf '%s' "$DETAIL" | jq -r '.evidence | length')"
 [ "$(printf '%s' "$DETAIL" | jq -r '.evidence | all(.passed == true)')" = "true" ] && pass 'every evidence row passed' || fail 'every evidence row passed' "$DETAIL"
 [ "$(printf '%s' "$DETAIL" | jq -r '.artifacts | length >= 3')" = "true" ] && pass 'run + verify outputs are artifacts' || fail 'artifacts exist' "$DETAIL"
+eq 'every Run artifact carries the Run backlink' 'true' \
+  "$(printf '%s' "$DETAIL" | jq -r --arg rid "$RID" '(.artifacts | length) > 0 and (.artifacts | all(.run_id == $rid))')"
 contains 'run detail carries the worktree diff' 'changed' "$(printf '%s' "$DETAIL" | jq -r '.diff')"
 eq 'run bound itself to a worktree' 'true' "$(printf '%s' "$DETAIL" | jq -r '.run.worktree_id != ""')"
 
@@ -313,7 +333,7 @@ EOF
   SSHD_PID=$!
   READY=0
   for _ in $(seq 1 100); do
-    if kill -0 "$SSHD_PID" 2>/dev/null && ss -ltn 2>/dev/null | grep -Fq "127.0.0.1:$SSH_PORT"; then READY=1; break; fi
+    if kill -0 "$SSHD_PID" 2>/dev/null && port_open "$SSH_PORT"; then READY=1; break; fi
     sleep 0.1
   done
   if [ "$READY" -eq 1 ]; then pass "ephemeral sshd on 127.0.0.1:$SSH_PORT"; else fail 'ephemeral sshd did not start' "$(cat "$SSH_TMP/sshd.log" 2>/dev/null || true)"; fi
@@ -364,7 +384,10 @@ EVSEQ="$("$HOST_BIN" status --state-dir "$STATE" | sed -n 's/^event_seq=//p')"
 [ -n "$EVSEQ" ] && [ "$EVSEQ" != "0" ] && pass "restart kept the event log (event_seq=$EVSEQ)" || fail 'restart kept the event log' "event_seq=$EVSEQ"
 eq 'run survives the restart' 'succeeded' "$(run_status "$RID")"
 eq 'task survives the restart' 'succeeded' "$(rpc task.get "$(jq -n --arg id "$TK" '{task_id:$id}')" | jq -r '.task.status')"
-eq 'evidence survives the restart' '2' "$(rpc run.get "$(jq -n --arg id "$RID" '{run_id:$id}')" | jq -r '.evidence | length')"
+DETAIL_RESTART="$(rpc run.get "$(jq -n --arg id "$RID" '{run_id:$id}')")"
+eq 'evidence survives the restart' '2' "$(printf '%s' "$DETAIL_RESTART" | jq -r '.evidence | length')"
+eq 'Run artifact backlinks survive the restart' 'true' \
+  "$(printf '%s' "$DETAIL_RESTART" | jq -r --arg rid "$RID" '(.artifacts | length) > 0 and (.artifacts | all(.run_id == $rid))')"
 eq 'search index survives the restart' 'true' "$(rpc search.sessions '{"query":"smoke accepts the lint finding"}' | jq -r '.hits | length > 0')"
 
 # ---------------------------------------------------------------------------

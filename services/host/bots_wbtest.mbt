@@ -5209,6 +5209,80 @@ async test "chat.agent.switch prepares a new runtime, commits a visible handoff 
       let old_runtime_id = old_session.runtime_session_id
       assert_eq(bots_host_runtime_count(state), 1)
 
+      // Seed pending old-session Decisions (permission bound to the runtime
+      // handle, approval bound to the canonical session boundary) so the switch
+      // commit must expire them even though neither has a live answer yet.
+      let old_pending_permission = @contracts.DecisionRecord::new(
+        id=@contracts.new_id("dec", 7_704L),
+        kind=@contracts.DECISION_KIND_PERMISSION,
+        title="Permission request: shell",
+        detail="old runtime asked for shell access",
+        session_id=old_runtime_id,
+        agent_id=old_agent.id,
+        options=[
+          @contracts.DecisionOption::new(
+            option_id="allow_once",
+            name="Allow once",
+            kind="allow_once",
+          ),
+        ],
+        created_at=now,
+      ).with_project_scope(
+        project_id="",
+        bot_id=bot.id,
+        chat_id=chat.id,
+        agent_session_id=old_session.id,
+      )
+      let old_pending_approval = @contracts.DecisionRecord::new(
+        id=@contracts.new_id("dec", 7_705L),
+        kind=@contracts.DECISION_KIND_APPROVAL,
+        title="Approval needed: old session command",
+        detail="old session left a pending approval",
+        session_id="",
+        agent_id=old_agent.id,
+        options=[
+          @contracts.DecisionOption::new(
+            option_id=@contracts.DECISION_OPTION_APPROVE,
+            name="Approve once",
+            kind="allow_once",
+          ),
+          @contracts.DecisionOption::new(
+            option_id=@contracts.DECISION_OPTION_DENY,
+            name="Deny",
+            kind="reject_once",
+          ),
+        ],
+        created_at=now,
+      ).with_project_scope(
+        project_id="",
+        bot_id=bot.id,
+        chat_id=chat.id,
+        agent_session_id=old_session.id,
+        risk=@contracts.RISK_HIGH,
+      )
+      state.mutex.acquire()
+      let seeded_permission_event = state.append_decision_event(
+        @contracts.EVENT_DECISION_REQUESTED,
+        old_pending_permission.id,
+        @contracts.decision_payload(old_pending_permission),
+        old_pending_permission,
+      )
+      let seeded_approval_event = state.append_decision_event(
+        @contracts.EVENT_DECISION_REQUESTED,
+        old_pending_approval.id,
+        @contracts.decision_payload(old_pending_approval),
+        old_pending_approval,
+      )
+      state.mutex.release()
+      match seeded_permission_event {
+        Ok(_) => ()
+        Err(message) => fail("cannot seed old permission Decision: " + message)
+      }
+      match seeded_approval_event {
+        Ok(_) => ()
+        Err(message) => fail("cannot seed old approval Decision: " + message)
+      }
+
       let before_switch = match state.store.last_seq() {
         Ok(value) => value
         Err(message) => fail("last_seq failed: " + message)
@@ -5302,6 +5376,92 @@ async test "chat.agent.switch prepares a new runtime, commits a visible handoff 
       assert_true(!bots_host_has_runtime(state, old_runtime_id))
       assert_true(bots_host_has_runtime(state, switched.to_session.runtime_session_id))
       assert_eq(bots_host_runtime_count(state), 1)
+
+      // The switch commit expired the old session's pending Decisions under the
+      // same lock; neither can authorize the new AgentSession.
+      let expired_after_switch = bots_host_decision_list(
+        state,
+        "cid_switch_expired_decisions",
+        @contracts.DECISION_STATUS_EXPIRED,
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let expired_old_permission = expired_after_switch.filter(fn(record) {
+        record.id == old_pending_permission.id
+      })
+      assert_eq(expired_old_permission.length(), 1)
+      assert_eq(
+        expired_old_permission[0].status,
+        @contracts.DECISION_STATUS_EXPIRED,
+      )
+      assert_true(
+        expired_old_permission[0].delivery_error.contains(
+          "Agent switched before the decision was answered",
+        ),
+      )
+      assert_eq(expired_old_permission[0].agent_session_id, old_session.id)
+      let expired_old_approval = expired_after_switch.filter(fn(record) {
+        record.id == old_pending_approval.id
+      })
+      assert_eq(expired_old_approval.length(), 1)
+      assert_eq(
+        expired_old_approval[0].status,
+        @contracts.DECISION_STATUS_EXPIRED,
+      )
+      assert_true(
+        expired_old_approval[0].delivery_error.contains(
+          "Agent switched before the decision was answered",
+        ),
+      )
+      assert_eq(expired_old_approval[0].agent_session_id, old_session.id)
+      let pending_after_switch = bots_host_decision_list(
+        state,
+        "cid_switch_pending_decisions",
+        @contracts.DECISION_STATUS_PENDING,
+      ) catch {
+        error => fail(error.to_string())
+      }
+      assert_eq(pending_after_switch.length(), 0)
+      let old_permission_answer_text = bots_host_call(
+        state,
+        @contracts.RpcRequest::new(
+          "req_switch_answer_old_permission",
+          @contracts.METHOD_DECISION_RESPOND,
+          @contracts.decision_respond_params(
+            "cid_switch_answer_old_permission",
+            old_pending_permission.id,
+            "allow_once",
+            "allow old session permission",
+            "owner",
+          ),
+        ),
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let old_permission_answer_error = bots_host_error(
+        old_permission_answer_text,
+      )
+      assert_eq(bots_host_error_kind(old_permission_answer_error), "conflict")
+      assert_true(old_permission_answer_error.message.contains("already expired"))
+      let old_approval_answer_text = bots_host_call(
+        state,
+        @contracts.RpcRequest::new(
+          "req_switch_answer_old_approval",
+          @contracts.METHOD_DECISION_RESPOND,
+          @contracts.decision_respond_params(
+            "cid_switch_answer_old_approval",
+            old_pending_approval.id,
+            @contracts.DECISION_OPTION_APPROVE,
+            "approve old session approval",
+            "owner",
+          ),
+        ),
+      ) catch {
+        error => fail(error.to_string())
+      }
+      let old_approval_answer_error = bots_host_error(old_approval_answer_text)
+      assert_eq(bots_host_error_kind(old_approval_answer_error), "conflict")
+      assert_true(old_approval_answer_error.message.contains("already expired"))
 
       // A visible, stable, system-role boundary message records the handoff
       // and what is/is not inherited.

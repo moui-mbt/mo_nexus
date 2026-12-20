@@ -23,7 +23,12 @@
 # with project_access_revoked, live runtime stops, later turns/Runs/start are
 # denied, the owner gets a readable Decision with regrant/add_participant/
 # archive_chat options, duplicate removal is refused without duplicate events,
-# regrant allows a fresh session, and archive_chat retains the transcript).
+# regrant allows a fresh session, and archive_chat retains the transcript),
+# and ADR-0017 P3 acceptance auditing (chat Task/Run canonical AgentSession
+# links, approval Decision project/bot/chat/AgentSession scope and risk,
+# consume-once approval replay with no second policy.approve audit, old-session
+# approvals expiring fail-closed on switch and revocation, and a post-switch
+# Run using the new canonical session).
 #
 # Usage:
 #   bash scripts/chat_task_smoke.sh
@@ -224,7 +229,8 @@ TASK="$(rpc task.create "$(jq -cn --arg chat "$CHAT_ID" \
     status:"running",chat_id:$chat,accept_mode:"human"}')")"
 check "task.create makes a running, human-acceptance chat Task" \
   ".task.status == \"running\" and .task.chat_id == \"$CHAT_ID\" and
-   .task.accept_mode == \"human\" and .task.assignee_bot_id == \"$BOT_ID\"" \
+   .task.accept_mode == \"human\" and .task.assignee_bot_id == \"$BOT_ID\" and
+   .task.agent_session_id == \"$SID\"" \
   "$TASK"
 TASK_ID="$(pick "$TASK" 'task.id')"
 
@@ -304,7 +310,8 @@ check "task.get keeps the acceptance record" \
 TASK2="$(rpc task.create "$(jq -cn --arg chat "$CHAT_ID" \
   '{title:"Tighten the table",goal:"Widen the price column.",
     status:"running",chat_id:$chat,accept_mode:"human"}')")"
-check "a second chat Task is created" ".task.chat_id == \"$CHAT_ID\"" "$TASK2"
+check "a second chat Task is created" \
+  ".task.chat_id == \"$CHAT_ID\" and .task.agent_session_id == \"$SID\"" "$TASK2"
 TASK2_ID="$(pick "$TASK2" 'task.id')"
 rpc chat.send "$(jq -cn --arg chat "$CHAT_ID" \
   '{chat_id:$chat,text:"Tighten the table.",actor:"owner"}')" >/dev/null
@@ -341,13 +348,15 @@ check "the revised work is accepted" '.task.status == "succeeded"' "$REVIEW2"
 OUT1="$(rpc artifact.save "$(jq -cn --arg id "$TASK_ID" \
   '{task_id:$id,base_version:0,media_type:"text/markdown",
     body:"# Pricing table\n\n| Vendor | Team |\n| --- | --- |\n| B | $24 |\n" }')")"
-check "artifact.save writes the first output version" \
+check "artifact.save writes the first output version linked to its Task" \
   '.artifact.version == 1 and .artifact.kind == "document" and
+   .artifact.task_id == "'"$TASK_ID"'" and
    .artifact.title == "Prepare the pricing table.md"' "$OUT1"
 ART_ID="$(pick "$OUT1" 'artifact.id')"
 LIST1="$(rpc artifact.list "$(jq -cn --arg id "$TASK_ID" '{task_id:$id}')")"
-check "artifact.list returns the output chain" \
-  '(.artifacts | length) == 1 and .artifacts[0].id == "'"$ART_ID"'"' "$LIST1"
+check "artifact.list returns the output chain with its Task backlink" \
+  '(.artifacts | length) == 1 and .artifacts[0].id == "'"$ART_ID"'" and
+   .artifacts[0].task_id == "'"$TASK_ID"'"' "$LIST1"
 READ1="$(rpc artifact.read "$(jq -cn --arg id "$ART_ID" '{artifact_id:$id}')")"
 check "artifact.read returns the stored Markdown" \
   '(.text | contains("| B | $24 |"))' "$READ1"
@@ -377,6 +386,111 @@ if printf '%s' "$STALE" | grep -q 'changed to version 2'; then
 else
   fail "a stale base_version is refused" "$STALE"
 fi
+
+# ADR-0017 P3 acceptance audit: a high-risk Run on a chat Task parks in
+# waiting_approval, its approval Decision binds Project/Bot/Chat/AgentSession
+# scope and risk, approving queues it once, and a replay is refused without a
+# second policy.approve audit.
+P3_TASK="$(rpc task.create "$(jq -cn --arg chat "$CHAT_ID" \
+  '{title:"P3 approval smoke task",
+    goal:"exercise approval scope and replay.",
+    status:"running",chat_id:$chat,accept_mode:"human"}')")"
+check "P3 task.create binds the chat Task to the active canonical AgentSession" \
+  '.task.chat_id == "'"$CHAT_ID"'" and .task.agent_session_id == "'"$SID"'" and
+   .task.assignee_bot_id == "'"$BOT_ID"'" and .task.status == "running"' \
+  "$P3_TASK"
+P3_TASK_ID="$(pick "$P3_TASK" 'task.id')"
+P3_RUN="$(rpc run.create "$(jq -cn --arg task "$P3_TASK_ID" --arg ws "$WS_ID" \
+  '{client_request_id:"cid_p3_run_1",task_id:$task,workspace_id:$ws,
+    mode:"command",command:"rm -rf build",idempotency_key:"p3/approval/1"}')")"
+check "P3 run.create links the Run to its Chat and canonical AgentSession" \
+  '.run.status == "waiting_approval" and .run.stop_reason == "policy_approval" and
+   .run.chat_id == "'"$CHAT_ID"'" and .run.agent_session_id == "'"$SID"'"' \
+  "$P3_RUN"
+P3_RUN_ID="$(pick "$P3_RUN" 'run.id')"
+P3_DEC_LIST="$(rpc decision.list '{"status":"pending"}')"
+check_args "P3 approval Decision binds Project/Bot/Chat/AgentSession scope and risk" \
+  '([ .decisions[] | select(.run_id == $run and .kind == "approval") ] | length) == 1 and
+   ([ .decisions[] | select(.run_id == $run and .kind == "approval") ][0] |
+    (.status == "pending" and .project_id == "" and .bot_id == $bot and
+     .chat_id == $chat and .agent_session_id == $sid and .risk == "high" and
+     .session_id == "" and (.title | contains("Approval needed")) and
+     (.detail | contains("Risk: high")) and
+     (.detail | contains("Run: " + $run))))' \
+  "$P3_DEC_LIST" --arg run "$P3_RUN_ID" --arg bot "$BOT_ID" \
+  --arg chat "$CHAT_ID" --arg sid "$SID"
+P3_DEC_ID="$(printf '%s' "$P3_DEC_LIST" | jq -r --arg run "$P3_RUN_ID" \
+  '(.result // .) | [.decisions[] | select(.run_id == $run and
+   .kind == "approval" and .status == "pending")][0].id // empty')"
+[ -n "$P3_DEC_ID" ] && pass "P3 approval Decision carries an id" ||
+  fail "P3 approval Decision carries an id" "$P3_DEC_LIST"
+P3_APPROVE_PARAMS="$(jq -cn --arg id "$P3_DEC_ID" \
+  '{client_request_id:"cid_p3_approve_1",decision_id:$id,
+    option_id:"approve",text:"owner approved the P3 smoke command",
+    answered_by:"owner"}')"
+P3_APPROVE="$(rpc decision.respond "$P3_APPROVE_PARAMS")"
+check "P3 approving the high-risk command answers the scoped approval Decision" \
+  '.decision.status == "answered" and .decision.option_id == "approve" and
+   .decision.delivery_error == "" and .decision.risk == "high" and
+   .decision.agent_session_id == "'"$SID"'"' "$P3_APPROVE"
+P3_AFTER=""
+for _ in $(seq 1 200); do
+  P3_AFTER="$(rpc run.get "$(jq -cn --arg id "$P3_RUN_ID" '{run_id:$id}')")"
+  [ "$(pick "$P3_AFTER" 'run.status')" = "succeeded" ] && break
+  sleep 0.1
+done
+check "the approved high-risk Run executes once and settles" \
+  '.run.status == "succeeded" and .run.chat_id == "'"$CHAT_ID"'" and
+   .run.agent_session_id == "'"$SID"'"' "$P3_AFTER"
+P3_RETRY="$(rpc decision.respond "$P3_APPROVE_PARAMS")"
+check "an idempotent approval retry returns the recorded answer" \
+  '.decision.status == "answered" and .decision.option_id == "approve" and
+   .decision.delivery_error == ""' "$P3_RETRY"
+P3_REPLAY="$(rpc decision.respond "$(jq -cn --arg id "$P3_DEC_ID" \
+  '{client_request_id:"cid_p3_approve_replay",decision_id:$id,
+    option_id:"approve",text:"replayed approval",answered_by:"owner"}')")"
+contains "replaying an answered approval with a new request is refused" \
+  'already answered' "$P3_REPLAY"
+contains "replayed approval reports Conflict" 'Conflict' "$P3_REPLAY"
+P3_AFTER_REPLAY="$(rpc run.get "$(jq -cn --arg id "$P3_RUN_ID" '{run_id:$id}')")"
+check "approval replay leaves the settled Run unchanged" \
+  '.run.status == "succeeded"' "$P3_AFTER_REPLAY"
+P3_AUDIT="$(rpc audit.list "$(jq -cn --arg run "$P3_RUN_ID" '{run_id:$run,limit:100}')")"
+check_args "approval replay appends no second policy.approve audit" \
+  '([ .audit[] | select(.action == "policy.approve" and .run_id == $run) ] | length) == 1' \
+  "$P3_AUDIT" --arg run "$P3_RUN_ID"
+
+# The old-session approval below is seeded while $SID is still active; the
+# switch must expire it before any answer can reach the new AgentSession.
+P3_OLD_TASK="$(rpc task.create "$(jq -cn --arg chat "$CHAT_ID" \
+  '{title:"P3 stale approval task",
+    goal:"prove old session approvals cannot authorize a new session.",
+    status:"running",chat_id:$chat,accept_mode:"human"}')")"
+check "the stale-approval Task links the old canonical AgentSession" \
+  '.task.chat_id == "'"$CHAT_ID"'" and .task.agent_session_id == "'"$SID"'" and
+   .task.assignee_bot_id == "'"$BOT_ID"'"' "$P3_OLD_TASK"
+P3_OLD_TASK_ID="$(pick "$P3_OLD_TASK" 'task.id')"
+P3_OLD_RUN="$(rpc run.create "$(jq -cn --arg task "$P3_OLD_TASK_ID" --arg ws "$WS_ID" \
+  '{client_request_id:"cid_p3_old_run",task_id:$task,workspace_id:$ws,
+    mode:"command",command:"rm -rf build",
+    idempotency_key:"p3/approval/old"}')")"
+check "the pre-switch high-risk Run links the old Chat AgentSession" \
+  '.run.status == "waiting_approval" and .run.chat_id == "'"$CHAT_ID"'" and
+   .run.agent_session_id == "'"$SID"'"' "$P3_OLD_RUN"
+P3_OLD_RUN_ID="$(pick "$P3_OLD_RUN" 'run.id')"
+P3_OLD_PENDING="$(rpc decision.list '{"status":"pending"}')"
+check_args "the pre-switch approval Decision binds the old AgentSession boundary" \
+  '([ .decisions[] | select(.run_id == $run and .kind == "approval") ] | length) == 1 and
+   ([ .decisions[] | select(.run_id == $run and .kind == "approval") ][0] |
+    (.status == "pending" and .project_id == "" and .bot_id == $bot and
+     .chat_id == $chat and .agent_session_id == $sid and .risk == "high"))' \
+  "$P3_OLD_PENDING" --arg run "$P3_OLD_RUN_ID" --arg bot "$BOT_ID" \
+  --arg chat "$CHAT_ID" --arg sid "$SID"
+P3_OLD_DEC_ID="$(printf '%s' "$P3_OLD_PENDING" | jq -r --arg run "$P3_OLD_RUN_ID" \
+  '(.result // .) | [.decisions[] | select(.run_id == $run and
+   .kind == "approval" and .status == "pending")][0].id // empty')"
+[ -n "$P3_OLD_DEC_ID" ] && pass "the pre-switch approval Decision carries an id" ||
+  fail "the pre-switch approval Decision carries an id" "$P3_OLD_PENDING"
 
 # ADR-0017 §3.5: chat.agent.switch prepares the target runtime before commit,
 # ends the old session, records a visible handoff boundary, starts one new
@@ -512,6 +626,94 @@ MSGS_RETRY="$(rpc chat.messages "$(jq -cn --arg chat "$CHAT_ID" \
 check "a retried switch does not append a second boundary" \
   '([ .messages[] | select(.body_ref == "'"$BOUNDARY_ID"'") ] | length) == 1' \
   "$MSGS_RETRY"
+
+# P3 fail-closed: the old session's pending approval expires at the switch,
+# cannot be answered onto the new session, and adds no policy.approve audit.
+P3_OLD_EXPIRED="$(rpc decision.list '{}')"
+check_args "the switch expires the old-session approval Decision" \
+  '([ .decisions[] | select(.id == $dec) ][0] |
+    (.status == "expired" and .option_id == "" and
+     (.delivery_error | contains("Agent switched before the decision was answered")) and
+     .agent_session_id == $sid and .chat_id == $chat and .bot_id == $bot and
+     .risk == "high"))' \
+  "$P3_OLD_EXPIRED" --arg dec "$P3_OLD_DEC_ID" --arg sid "$SID" \
+  --arg chat "$CHAT_ID" --arg bot "$BOT_ID"
+P3_STALE_ANSWER_PARAMS="$(jq -cn --arg id "$P3_OLD_DEC_ID" \
+  '{client_request_id:"cid_p3_stale_approve",decision_id:$id,
+    option_id:"approve",text:"late old-session answer",answered_by:"owner"}')"
+P3_STALE_ANSWER="$(rpc decision.respond "$P3_STALE_ANSWER_PARAMS")"
+contains "answering an expired old-session approval is refused" \
+  'already expired' "$P3_STALE_ANSWER"
+contains "expired old-session approval answer reports Conflict" \
+  'Conflict' "$P3_STALE_ANSWER"
+P3_OLD_RUN_AFTER="$(rpc run.get "$(jq -cn --arg id "$P3_OLD_RUN_ID" '{run_id:$id}')")"
+check "the stale approval answer leaves the old Run waiting_approval" \
+  '.run.status == "waiting_approval" and .run.chat_id == "'"$CHAT_ID"'" and
+   .run.agent_session_id == "'"$SID"'"' "$P3_OLD_RUN_AFTER"
+P3_OLD_AUDIT="$(rpc audit.list "$(jq -cn --arg run "$P3_OLD_RUN_ID" '{run_id:$run,limit:100}')")"
+check_args "no policy.approve audit is recorded for the stale old-session approval" \
+  '([ .audit[] | select(.action == "policy.approve" and .run_id == $run) ] | length) == 0' \
+  "$P3_OLD_AUDIT" --arg run "$P3_OLD_RUN_ID"
+P3_PENDING_AFTER_SWITCH="$(rpc decision.list '{"status":"pending"}')"
+check_args "the switch leaves no pending approval Decision for the Chat" \
+  '([ .decisions[] | select(.chat_id == $chat and .kind == "approval") ] | length) == 0' \
+  "$P3_PENDING_AFTER_SWITCH" --arg chat "$CHAT_ID"
+P3_TASK_AFTER_SWITCH="$(rpc task.get "$(jq -cn --arg id "$P3_OLD_TASK_ID" '{task_id:$id}')")"
+check "the old chat Task keeps its original canonical AgentSession boundary" \
+  '.task.chat_id == "'"$CHAT_ID"'" and .task.agent_session_id == "'"$SID"'"' \
+  "$P3_TASK_AFTER_SWITCH"
+P3_NEW_RUN="$(rpc run.create "$(jq -cn --arg task "$P3_OLD_TASK_ID" --arg ws "$WS_ID" \
+  '{client_request_id:"cid_p3_new_run",task_id:$task,workspace_id:$ws,
+    mode:"command",command:"rm -rf build",
+    idempotency_key:"p3/approval/new"}')")"
+check "a Run created after the switch binds the new canonical AgentSession" \
+  '.run.status == "waiting_approval" and .run.chat_id == "'"$CHAT_ID"'" and
+   .run.agent_session_id == "'"$TO_SID"'"' "$P3_NEW_RUN"
+P3_NEW_RUN_ID="$(pick "$P3_NEW_RUN" 'run.id')"
+P3_NEW_PENDING="$(rpc decision.list '{"status":"pending"}')"
+check_args "the new Run's approval Decision binds the new AgentSession boundary" \
+  '([ .decisions[] | select(.run_id == $run and .kind == "approval") ] | length) == 1 and
+   ([ .decisions[] | select(.run_id == $run and .kind == "approval") ][0] |
+    (.status == "pending" and .id != $old and .project_id == "" and
+     .bot_id == $bot and .chat_id == $chat and
+     .agent_session_id == $new_sid and .risk == "high"))' \
+  "$P3_NEW_PENDING" --arg run "$P3_NEW_RUN_ID" --arg old "$P3_OLD_DEC_ID" \
+  --arg bot "$BOT_ID" --arg chat "$CHAT_ID" --arg new_sid "$TO_SID"
+P3_NEW_DEC_ID="$(printf '%s' "$P3_NEW_PENDING" | jq -r --arg run "$P3_NEW_RUN_ID" \
+  '(.result // .) | [.decisions[] | select(.run_id == $run and
+   .kind == "approval" and .status == "pending")][0].id // empty')"
+[ -n "$P3_NEW_DEC_ID" ] && pass "the post-switch approval Decision carries an id" ||
+  fail "the post-switch approval Decision carries an id" "$P3_NEW_PENDING"
+P3_NEW_APPROVE_PARAMS="$(jq -cn --arg id "$P3_NEW_DEC_ID" \
+  '{client_request_id:"cid_p3_new_approve",decision_id:$id,
+    option_id:"approve",text:"owner approved the post-switch command",
+    answered_by:"owner"}')"
+P3_NEW_APPROVE="$(rpc decision.respond "$P3_NEW_APPROVE_PARAMS")"
+check "the post-switch approval Decision is answerable once" \
+  '.decision.status == "answered" and .decision.option_id == "approve" and
+   .decision.delivery_error == "" and .decision.agent_session_id == "'"$TO_SID"'"' \
+  "$P3_NEW_APPROVE"
+P3_NEW_AFTER=""
+for _ in $(seq 1 200); do
+  P3_NEW_AFTER="$(rpc run.get "$(jq -cn --arg id "$P3_NEW_RUN_ID" '{run_id:$id}')")"
+  [ "$(pick "$P3_NEW_AFTER" 'run.status')" = "succeeded" ] && break
+  sleep 0.1
+done
+check "the post-switch high-risk Run settles under the new AgentSession" \
+  '.run.status == "succeeded" and .run.chat_id == "'"$CHAT_ID"'" and
+   .run.agent_session_id == "'"$TO_SID"'"' "$P3_NEW_AFTER"
+P3_OLD_RETRY="$(rpc decision.respond "$P3_STALE_ANSWER_PARAMS")"
+contains "the old approval stays non-reusable after the new approval" \
+  'already expired' "$P3_OLD_RETRY"
+contains "replaying the old approval still reports Conflict" \
+  'Conflict' "$P3_OLD_RETRY"
+P3_OLD_RUN_FINAL="$(rpc run.get "$(jq -cn --arg id "$P3_OLD_RUN_ID" '{run_id:$id}')")"
+check "the old approval replay leaves its Run waiting_approval" \
+  '.run.status == "waiting_approval"' "$P3_OLD_RUN_FINAL"
+P3_OLD_AUDIT_FINAL="$(rpc audit.list "$(jq -cn --arg run "$P3_OLD_RUN_ID" '{run_id:$run,limit:100}')")"
+check_args "the old approval replay adds no policy.approve audit" \
+  '([ .audit[] | select(.action == "policy.approve" and .run_id == $run) ] | length) == 0' \
+  "$P3_OLD_AUDIT_FINAL" --arg run "$P3_OLD_RUN_ID"
 
 ASST_BEFORE_SWITCH="$(printf '%s' "$MSGS_SWITCHED" | jq -r \
   '(.result // .) | [.messages[]? | select(.role == "assistant")] | length')"
@@ -952,8 +1154,33 @@ RTASK="$(rpc task.create "$(jq -cn --arg chat "$RCHAT_ID" \
     status:"running",chat_id:$chat,accept_mode:"human"}')")"
 check "task.create attributes a project Chat Task before revocation" \
   '.task.chat_id == "'"$RCHAT_ID"'" and .task.assignee_bot_id == "'"$BOT_ID"'" and
-   .task.status == "running"' "$RTASK"
+   .task.status == "running" and .task.agent_session_id == "'"$RSID"'"' "$RTASK"
 RTASK_ID="$(pick "$RTASK" 'task.id')"
+
+# Seed a high-risk Run whose approval Decision is bound to the project-scoped
+# session; the revocation must expire it without erasing the owner's
+# revocation Decision.
+R_APP_RUN="$(rpc run.create "$(jq -cn --arg task "$RTASK_ID" --arg ws "$WS_ID" \
+  '{client_request_id:"cid_p3_revoke_run",task_id:$task,workspace_id:$ws,
+    mode:"command",command:"rm -rf build",
+    idempotency_key:"p3/approval/revoke"}')")"
+check "P3 project-scoped Run links its Chat and active AgentSession" \
+  '.run.status == "waiting_approval" and .run.chat_id == "'"$RCHAT_ID"'" and
+   .run.agent_session_id == "'"$RSID"'"' "$R_APP_RUN"
+R_APP_RUN_ID="$(pick "$R_APP_RUN" 'run.id')"
+R_APP_PENDING="$(rpc decision.list '{"status":"pending"}')"
+check_args "P3 project approval Decision binds Project/Bot/Chat/AgentSession scope and risk" \
+  '([ .decisions[] | select(.run_id == $run and .kind == "approval") ] | length) == 1 and
+   ([ .decisions[] | select(.run_id == $run and .kind == "approval") ][0] |
+    (.status == "pending" and .project_id == $project and .bot_id == $bot and
+     .chat_id == $chat and .agent_session_id == $sid and .risk == "high"))' \
+  "$R_APP_PENDING" --arg run "$R_APP_RUN_ID" --arg project "$PROJECT_ID" \
+  --arg bot "$BOT_ID" --arg chat "$RCHAT_ID" --arg sid "$RSID"
+R_APP_DEC_ID="$(printf '%s' "$R_APP_PENDING" | jq -r --arg run "$R_APP_RUN_ID" \
+  '(.result // .) | [.decisions[] | select(.run_id == $run and
+   .kind == "approval" and .status == "pending")][0].id // empty')"
+[ -n "$R_APP_DEC_ID" ] && pass "the project approval Decision carries an id" ||
+  fail "the project approval Decision carries an id" "$R_APP_PENDING"
 
 REMOVE1_PARAMS="$(jq -cn --arg project "$PROJECT_ID" --arg bot "$BOT_ID" \
   '{client_request_id:"cid_w4_membership_remove",project_id:$project,
@@ -1058,6 +1285,42 @@ RDEC_ID="$(printf '%s' "$RDEC" | jq -r --arg chat "$RCHAT_ID" \
 [ -n "$RDEC_ID" ] && pass "the revocation Decision carries an id" ||
   fail "the revocation Decision carries an id" "$RDEC"
 
+# P3 fail-closed: revocation expires the old-session approval Decision but
+# keeps the readable owner convergence Decision pending.
+R_APP_EXPIRED="$(rpc decision.list '{}')"
+check_args "revocation expires the old-session approval Decision" \
+  '([ .decisions[] | select(.id == $dec) ][0] |
+    (.status == "expired" and .option_id == "" and
+     (.delivery_error | contains("project access revoked")) and
+     .project_id == $project and .bot_id == $bot and .chat_id == $chat and
+     .agent_session_id == $sid and .risk == "high"))' \
+  "$R_APP_EXPIRED" --arg dec "$R_APP_DEC_ID" --arg project "$PROJECT_ID" \
+  --arg bot "$BOT_ID" --arg chat "$RCHAT_ID" --arg sid "$RSID"
+check_args "revocation keeps the owner convergence Decision pending and scoped" \
+  '([ .decisions[] | select(.chat_id == $chat and .kind == "project_access_revoked" and
+      .status == "pending") ] | length) == 1 and
+   ([ .decisions[] | select(.chat_id == $chat and .kind == "project_access_revoked" and
+      .status == "pending") ][0] |
+    (.id == $rdec and .project_id == $project and .bot_id == $bot and
+     .session_id == $sid))' \
+  "$R_APP_EXPIRED" --arg chat "$RCHAT_ID" --arg rdec "$RDEC_ID" \
+  --arg project "$PROJECT_ID" --arg bot "$BOT_ID" --arg sid "$RSID"
+R_APP_STALE_PARAMS="$(jq -cn --arg id "$R_APP_DEC_ID" \
+  '{client_request_id:"cid_p3_revoke_stale_approve",decision_id:$id,
+    option_id:"approve",text:"late approval after revocation",answered_by:"owner"}')"
+R_APP_STALE="$(rpc decision.respond "$R_APP_STALE_PARAMS")"
+contains "answering an approval expired by revocation is refused" \
+  'already expired' "$R_APP_STALE"
+contains "revoked approval answer reports Conflict" 'Conflict' "$R_APP_STALE"
+R_APP_RUN_AFTER="$(rpc run.get "$(jq -cn --arg id "$R_APP_RUN_ID" '{run_id:$id}')")"
+check "the revoked approval answer leaves its Run waiting_approval" \
+  '.run.status == "waiting_approval" and .run.chat_id == "'"$RCHAT_ID"'" and
+   .run.agent_session_id == "'"$RSID"'"' "$R_APP_RUN_AFTER"
+R_APP_AUDIT="$(rpc audit.list "$(jq -cn --arg run "$R_APP_RUN_ID" '{run_id:$run,limit:100}')")"
+check_args "no policy.approve audit is recorded for the revoked approval" \
+  '([ .audit[] | select(.action == "policy.approve" and .run_id == $run) ] | length) == 0' \
+  "$R_APP_AUDIT" --arg run "$R_APP_RUN_ID"
+
 EVENTS_REV_COUNT="$(printf '%s' "$EVENTS_REVOKE" | jq -r '(.result // .).events | length')"
 EVENTS_REV_NEXT="$(printf '%s' "$EVENTS_REVOKE" | jq -r '(.result // .).next_seq')"
 DUP_RETRY="$(rpc project.membership.remove "$REMOVE1_PARAMS")"
@@ -1115,6 +1378,68 @@ check_args "regrant allows a fresh AgentSession without reusing the revoked one"
    .session.state == "active" and .session.chat_id == $chat and
    .session.project_id == $project and .session.runtime_session_id != "")' \
   "$RSESSION2" --arg old "$RSID" --arg chat "$RCHAT_ID" --arg project "$PROJECT_ID"
+
+# P3: a Run after regrant binds the fresh session; the revoked session's
+# expired approval remains non-reusable and cannot authorize the new session.
+R_FRESH_RUN="$(rpc run.create "$(jq -cn --arg task "$RTASK_ID" --arg ws "$WS_ID" \
+  '{client_request_id:"cid_p3_revoke_fresh_run",task_id:$task,workspace_id:$ws,
+    mode:"command",command:"rm -rf build",
+    idempotency_key:"p3/approval/revoke-fresh"}')")"
+check "a Run after regrant binds the fresh canonical AgentSession" \
+  '.run.status == "waiting_approval" and .run.chat_id == "'"$RCHAT_ID"'" and
+   .run.agent_session_id == "'"$RSID2"'"' "$R_FRESH_RUN"
+R_FRESH_RUN_ID="$(pick "$R_FRESH_RUN" 'run.id')"
+R_FRESH_PENDING="$(rpc decision.list '{"status":"pending"}')"
+check_args "the post-regrant approval Decision binds the fresh AgentSession" \
+  '([ .decisions[] | select(.run_id == $run and .kind == "approval") ] | length) == 1 and
+   ([ .decisions[] | select(.run_id == $run and .kind == "approval") ][0] |
+    (.status == "pending" and .id != $old_dec and .project_id == $project and
+     .bot_id == $bot and .chat_id == $chat and
+     .agent_session_id == $sid2 and .risk == "high"))' \
+  "$R_FRESH_PENDING" --arg run "$R_FRESH_RUN_ID" --arg old_dec "$R_APP_DEC_ID" \
+  --arg project "$PROJECT_ID" --arg bot "$BOT_ID" --arg chat "$RCHAT_ID" \
+  --arg sid2 "$RSID2"
+R_FRESH_DEC_ID="$(printf '%s' "$R_FRESH_PENDING" | jq -r --arg run "$R_FRESH_RUN_ID" \
+  '(.result // .) | [.decisions[] | select(.run_id == $run and
+   .kind == "approval" and .status == "pending")][0].id // empty')"
+[ -n "$R_FRESH_DEC_ID" ] && pass "the post-regrant approval Decision carries an id" ||
+  fail "the post-regrant approval Decision carries an id" "$R_FRESH_PENDING"
+R_FRESH_APPROVE="$(rpc decision.respond "$(jq -cn --arg id "$R_FRESH_DEC_ID" \
+  '{client_request_id:"cid_p3_regrant_approve",decision_id:$id,
+    option_id:"approve",text:"owner approved the post-regrant command",
+    answered_by:"owner"}')")"
+check "the post-regrant approval Decision is answerable once" \
+  '.decision.status == "answered" and .decision.option_id == "approve" and
+   .decision.delivery_error == "" and .decision.agent_session_id == "'"$RSID2"'"' \
+  "$R_FRESH_APPROVE"
+R_FRESH_AFTER=""
+for _ in $(seq 1 200); do
+  R_FRESH_AFTER="$(rpc run.get "$(jq -cn --arg id "$R_FRESH_RUN_ID" '{run_id:$id}')")"
+  [ "$(pick "$R_FRESH_AFTER" 'run.status')" = "succeeded" ] && break
+  sleep 0.1
+done
+check "the post-regrant high-risk Run settles under the fresh AgentSession" \
+  '.run.status == "succeeded" and .run.chat_id == "'"$RCHAT_ID"'" and
+   .run.agent_session_id == "'"$RSID2"'"' "$R_FRESH_AFTER"
+R_APP_STILL="$(rpc decision.list '{}')"
+check_args "the revoked session approval stays expired after regrant" \
+  '([ .decisions[] | select(.id == $dec) ][0] |
+    (.status == "expired" and (.delivery_error | contains("project access revoked")) and
+     .agent_session_id == $sid))' \
+  "$R_APP_STILL" --arg dec "$R_APP_DEC_ID" --arg sid "$RSID"
+R_APP_REPLAY="$(rpc decision.respond "$R_APP_STALE_PARAMS")"
+contains "the revoked approval stays non-reusable after the fresh approval" \
+  'already expired' "$R_APP_REPLAY"
+contains "replaying the revoked approval still reports Conflict" \
+  'Conflict' "$R_APP_REPLAY"
+R_APP_RUN_FINAL="$(rpc run.get "$(jq -cn --arg id "$R_APP_RUN_ID" '{run_id:$id}')")"
+check "the revoked approval replay leaves its Run waiting_approval" \
+  '.run.status == "waiting_approval" and .run.agent_session_id == "'"$RSID"'"' \
+  "$R_APP_RUN_FINAL"
+R_APP_AUDIT_FINAL="$(rpc audit.list "$(jq -cn --arg run "$R_APP_RUN_ID" '{run_id:$run,limit:100}')")"
+check_args "the revoked approval replay adds no policy.approve audit" \
+  '([ .audit[] | select(.action == "policy.approve" and .run_id == $run) ] | length) == 0' \
+  "$R_APP_AUDIT_FINAL" --arg run "$R_APP_RUN_ID"
 
 RSEND_FRESH="$(rpc chat.send "$(jq -cn --arg chat "$RCHAT_ID" \
   '{chat_id:$chat,text:"Fresh turn after regrant.",actor:"owner"}')")"

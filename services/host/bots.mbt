@@ -2819,6 +2819,18 @@ async fn handle_chat_agent_switch(
   ) {
     Ok(value) => {
       state.sync_bots_events_after(before)
+      let (old_ended, _new_started, _boundary_record) = value
+      // The old session ended in this transaction. Expire its still-pending
+      // Decisions immediately, while still holding the lock, so no old
+      // approval/permission can be answered onto the new AgentSession.
+      expire_agent_session_decisions_locked(
+        state,
+        old_ended.runtime_session_id,
+        old_ended.id,
+        chat_now.id,
+        commit_now,
+        "Agent switched before the decision was answered",
+      )
       state.mutex.release()
       value
     }
@@ -3875,6 +3887,17 @@ async fn handle_project_membership_remove(
   match revoked {
     Ok(outcome) => {
       for session in outcome.ended_sessions {
+        // Expire pending permissions/approvals for every ended session, even
+        // when its live runtime already disappeared. The revocation Decision
+        // itself is excluded by `expire_agent_session_decisions_locked`.
+        expire_agent_session_decisions_locked(
+          state,
+          session.runtime_session_id,
+          session.id,
+          session.chat_id,
+          now,
+          "project access revoked before the decision was answered",
+        )
         let runtime_id = session.runtime_session_id
         if runtime_id != "" &&
           state.agent_sessions.contains(runtime_id) &&

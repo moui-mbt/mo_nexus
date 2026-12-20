@@ -420,6 +420,15 @@ eq 'high-risk command starts waiting for approval' 'waiting_approval' "$(printf 
 DEC7="$(rpc decision.list '{"status":"","session_id":""}')"
 D7ID="$(printf '%s' "$DEC7" | jq -r --arg id "$R7" '.decisions[] | select(.run_id==$id and .kind=="approval") | .id' | head -n1)"
 [ -n "$D7ID" ] && pass 'approval Decision is in the unified queue' || fail 'approval Decision exists' "$DEC7"
+eq 'approval Decision carries the policy risk' 'high' "$(printf '%s' "$DEC7" | jq -r --arg id "$D7ID" '.decisions[] | select(.id==$id) | .risk' | head -n1)"
+eq 'non-chat approval Decision keeps the Project scope' "$PROJECT" \
+  "$(printf '%s' "$DEC7" | jq -r --arg id "$D7ID" '.decisions[] | select(.id==$id) | .project_id' | head -n1)"
+eq 'non-chat approval Decision has empty Bot scope' '' \
+  "$(printf '%s' "$DEC7" | jq -r --arg id "$D7ID" '.decisions[] | select(.id==$id) | .bot_id' | head -n1)"
+eq 'non-chat approval Decision has empty Chat scope' '' \
+  "$(printf '%s' "$DEC7" | jq -r --arg id "$D7ID" '.decisions[] | select(.id==$id) | .chat_id' | head -n1)"
+eq 'non-chat approval Decision has no AgentSession scope key' 'true' \
+  "$(printf '%s' "$DEC7" | jq -r --arg id "$D7ID" '.decisions[] | select(.id==$id) | (.agent_session_id // "") == "" and (has("agent_session_id") | not)' | head -n1)"
 eq 'approval Decision is Needs you' 'needs_you' "$(printf '%s' "$DEC7" | jq -r --arg id "$D7ID" '.decisions[] | select(.id==$id) | .inbox' | head -n1)"
 rpc decision.respond "$(jq -n --arg id "$D7ID" '{decision_id:$id,option_id:"approve",text:"",answered_by:"owner"}')" >/dev/null
 wait_run "$R7" succeeded 200 && pass 'approved high-risk run executes and succeeds' || fail 'approved run succeeded' "$(run_status "$R7")"

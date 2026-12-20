@@ -234,6 +234,119 @@ test "chat Task round-trips its link, accept mode and review" {
   assert_false(json_has_key(plain, "chat_id"))
   assert_false(json_has_key(plain, "accept_mode"))
   assert_false(json_has_key(plain, "review"))
+  assert_false(json_has_key(plain, "agent_session_id"))
+}
+
+///|
+test "P3 Chat Task and Run linkage round-trips without changing plain JSON" {
+  let task = TaskRecord::new(
+    id="tsk_chat_boundary",
+    title="review pricing pages",
+    goal="check the three pages",
+    parent_id="",
+    project_id="prj_1",
+    agent_id="agent_1",
+    workspace_id="ws_1",
+    verify=[],
+    created_at="2026-12-20T00:00:00Z",
+    status=TASK_STATUS_RUNNING,
+    chat_id="cht_1",
+    accept_mode=TASK_ACCEPT_MODE_HUMAN,
+    assignee_bot_id="bot_1",
+    agent_session_id="asn_old",
+  )
+  let parsed_task = match task_from_json(task.to_json()) {
+    Some(value) => value
+    None => fail("linked chat Task did not round-trip")
+  }
+  assert_eq(parsed_task.chat_id, "cht_1")
+  assert_eq(parsed_task.agent_session_id, "asn_old")
+  assert_eq(parsed_task.assignee_bot_id, "bot_1")
+
+  let run = RunRecord::new(
+    id="run_chat_boundary",
+    task_id="tsk_chat_boundary",
+    agent_id="agent_1",
+    machine_id="",
+    workspace_id="ws_1",
+    worktree_id="wt_1",
+    mode=RUN_MODE_COMMAND,
+    command="echo ok",
+    prompt="",
+    idempotency_key="chat-task/tsk_chat_boundary/0",
+    created_at="2026-12-20T00:00:00Z",
+    chat_id="cht_1",
+    agent_session_id="asn_new",
+  )
+  let parsed_run = match run_from_json(run.to_json()) {
+    Some(value) => value
+    None => fail("linked Run did not round-trip")
+  }
+  assert_eq(parsed_run.chat_id, "cht_1")
+  assert_eq(parsed_run.agent_session_id, "asn_new")
+
+  let plain_task_json = sample_task().to_json()
+  assert_false(json_has_key(plain_task_json, "agent_session_id"))
+  let plain_run_json = sample_run().to_json()
+  assert_false(json_has_key(plain_run_json, "chat_id"))
+  assert_false(json_has_key(plain_run_json, "agent_session_id"))
+}
+
+///|
+test "P3 Decision scope and risk serialize only when populated" {
+  let plain = DecisionRecord::new(
+    id="dec_plain_p3",
+    kind=DECISION_KIND_APPROVAL,
+    title="plain approval",
+    detail="plain",
+    session_id="",
+    agent_id="agent_1",
+    options=[],
+    created_at="2026-12-20T00:00:00Z",
+  )
+  let plain_json = plain.to_json().stringify()
+  for key in [
+    "project_id", "bot_id", "chat_id", "agent_session_id", "risk",
+  ] {
+    assert_true(!plain_json.contains("\"" + key + "\""))
+  }
+  let risk_only = plain.with_project_scope(
+    project_id="",
+    bot_id="",
+    chat_id="",
+    agent_session_id="asn_1",
+    risk="high",
+  )
+  let risk_json = risk_only.to_json().stringify()
+  assert_true(risk_json.contains("\"agent_session_id\""))
+  assert_true(risk_json.contains("\"risk\""))
+  // A Decision without Project/Chat scope must not emit empty scope keys.
+  assert_false(risk_json.contains("\"project_id\""))
+  assert_false(risk_json.contains("\"bot_id\""))
+  assert_false(risk_json.contains("\"chat_id\""))
+  let parsed_risk = match decision_from_json(risk_only.to_json()) {
+    Some(value) => value
+    None => fail("risk-scoped Decision did not round-trip")
+  }
+  assert_eq(parsed_risk.agent_session_id, "asn_1")
+  assert_eq(parsed_risk.risk, "high")
+
+  let scoped = plain.with_project_scope(
+    project_id="prj_1",
+    bot_id="bot_1",
+    chat_id="cht_1",
+    agent_session_id="asn_1",
+    risk="high",
+  )
+  let parsed = match decision_from_json(scoped.to_json()) {
+    Some(value) => value
+    None => fail("fully scoped Decision did not round-trip")
+  }
+  assert_eq(parsed.project_id, "prj_1")
+  assert_eq(parsed.bot_id, "bot_1")
+  assert_eq(parsed.chat_id, "cht_1")
+  assert_eq(parsed.agent_session_id, "asn_1")
+  assert_eq(parsed.risk, "high")
 }
 
 ///|
