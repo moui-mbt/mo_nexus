@@ -63,7 +63,11 @@ async fn main {
       @render_skia.from_env(platform=@render_skia.NativeGpuPlatform::MacOS),
     )
     .backend(@platform_host.entry())
-    .run_async_pump()
+    // Idle pump polling is ~31 Hz (32ms) instead of MoUI's 120 Hz (8ms)
+    // default. Frames that are owed still pace on the display vsync, so
+    // animations keep full refresh cadence while a quiescent window wakes a
+    // quarter as often.
+    .run_async_pump(frame_interval_ms=32)
   }
   let worker_task : async () -> Unit = async fn() {
     @app.host_link_loop(state_dir)
