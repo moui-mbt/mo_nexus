@@ -14,6 +14,12 @@ let chat_poll_dispatch : Ref[((Msg) -> Unit)?] = Ref(None)
 let chat_poll_generation : Ref[Int32] = Ref(0)
 
 ///|
+/// Wake signal for the poll loop. A mounted subscription puts one wake so an
+/// idle window does not wake the main run loop at the poll interval; while a
+/// subscription is mounted the loop uses the interval as a bounded wait instead.
+let chat_poll_wake : @aqueue.Queue[Unit] = @aqueue.Queue(kind=DiscardOldest(1))
+
+///|
 /// Immutable snapshot of the model state the poll loop needs. It is replaced
 /// wholesale after every update so the loop never observes a half-updated
 /// snapshot.
@@ -169,30 +175,40 @@ pub fn chat_poll_note_read(
 ///|
 pub async fn chat_poll_loop() -> Unit {
   for ;; {
-    @async.sleep(chat_poll_interval_ms)
-    let state = chat_poll_state.val
-    if !state.active && !state.settle {
-      continue
-    }
     match chat_poll_dispatch.val {
-      None => ()
-      Some(dispatch) => {
-        if state.settle {
-          dispatch(ChatViewSettled)
-        }
-        // Re-read after the settle dispatch: its update may have cancelled
-        // the request or changed the cursor.
-        let current = chat_poll_state.val
-        if current.active && !current.request_in_flight &&
-          current.chat_id != "" {
-          chat_poll_state.val = { ..current, request_in_flight: true }
-          enqueue_machine_command(
-            ChatMessages(current.chat_id, current.cursor, "", false, 50),
-          )
-          if current.session_active {
-            enqueue_machine_command(
-              ChatRead(current.chat_id, current.read_cursor, true),
-            )
+      None => chat_poll_wake.get()
+      Some(_) => {
+        ignore(
+          @async.with_timeout_opt(
+            chat_poll_interval_ms,
+            async fn() { chat_poll_wake.get() },
+          ),
+        )
+        match chat_poll_dispatch.val {
+          None => continue
+          Some(dispatch) => {
+            let state = chat_poll_state.val
+            if !state.active && !state.settle {
+              continue
+            }
+            if state.settle {
+              dispatch(ChatViewSettled)
+            }
+            // Re-read after the settle dispatch: its update may have cancelled
+            // the request or changed the cursor.
+            let current = chat_poll_state.val
+            if current.active && !current.request_in_flight &&
+              current.chat_id != "" {
+              chat_poll_state.val = { ..current, request_in_flight: true }
+              enqueue_machine_command(
+                ChatMessages(current.chat_id, current.cursor, "", false, 50),
+              )
+              if current.session_active {
+                enqueue_machine_command(
+                  ChatRead(current.chat_id, current.read_cursor, true),
+                )
+              }
+            }
           }
         }
       }
@@ -213,6 +229,13 @@ let chat_reveal_dispatch : Ref[((Msg) -> Unit)?] = Ref(None)
 let chat_reveal_generation : Ref[Int32] = Ref(0)
 
 ///|
+/// Wake signal for the reveal loop; mounted subscriptions signal start and
+/// cleanup so an idle window keeps the loop blocked instead of ticking.
+let chat_reveal_wake : @aqueue.Queue[Unit] = @aqueue.Queue(
+  kind=DiscardOldest(1),
+)
+
+///|
 pub fn chat_should_reveal(model : Model) -> Bool {
   (model.page == Workroom || float_agent_visible(model)) &&
   !model.composing_new_chat &&
@@ -226,10 +249,20 @@ pub fn chat_should_reveal(model : Model) -> Bool {
 ///|
 pub async fn chat_reveal_loop() -> Unit {
   for ;; {
-    @async.sleep(chat_reveal_interval_ms)
     match chat_reveal_dispatch.val {
-      Some(dispatch) => dispatch(ChatRevealTick)
-      None => ()
+      None => chat_reveal_wake.get()
+      Some(_) => {
+        ignore(
+          @async.with_timeout_opt(
+            chat_reveal_interval_ms,
+            async fn() { chat_reveal_wake.get() },
+          ),
+        )
+        match chat_reveal_dispatch.val {
+          Some(dispatch) => dispatch(ChatRevealTick)
+          None => ()
+        }
+      }
     }
   }
 }
@@ -246,10 +279,12 @@ fn chat_poll_subscription(model : Model) -> @moui.Subscription[Msg] {
       let generation = chat_poll_generation.val + 1
       chat_poll_generation.val = generation
       chat_poll_dispatch.val = Some(dispatch)
+      ignore(chat_poll_wake.try_put(()) catch { _ => false })
       Some(fn() {
         // A stale unmount must not clear the dispatch owned by the next Chat.
         if chat_poll_generation.val == generation {
           chat_poll_dispatch.val = None
+          ignore(chat_poll_wake.try_put(()) catch { _ => false })
         }
       })
     },
@@ -268,10 +303,12 @@ fn chat_reveal_subscription(model : Model) -> @moui.Subscription[Msg] {
       let generation = chat_reveal_generation.val + 1
       chat_reveal_generation.val = generation
       chat_reveal_dispatch.val = Some(dispatch)
+      ignore(chat_reveal_wake.try_put(()) catch { _ => false })
       Some(fn() {
         // A stale unmount must not clear the dispatch owned by the next Chat.
         if chat_reveal_generation.val == generation {
           chat_reveal_dispatch.val = None
+          ignore(chat_reveal_wake.try_put(()) catch { _ => false })
         }
       })
     },

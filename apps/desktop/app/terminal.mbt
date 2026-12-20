@@ -77,12 +77,29 @@ let terminal_poll_dispatch : Ref[((Msg) -> Unit)?] = Ref(None)
 let terminal_poll_generation : Ref[Int32] = Ref(0)
 
 ///|
+/// Wake signal for the terminal poll loop. An unmounted subscription leaves
+/// the loop blocked instead of waking the main run loop every interval.
+let terminal_poll_wake : @aqueue.Queue[Unit] = @aqueue.Queue(
+  kind=DiscardOldest(1),
+)
+
+///|
 pub async fn terminal_poll_loop() -> Unit {
   for ;; {
-    @async.sleep(terminal_poll_interval_ms)
     match terminal_poll_dispatch.val {
-      Some(dispatch) => dispatch(ProjectTerminalPoll)
-      None => ()
+      None => terminal_poll_wake.get()
+      Some(_) => {
+        ignore(
+          @async.with_timeout_opt(
+            terminal_poll_interval_ms,
+            async fn() { terminal_poll_wake.get() },
+          ),
+        )
+        match terminal_poll_dispatch.val {
+          Some(dispatch) => dispatch(ProjectTerminalPoll)
+          None => ()
+        }
+      }
     }
   }
 }
@@ -99,11 +116,13 @@ fn terminal_poll_subscription(model : Model) -> @moui.Subscription[Msg] {
       let generation = terminal_poll_generation.val + 1
       terminal_poll_generation.val = generation
       terminal_poll_dispatch.val = Some(dispatch)
+      ignore(terminal_poll_wake.try_put(()) catch { _ => false })
       Some(fn() {
         // A cancellation for an older mount must not clear the dispatch owned
         // by the next terminal mount.
         if terminal_poll_generation.val == generation {
           terminal_poll_dispatch.val = None
+          ignore(terminal_poll_wake.try_put(()) catch { _ => false })
         }
       })
     },
