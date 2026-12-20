@@ -67,3 +67,59 @@ test "a refreshed pending list closes the Decision sheet once its record is gone
   let closed = update(kept, InboxDecisions([]))
   assert_eq(closed.inbox.open_decision, "")
 }
+
+///|
+test "Inbox link and decision events load full history while other pages keep pending" {
+  let snapshot : HostStatusSnapshot = {
+    host_id: "host_test",
+    version: "0.1.0-m1",
+    ws_url: "ws://127.0.0.1:1234/ws",
+    token_status: "present (host.json, never displayed)",
+    state_dir: "/tmp/monexus-test",
+    event_seq: 7L,
+  }
+  let inbox = update(Model::new(), SelectPage(Inbox))
+  let (_, inbox_online) = update_full(inbox, LinkOnline(snapshot))
+  assert_true(
+    match inbox_online {
+      [DecisionList("")] => true
+      _ => false
+    },
+  )
+  let (_, inbox_event) = update_full(
+    inbox,
+    EventArrived("decision.responded", 8L),
+  )
+  let mut inbox_full = false
+  for command in inbox_event {
+    match command {
+      DecisionList("") => inbox_full = true
+      _ => ()
+    }
+  }
+  assert_true(inbox_full)
+
+  let today = Model::new()
+  let (_, today_online) = update_full(today, LinkOnline(snapshot))
+  assert_true(
+    match today_online {
+      [DecisionList("pending")] => true
+      _ => false
+    },
+  )
+  let (_, today_event) = update_full(
+    today,
+    EventArrived("decision.responded", 8L),
+  )
+  let mut today_pending = false
+  let mut today_full = false
+  for command in today_event {
+    match command {
+      DecisionList("pending") => today_pending = true
+      DecisionList("") => today_full = true
+      _ => ()
+    }
+  }
+  assert_true(today_pending)
+  assert_false(today_full)
+}

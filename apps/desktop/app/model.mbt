@@ -8918,7 +8918,15 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
         event_seq: snapshot.event_seq,
         last_error: "",
       }
-      ({ ..model, host, }, none)
+      // A reconnect may miss Decision transitions while the desktop was away.
+      // Inbox needs the full history; every other page keeps the pending queue
+      // that feeds the owner-waiting rails.
+      let commands = if model.page == Inbox {
+        [DecisionList("")]
+      } else {
+        [DecisionList(@contracts.DECISION_STATUS_PENDING)]
+      }
+      ({ ..model, host, }, commands)
     }
     LinkOffline(reason) => {
       let host = { ..model.host, link: Offline, last_error: reason, }
@@ -8943,6 +8951,19 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
         [TaskRefresh(since)]
       } else {
         none
+      }
+      // Decision transitions refresh the owner queue. The Inbox page shows
+      // pending/answered/expired history; other pages only need pending rows
+      // for their waiting-on-owner surfaces.
+      if event_type == @contracts.EVENT_DECISION_REQUESTED ||
+        event_type == @contracts.EVENT_DECISION_RESPONDED ||
+        event_type == @contracts.EVENT_DECISION_EXPIRED {
+        let decision_status = if model.page == Inbox {
+          ""
+        } else {
+          @contracts.DECISION_STATUS_PENDING
+        }
+        commands.push(DecisionList(decision_status))
       }
       // Bot/Chat projections are filled by their own RPCs; a create or
       // lifecycle event from any window must refresh them or the sidebar keeps

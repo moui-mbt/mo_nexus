@@ -87,7 +87,11 @@ pub async fn host_link_loop(state_dir : String) -> Unit {
     // away (or the host restarted); pull the machine list once.
     enqueue_machine_command(RefreshMachines)
     enqueue_machine_command(AgentList)
-    enqueue_machine_command(DecisionList(@contracts.DECISION_STATUS_PENDING))
+    // The Decision projection follows the active page: Inbox owns the full
+    // pending/answered/expired history, while the other pages only need the
+    // pending list for their waiting-on-owner rails. LinkOnline/EventArrived
+    // select that projection in the UI reducer so an Inbox refresh never
+    // collapses to pending-only on reconnect or decision events.
     // The Workroom and Bot rails read Team membership from the Team Lite
     // projection. Load it on bootstrap so a fresh link does not sit on
     // "Loading Teams..." until the user navigates somewhere that reloads it.
@@ -113,13 +117,6 @@ pub async fn host_link_loop(state_dir : String) -> Unit {
       match client.wait_event() {
         Ok(event) => {
           dispatch(EventArrived(event.event_type, event.seq))
-          if event.event_type == @contracts.EVENT_DECISION_REQUESTED ||
-            event.event_type == @contracts.EVENT_DECISION_RESPONDED ||
-            event.event_type == @contracts.EVENT_DECISION_EXPIRED {
-            enqueue_machine_command(
-              DecisionList(@contracts.DECISION_STATUS_PENDING),
-            )
-          }
           // ADR-0017 §3.6/§4.1 revocation and archive converge the Chat
           // projection, its terminal AgentSession and Project membership. A
           // Decision answer can regrant access or archive the Chat, so pull
