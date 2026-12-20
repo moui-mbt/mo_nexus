@@ -28,6 +28,10 @@ pub(all) struct WorkItem {
   bot_id : String
   /// The Chat a tap opens; empty for a Task that has none.
   chat_id : String
+  /// Canonical Chat AgentSession the row points at (ADR-0017 P3). A Chat-bound
+  /// Decision carries the session its approval is scoped to, so tapping the
+  /// row lands on that handoff boundary instead of the Chat's newest session.
+  agent_session_id : String
   task_id : String
   /// Short state label on the right; empty for decisions.
   tag : String
@@ -131,6 +135,7 @@ fn work_session_item(
     },
     bot_id: chat.bot_id,
     chat_id: chat.id,
+    agent_session_id: chat_link_session(model, chat.id, ""),
     task_id: "",
     tag,
     status: state,
@@ -268,6 +273,7 @@ fn work_items_for(
           detail,
           bot_id: owner_bot,
           chat_id: "",
+          agent_session_id: "",
           task_id: "",
           tag: "",
           status: "waiting_approval",
@@ -298,6 +304,7 @@ fn work_items_for(
         detail: work_chat_title(model, chat),
         bot_id: chat.bot_id,
         chat_id: chat.id,
+        agent_session_id: decision_boundary_session(model, record),
         task_id: "",
         tag: "",
         status: "waiting_approval",
@@ -466,6 +473,7 @@ fn work_task_item(
     bot_id,
     // A chat Task opens the Chat it came from: work and review live there.
     chat_id: task.chat_id,
+    agent_session_id: task_session_id(model, task),
     task_id: task.id,
     tag,
     status: task.status,

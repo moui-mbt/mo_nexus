@@ -179,8 +179,11 @@ test "revocation Decision binds to its Chat once in the feed and keeps regrant p
     @contracts.DECISION_KIND_PROJECT_ACCESS_REVOKED,
   )
   match work_open_msg(item, SelectPage(Tasks)) {
-    SelectChat(chat_id) => assert_eq(chat_id, "chat_a")
-    _ => fail("a Chat-bound revocation Decision must open its Chat")
+    OpenChatBoundary(chat_id, session_id) => {
+      assert_eq(chat_id, "chat_a")
+      assert_eq(session_id, "asn_chat_a")
+    }
+    _ => fail("a Chat-bound revocation Decision must open its Chat boundary")
   }
   assert_true(work_option_allows("regrant"))
   assert_false(work_option_allows("add_participant"))

@@ -122,7 +122,7 @@ fn work_unbound_decision_msg(item : WorkItem) -> Msg {
 /// Decision, or the Task page for a Task (`task_msg`).
 fn work_open_msg(item : WorkItem, task_msg : Msg) -> Msg {
   if item.chat_id != "" {
-    SelectChat(item.chat_id)
+    chat_boundary_msg(item.chat_id, item.agent_session_id)
   } else if item.kind == "decision" {
     if item.team_id != "" {
       work_unbound_decision_msg(item)

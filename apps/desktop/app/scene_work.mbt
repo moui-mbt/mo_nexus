@@ -68,6 +68,7 @@ fn scene_work_chat(
         id="asn_" + id,
         chat_id=id,
         agent_id=agent.id,
+        runtime_session_id="rt_" + id,
         permission_snapshot_hash="sha256:scene",
         started_at="2026-12-01T00:00:00Z",
         workspace_id="wsp_scene",
@@ -171,6 +172,62 @@ fn scene_work_trigger(
 }
 
 ///|
+///|
+/// Deterministic Run detail for `MONEXUS_SCENE_RUN=demo` screenshots: a
+/// Chat-linked Run whose runtime handle must be mapped to the canonical
+/// AgentSession, plus a Run-owned artifact that carries only the runtime handle.
+fn scene_run_model(model : Model) -> Model {
+  let day = "2026-12-12T"
+  let run = {
+    ..@contracts.RunRecord::new(
+      id="run_scene_compare",
+      task_id="tsk_scene_handoff",
+      agent_id="agn_scene_planner",
+      machine_id="",
+      workspace_id="wsp_scene",
+      worktree_id="",
+      mode=@contracts.RUN_MODE_AGENT,
+      command="",
+      prompt="Compare the three pricing pages and hand over a table.",
+      idempotency_key="scene-compare",
+      created_at=day + "10:39:00Z",
+      chat_id="cht_scene_compare",
+      agent_session_id="asn_cht_scene_compare",
+    ),
+    session_id: "rt_scene_compare",
+    status: @contracts.RUN_STATUS_SUCCEEDED,
+    exit_code: 0,
+    output_summary: "Three pricing pages compared in one table.",
+    started_at: day + "10:39:05Z",
+    finished_at: day + "10:42:20Z",
+    updated_at: day + "10:42:20Z",
+  }
+  let artifact = @contracts.ArtifactRecord::new(
+    id="art_scene_run_log",
+    session_id="rt_scene_compare",
+    run_id=run.id,
+    kind="run_log",
+    uri="/state/runs/run_scene_compare/run.log",
+    digest="sha256:scene",
+    size=1280,
+    media_type=@contracts.ARTIFACT_MEDIA_TEXT,
+    created_at=day + "10:42:25Z",
+    title="Pricing compare run log",
+  )
+  let detail : @contracts.RunDetail = {
+    run,
+    evidence: [],
+    artifacts: [artifact],
+    diff: "",
+  }
+  let model = update(model, SelectPage(Tasks))
+  let model = update(model, TaskSelect("tsk_scene_handoff"))
+  let model = update(model, RunsLoaded([run]))
+  let model = update(model, RunSelect(run.id))
+  update(model, RunDetailLoaded(detail))
+}
+
+///|
 fn scene_work_model(model : Model) -> Model {
   let research = scene_bot(
     "bot_scene_research",
@@ -269,6 +326,12 @@ fn scene_work_model(model : Model) -> Model {
       ),
     ],
     created_at=day + "10:31:00Z",
+  ).with_project_scope(
+    project_id="prj_scene",
+    bot_id=research.id,
+    chat_id="cht_scene_waiting",
+    agent_session_id="asn_cht_scene_waiting",
+    risk="medium",
   )
   // The Bot's reply this handoff is waiting on. The desk uses it as the
   // draft before any output has been saved (ADR-0023 §4), and the Task's
@@ -312,6 +375,7 @@ fn scene_work_model(model : Model) -> Model {
         "2026-12-11T18:00:00Z",
       ),
       chat_id: "cht_scene_morning",
+      agent_session_id: "asn_cht_scene_morning",
     },
     // ADR-0022: a chat handoff waiting for the owner. Tapping its row opens
     // the Chat, where the acceptance bar lives.
@@ -326,6 +390,7 @@ fn scene_work_model(model : Model) -> Model {
         day + "10:42:30Z",
       ),
       chat_id: "cht_scene_compare",
+      agent_session_id: "asn_cht_scene_compare",
       accept_mode: @contracts.TASK_ACCEPT_MODE_HUMAN,
       result_summary: compare_reply.body,
     },
@@ -534,6 +599,11 @@ fn scene_work_model(model : Model) -> Model {
     ..model,
     team: { ..model.team, teams_loaded: true, teams_error: "" },
     inbox: { ..model.inbox, decisions: inbox_decisions },
+  }
+  // Screenshot route: a Chat-linked Run detail with a runtime-only artifact.
+  let model = match @env.get_env_var("MONEXUS_SCENE_RUN") {
+    Some(value) if value.to_lower() == "demo" => scene_run_model(model)
+    _ => model
   }
   // Screenshot route: open the full Decision detail sheet over the page so
   // the sheet itself can be reviewed in both languages. It runs after the

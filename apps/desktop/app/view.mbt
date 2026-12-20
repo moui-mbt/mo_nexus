@@ -3243,6 +3243,13 @@ fn inbox_decision_card(
     .font(mono_font(11.0, 400))
     .foreground(ui_dim()),
   ]
+  for scope in decision_scope_lines(model, decision) {
+    body.push(ui_mono_wrapped(scope, 11.0, 964.0, ui_dim()))
+  }
+  match decision_history_note(model, decision) {
+    Some(note) => body.push(ui_muted_wrapped(note, 964.0))
+    None => ()
+  }
   if decision.detail == "" {
     body.push(ui_meta(tr(model.lang, "(no detail)", "（无详情）")))
   } else {
@@ -3254,7 +3261,10 @@ fn inbox_decision_card(
       answers.push(
         ui_ghost_small(
           tr(model.lang, "Open Chat", "打开对话"),
-          SelectChat(record.id),
+          chat_boundary_msg(
+            record.id,
+            decision_boundary_session(model, decision),
+          ),
         ),
       )
     None => ()
@@ -3504,9 +3514,19 @@ fn task_card(model : Model, record : @contracts.TaskRecord) -> @moui.View[Msg] {
       record.verify.length().to_string()
     }) +
     (if record.goal == "" { "" } else { " · " + record.goal })
+  let link_chat = task_chat_id(model, record)
+  let link_session = task_session_id(model, record)
   let actions : Array[@moui.View[Msg]] = [
     ui_ghost_small(tr(model.lang, "Select", "选择"), TaskSelect(record.id)),
   ]
+  if link_chat != "" {
+    actions.push(
+      ui_ghost_small(
+        tr(model.lang, "Open Chat", "打开对话"),
+        chat_boundary_msg(link_chat, link_session),
+      ),
+    )
+  }
   if record.team_id != "" {
     actions.push(
       ui_ghost_small(
@@ -3518,34 +3538,42 @@ fn task_card(model : Model, record : @contracts.TaskRecord) -> @moui.View[Msg] {
   actions.push(
     ui_ghost_small(tr(model.lang, "Cancel", "取消"), TaskCancelNow(record.id)),
   )
-  let child = column(
-    [
-      row(
-        [
-          ui_row_title_wrapped(record.title, 500.0),
-          ui_task_status_tag(record.status, model.lang),
-          spacer(weight=1.0),
-          row(actions, spacing=6.0, align=@style.CrossAlign::Center),
-        ],
-        spacing=8.0,
-        align=@style.CrossAlign::Center,
-      ).frame(width=964.0),
-      row(
-        [
-          ui_mono_wrapped(meta, 10.5, 720.0, ui_dim()),
-          spacer(weight=1.0),
-          ui_mono(record.id, 10.5),
-          ui_ghost_small(
-            tr(model.lang, "Copy ID", "复制 ID"),
-            CopyId(tr(model.lang, "Task ID", "任务 ID"), record.id),
-          ),
-        ],
-        spacing=8.0,
-        align=@style.CrossAlign::Center,
-      ).frame(width=964.0),
-    ],
-    spacing=6.0,
-  ).frame(width=964.0)
+  let child_rows : Array[@moui.View[Msg]] = [
+    row(
+      [
+        ui_row_title_wrapped(record.title, 500.0),
+        ui_task_status_tag(record.status, model.lang),
+        spacer(weight=1.0),
+        row(actions, spacing=6.0, align=@style.CrossAlign::Center),
+      ],
+      spacing=8.0,
+      align=@style.CrossAlign::Center,
+    ).frame(width=964.0),
+    row(
+      [
+        ui_mono_wrapped(meta, 10.5, 720.0, ui_dim()),
+        spacer(weight=1.0),
+        ui_mono(record.id, 10.5),
+        ui_ghost_small(
+          tr(model.lang, "Copy ID", "复制 ID"),
+          CopyId(tr(model.lang, "Task ID", "任务 ID"), record.id),
+        ),
+      ],
+      spacing=8.0,
+      align=@style.CrossAlign::Center,
+    ).frame(width=964.0),
+  ]
+  if link_chat != "" {
+    for line in chat_link_lines(model, link_chat, link_session) {
+      child_rows.push(
+        row(
+          [ui_mono_wrapped(line, 10.5, 900.0, ui_dim())],
+          spacing=0.0,
+        ).frame(width=964.0),
+      )
+    }
+  }
+  let child = column(child_rows, spacing=6.0).frame(width=964.0)
   container(
     padding(column([child], spacing=0.0), 14.0),
     width=992.0,
@@ -3573,45 +3601,69 @@ fn run_row(model : Model, record : @contracts.RunRecord) -> @moui.View[Msg] {
       tr(model.lang, " · worktree", " · 工作树")
     }) +
     (if record.worktree_id == "" { "" } else { " · " + record.worktree_id })
-  column(
-    [
+  let link_chat = run_chat_id(model, record)
+  let link_lines = run_chat_link_lines(model, record)
+  let rows : Array[@moui.View[Msg]] = [
+    row(
+      [
+        text(
+          record.mode + ": " + record.command,
+          width=560.0,
+          align=@core.TextAlign::TextStart,
+          wrap=true,
+        )
+        .font(mono_font(11.0, 400))
+        .foreground(ui_text_color()),
+        ui_run_status_tag(record.status, model.lang),
+        spacer(weight=1.0),
+        ui_ghost_small(tr(model.lang, "Open", "打开"), RunSelect(record.id)),
+        ui_ghost_small(
+          tr(model.lang, "Cancel", "取消"),
+          RunCancelNow(record.id),
+        ),
+      ],
+      spacing=8.0,
+      align=@style.CrossAlign::Center,
+    ).frame(width=960.0),
+    row(
+      [
+        ui_mono_wrapped(origin, 10.5, 700.0, ui_dim()),
+        spacer(weight=1.0),
+        ui_mono(record.id, 10.5),
+        ui_ghost_small(
+          tr(model.lang, "Copy ID", "复制 ID"),
+          CopyId(tr(model.lang, "Run ID", "运行 ID"), record.id),
+        ),
+      ],
+      spacing=8.0,
+      align=@style.CrossAlign::Center,
+    ).frame(width=960.0),
+  ]
+  if !link_lines.is_empty() {
+    let link_views : Array[@moui.View[Msg]] = []
+    for line in link_lines {
+      link_views.push(ui_mono_wrapped(line, 10.5, 760.0, ui_dim()))
+    }
+    rows.push(
       row(
         [
-          text(
-            record.mode + ": " + record.command,
-            width=560.0,
-            align=@core.TextAlign::TextStart,
-            wrap=true,
-          )
-          .font(mono_font(11.0, 400))
-          .foreground(ui_text_color()),
-          ui_run_status_tag(record.status, model.lang),
+          column(link_views, spacing=2.0).frame(width=760.0),
           spacer(weight=1.0),
-          ui_ghost_small(tr(model.lang, "Open", "打开"), RunSelect(record.id)),
-          ui_ghost_small(
-            tr(model.lang, "Cancel", "取消"),
-            RunCancelNow(record.id),
-          ),
+          if link_chat != "" {
+            ui_ghost_small(
+              tr(model.lang, "Open Chat", "打开对话"),
+              run_chat_link_target(model, record),
+            )
+          } else {
+            ui_meta("")
+          },
         ],
         spacing=8.0,
         align=@style.CrossAlign::Center,
       ).frame(width=960.0),
-      row(
-        [
-          ui_mono_wrapped(origin, 10.5, 700.0, ui_dim()),
-          spacer(weight=1.0),
-          ui_mono(record.id, 10.5),
-          ui_ghost_small(
-            tr(model.lang, "Copy ID", "复制 ID"),
-            CopyId(tr(model.lang, "Run ID", "运行 ID"), record.id),
-          ),
-        ],
-        spacing=8.0,
-        align=@style.CrossAlign::Center,
-      ).frame(width=960.0),
-    ],
-    spacing=4.0,
-  )
+    )
+  }
+  column(rows, spacing=4.0).frame(width=960.0)
 }
 
 ///|
@@ -3668,6 +3720,11 @@ fn run_detail_view(model : Model) -> @moui.View[Msg] {
       children.push(
         ui_id_meta(model.lang, tr(model.lang, "Run ID", "运行 ID"), run.id),
       )
+      if run_chat_id(model, run) != "" ||
+        run_canonical_session(model, run) != "" ||
+        run.session_id != "" {
+        children.push(run_chat_link_view(model, run, 960.0))
+      }
       children.push(
         ui_code_block(
           (if run.command == "" { run.prompt } else { run.command }) +
@@ -3832,6 +3889,32 @@ fn run_detail_view(model : Model) -> @moui.View[Msg] {
               align=@style.CrossAlign::Center,
             ).frame(width=960.0),
           )
+          let link_chat = artifact_link_chat(model, artifact)
+          let link_lines = artifact_link_lines(model, artifact)
+          if !link_lines.is_empty() || link_chat != "" {
+            let link_views : Array[@moui.View[Msg]] = []
+            for line in link_lines {
+              link_views.push(ui_mono_wrapped(line, 10.0, 760.0, ui_dim()))
+            }
+            children.push(
+              row(
+                [
+                  column(link_views, spacing=2.0).frame(width=760.0),
+                  spacer(weight=1.0),
+                  if link_chat != "" {
+                    ui_ghost_small(
+                      tr(model.lang, "Open Chat", "打开对话"),
+                      artifact_link_msg(model, artifact),
+                    )
+                  } else {
+                    ui_meta("")
+                  },
+                ],
+                spacing=8.0,
+                align=@style.CrossAlign::Center,
+              ).frame(width=960.0),
+            )
+          }
         }
       }
       if model.task.artifact_text != "" {
@@ -4198,6 +4281,11 @@ fn tasks_page(model : Model) -> @moui.View[Msg] {
     match task_by_id(state.tasks, state.selected_task) {
       Some(task) if task.accept_mode == @contracts.TASK_ACCEPT_MODE_HUMAN =>
         runs.insert(0, task_review_detail(model, task, 960.0))
+      _ => ()
+    }
+    match task_by_id(state.tasks, state.selected_task) {
+      Some(task) if task_chat_id(model, task) != "" =>
+        runs.push(task_chat_link_view(model, task, 960.0))
       _ => ()
     }
     runs.push(

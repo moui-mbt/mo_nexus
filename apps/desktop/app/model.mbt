@@ -901,6 +901,10 @@ pub struct Model {
   /// bottom offset.
   chat_scroll_request_id : Int32
   chat_session_state : String
+  /// AgentSession id targeted by a Task/Run/Artifact or Decision backlink.
+  /// Non-empty while the Workroom focuses that session's handoff boundary;
+  /// a plain Chat selection clears it.
+  chat_focus_session : String
   /// Terminal reason of the selected Chat's latest AgentSession, for example
   /// `project_access_revoked` or `chat_archived`. Empty while live.
   chat_session_end_reason : String
@@ -1449,6 +1453,7 @@ pub fn Model::new_with_preferences(
     chat_scroll_offset: 0.0,
     chat_scroll_request_id: 0,
     chat_session_state: "",
+    chat_focus_session: "",
     chat_session_end_reason: "",
     chat_pending_decision: "",
     chat_workspace_id: "",
@@ -2158,6 +2163,12 @@ pub(all) enum Msg {
   /// Open a known Chat. The current Agent session remains the fallback when no
   /// Chat projection has been loaded yet.
   SelectChat(String)
+  /// Open a Chat at a specific AgentSession / handoff boundary. Task, Run,
+  /// Artifact and Decision backlinks use this so the Workroom focuses the
+  /// linked session instead of landing on whichever session is newest.
+  OpenChatBoundary(String, String)
+  /// Drop the Workroom's boundary focus without leaving the Chat.
+  ClearChatFocus
   /// Start a fresh Chat flow without inventing a Chat record.
   NewChat
   /// Leave the new-Chat form without creating anything.
@@ -5490,6 +5501,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
               chat_error: "",
               chat_notice: "",
               chat_pending_prompt: "",
+              chat_focus_session: "",
               chat_agent_choice: "",
               composer_agent_picker_open: false,
               route_target: RouteChat(chat.id),
@@ -5530,6 +5542,28 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
             none,
           )
       }
+    OpenChatBoundary(chat_id, session_id) => {
+      let (selected, commands) = update_full(model, SelectChat(chat_id))
+      (
+        {
+          ..selected,
+          chat_focus_session: if selected.selected_chat == chat_id {
+            session_id
+          } else {
+            ""
+          },
+        },
+        commands,
+      )
+    }
+    ClearChatFocus =>
+      (
+        {
+          ..model,
+          chat_focus_session: "",
+        },
+        none,
+      )
     NewChat => {
       let project_id = if model.page == Manage {
         model.project.selected_project

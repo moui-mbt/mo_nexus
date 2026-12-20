@@ -57,6 +57,94 @@ fn workroom_composer_height(model : Model) -> Double {
 }
 
 ///|
+fn workroom_focus_bar_height(model : Model) -> Double {
+  if model.chat_focus_session == "" ||
+    model.selected_chat == "" ||
+    model.page != Workroom ||
+    model.composing_new_chat ||
+    desk_is_open(model) {
+    0.0
+  } else {
+    48.0
+  }
+}
+
+///|
+fn workroom_focus_bar(model : Model) -> @moui.View[Msg] {
+  if workroom_focus_bar_height(model) == 0.0 {
+    return @views.column([], spacing=0.0).frame(
+      width=workroom_column_width(),
+      height=0.0,
+    )
+  }
+  let inner = workroom_inner_width()
+  let session = model.chat_focus_session
+  let history = chat_link_session_history(
+    model,
+    model.selected_chat,
+    session,
+  )
+  let session_width = (inner - 190.0).max(160.0)
+  let note = if history {
+    tr(
+      model.lang,
+      "History only — old approvals cannot authorize a new AgentSession.",
+      "仅作历史记录 —— 旧审批不能授权新的智能体会话。",
+    )
+  } else {
+    tr(
+      model.lang,
+      "Focused on this AgentSession and its handoff boundary.",
+      "已定位到此智能体会话及其交接边界。",
+    )
+  }
+  @views.container(
+    @views.padding_edges(
+      @views.column(
+        [
+          @views.row(
+            [
+              ui_tag_toned(
+                tr(model.lang, "Focused boundary", "已定位边界"),
+                ui_accent(),
+              ),
+              ui_mono_wrapped(
+                chat_link_session_line(model, session),
+                10.5,
+                session_width,
+                ui_text_color(),
+              ),
+              @views.spacer(weight=1.0),
+              ui_ghost_small(
+                tr(model.lang, "Clear focus", "清除定位"),
+                ClearChatFocus,
+              ),
+            ],
+            spacing=8.0,
+            align=@style.CrossAlign::Center,
+          ).frame(width=inner),
+          ui_muted_wrapped(note, inner),
+        ],
+        spacing=2.0,
+        align=@style.CrossAlign::Start,
+      ).frame(width=inner),
+      top=7.0,
+      right=28.0,
+      bottom=7.0,
+      left=28.0,
+    ),
+    width=workroom_column_width(),
+    height=48.0,
+    background=ui_accent_soft(),
+    border=Some(ui_border_style(
+      ui_accent().multiply_alpha(0.28),
+      1.0,
+    )),
+    padding=0.0,
+  )
+}
+
+///|
 fn workroom_thread_height(model : Model) -> Double {
   let composer = if desk_is_open(model) {
     desk_composer_height(model)
@@ -65,7 +153,8 @@ fn workroom_thread_height(model : Model) -> Double {
   }
   // The desk moves the acceptance answers into the output footer.
   let task_bar = if desk_is_open(model) { 0.0 } else { chat_task_bar_height(model) }
-  (ui_scroll_height.val - 95.0 - 1.0 - composer - task_bar).max(0.0)
+  let focus_bar = workroom_focus_bar_height(model)
+  (ui_scroll_height.val - 95.0 - 1.0 - composer - task_bar - focus_bar).max(0.0)
 }
 
 ///|
@@ -888,6 +977,24 @@ fn chat_message_is_handoff(message : @contracts.ChatMessage) -> Bool {
 }
 
 ///|
+/// True when a backlink's focused AgentSession points at this transcript
+/// message: either the message carries that AgentSession id (a restart
+/// boundary), or it is the handoff boundary whose body names the session.
+fn chat_message_matches_focus(
+  model : Model,
+  message : @contracts.ChatMessage,
+) -> Bool {
+  let focus = model.chat_focus_session
+  if focus == "" {
+    return false
+  }
+  if message.agent_session_id == focus {
+    return true
+  }
+  chat_message_is_handoff(message) && message.body.contains(focus)
+}
+
+///|
 fn workroom_chat_message_entry(
   model : Model,
   message : @contracts.ChatMessage,
@@ -917,14 +1024,16 @@ fn workroom_chat_message_entry(
     )
   } else {
     let handoff = chat_message_is_handoff(message)
+    let focused = chat_message_matches_focus(model, message)
+    let boundary = handoff || focused
     let label = if handoff {
       tr(model.lang, "Agent handoff", "智能体交接")
     } else {
       tr(model.lang, "System", "系统")
     }
-    let label_tone = if handoff { ui_accent() } else { ui_dim() }
-    let body_tone = if handoff { ui_text_color() } else { ui_muted() }
-    let inner_width = if handoff {
+    let label_tone = if handoff || focused { ui_accent() } else { ui_dim() }
+    let body_tone = if handoff || focused { ui_text_color() } else { ui_muted() }
+    let inner_width = if boundary {
       (workroom_inner_width() - 24.0).max(0.0)
     } else {
       workroom_inner_width()
@@ -936,6 +1045,14 @@ fn workroom_chat_message_entry(
             @views.text(label, align=@core.TextAlign::TextStart)
             .font(ui_font(9.5, 570))
             .foreground(label_tone),
+            if focused {
+              ui_tag_toned(
+                tr(model.lang, "Focused", "已定位"),
+                ui_accent(),
+              )
+            } else {
+              ui_meta("")
+            },
             @views.spacer(weight=1.0),
             if when == "" {
               ui_meta("")
@@ -952,19 +1069,21 @@ fn workroom_chat_message_entry(
           align=@core.TextAlign::TextStart,
           wrap=true,
         )
-        .font(ui_font(10.0, if handoff { 500 } else { 400 }))
+        .font(ui_font(10.0, if boundary { 500 } else { 400 }))
         .foreground(body_tone),
       ],
       spacing=5.0,
       align=@style.CrossAlign::Start,
     ).frame(width=inner_width)
-    if handoff {
+    if boundary {
       @views.container(
         @views.padding_xy(content, horizontal=12.0, vertical=9.0),
         width=workroom_inner_width(),
         background=ui_accent_soft(),
         corner_radius=6.0,
-        border=Some(ui_edge(ui_accent().multiply_alpha(0.28))),
+        border=Some(ui_edge(
+          ui_accent().multiply_alpha(if focused { 0.85 } else { 0.28 }),
+        )),
         padding=0.0,
       )
     } else {
@@ -2876,6 +2995,7 @@ fn workroom_page(model : Model) -> @moui.View[Msg] {
       [
         workroom_header(model, chat, bot),
         ui_divider_soft(),
+        workroom_focus_bar(model),
         workroom_thread(model, chat, bot),
         // The Chat's tracked Task, and the owner's answers while it is
         // reviewable (ADR-0022). Empty when the Chat never handed off work.

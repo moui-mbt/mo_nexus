@@ -36,6 +36,168 @@ fn decision_agent_name(
 }
 
 ///|
+/// Canonical Chat AgentSession behind a Decision. New host records carry the
+/// canonical id; a legacy record's runtime `session_id` is mapped through the
+/// loaded Chat detail rather than presented as an AgentSession.
+fn decision_boundary_session(
+  model : Model,
+  decision : @contracts.DecisionRecord,
+) -> String {
+  if decision.agent_session_id != "" {
+    return decision.agent_session_id
+  }
+  let mapped = canonical_session_for_runtime(model, decision.session_id)
+  if mapped != "" {
+    return mapped
+  }
+  if chat_session_state_for(model, decision.session_id) != "" {
+    decision.session_id
+  } else {
+    ""
+  }
+}
+
+///|
+fn decision_project_label(
+  model : Model,
+  decision : @contracts.DecisionRecord,
+) -> String {
+  if decision.project_id == "" {
+    ""
+  } else {
+    match project_by_id(model.project.projects, decision.project_id) {
+      Some(record) =>
+        if record.name.trim() == "" {
+          tr(model.lang, "Untitled project", "未命名项目")
+        } else {
+          record.name
+        }
+      None => tr(model.lang, "Project not loaded", "项目未加载")
+    }
+  }
+}
+
+///|
+fn decision_bot_label(
+  model : Model,
+  decision : @contracts.DecisionRecord,
+) -> String {
+  let bot_id = if decision.bot_id != "" {
+    decision.bot_id
+  } else {
+    match chat_for_decision(model, decision) {
+      Some(chat) => chat.bot_id
+      None => ""
+    }
+  }
+  if bot_id == "" {
+    ""
+  } else {
+    match bot_by_id(model.bots, bot_id) {
+      Some(record) => bot_name(record)
+      None => bot_id
+    }
+  }
+}
+
+///|
+/// Pre-split Decision scope lines: project and Bot together, then the
+/// canonical AgentSession with its state and the risk level. Lines stay short
+/// so cards and the 700pt sheet never clip a trailing wrapped word.
+fn decision_scope_lines(
+  model : Model,
+  decision : @contracts.DecisionRecord,
+) -> Array[String] {
+  let lines : Array[String] = []
+  let scope : Array[String] = []
+  let project = decision_project_label(model, decision)
+  if project != "" {
+    scope.push(
+      tr(model.lang, "Project · ", "项目 · ") + project,
+    )
+  }
+  let bot = decision_bot_label(model, decision)
+  if bot != "" {
+    scope.push(tr(model.lang, "Bot · ", "Bot · ") + bot)
+  }
+  if !scope.is_empty() {
+    lines.push(scope.join(" · "))
+  }
+  let session_parts : Array[String] = []
+  let session = decision_boundary_session(model, decision)
+  if session != "" {
+    let state = chat_session_state_for(model, session)
+    session_parts.push(
+      tr(model.lang, "AgentSession · ", "智能体会话 · ") +
+      session +
+      (if state == "" {
+        ""
+      } else {
+        tr(model.lang, " · ", " · ") + status_label_in(state, model.lang)
+      }),
+    )
+  }
+  session_parts.push(
+    tr(model.lang, "Risk · ", "风险 · ") + risk_label_in(decision.risk, model.lang),
+  )
+  lines.push(session_parts.join(" · "))
+  lines
+}
+
+///|
+/// Explicit history-only wording for an expired Decision, or for an answered
+/// Decision whose AgentSession already ended. Old approvals stay viewable but
+/// are never reusable authorization for a new AgentSession.
+fn decision_history_note(
+  model : Model,
+  decision : @contracts.DecisionRecord,
+) -> String? {
+  let session = decision_boundary_session(model, decision)
+  if decision.status == @contracts.DECISION_STATUS_EXPIRED {
+    return Some(
+      if session != "" {
+        tr(model.lang, "History only — expired for AgentSession ", "仅作历史记录 —— 智能体会话 ") +
+        session +
+        tr(
+          model.lang,
+          "; it cannot authorize a new AgentSession.",
+          " 的审批已过期；不能授权新的智能体会话。",
+        )
+      } else {
+        tr(
+          model.lang,
+          "History only — this expired approval cannot authorize a new AgentSession.",
+          "仅作历史记录 —— 此过期审批不能授权新的智能体会话。",
+        )
+      },
+    )
+  }
+  let decision_chat_id = if decision.chat_id != "" {
+    decision.chat_id
+  } else {
+    match chat_for_decision(model, decision) {
+      Some(chat) => chat.id
+      None => ""
+    }
+  }
+  if decision.status == @contracts.DECISION_STATUS_ANSWERED &&
+    session != "" &&
+    chat_link_session_history(model, decision_chat_id, session) {
+    Some(
+      tr(model.lang, "History only — answered for AgentSession ", "仅作历史记录 —— 智能体会话 ") +
+      session +
+      tr(
+        model.lang,
+        "; its answer cannot authorize a new AgentSession.",
+        " 已回答；其回答不能授权新的智能体会话。",
+      ),
+    )
+  } else {
+    None
+  }
+}
+
+///|
 let decision_sheet_width : Double = 700.0
 
 ///|
@@ -99,7 +261,10 @@ fn decision_sheet_meta_links(
       links.push(
         ui_ghost_small(
           tr(model.lang, "Open Chat", "打开对话"),
-          SelectChat(record.id),
+          chat_boundary_msg(
+            record.id,
+            decision_boundary_session(model, decision),
+          ),
         ),
       )
     None => ()
@@ -271,6 +436,9 @@ fn decision_sheet_body(
     Some(view) => lines.push(view)
     None => ()
   }
+  for scope in decision_scope_lines(model, decision) {
+    lines.push(ui_mono_wrapped(scope, 11.0, width, ui_dim()))
+  }
   lines.push(ui_section(tr(lang, "Detail", "详情")))
   if decision.detail == "" {
     lines.push(ui_meta(tr(lang, "(no detail)", "（无详情）")))
@@ -363,6 +531,10 @@ fn decision_sheet_body(
         ),
       ),
     )
+    match decision_history_note(model, decision) {
+      Some(note) => lines.push(ui_muted_wrapped(note, width))
+      None => ()
+    }
   }
   let counts_prefix = tr(lang, "needs you: ", "需要你：")
   if model.inbox.message != "" && !model.inbox.message.has_prefix(counts_prefix) {

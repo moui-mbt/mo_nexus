@@ -19,6 +19,7 @@ fn scene_fixture_env_off() -> Unit {
     "MONEXUS_SCENE_CHAT_SWITCH",
     "MONEXUS_SCENE_CHAT_REVOCATION",
     "MONEXUS_SCENE_WORK",
+    "MONEXUS_SCENE_RUN",
     "MONEXUS_SCENE_BOT_TAB",
     "MONEXUS_SCENE_DESK",
     "MONEXUS_SCENE_DESK_EDIT",
@@ -28,6 +29,19 @@ fn scene_fixture_env_off() -> Unit {
   for name in names {
     @env.unset_env_var(name)
   }
+}
+
+///|
+fn scene_tall_harness(model : Model, height : Double) -> @test_support.WidgetHarness {
+  @test_support.WidgetHarness::from_program(
+    program=@moui.Program::new_with_environment(
+      init=() => (model, @moui.Effect::none()),
+      update=(current, msg) => (update(current, msg), @moui.Effect::none()),
+      view=(model, environment) => view(model, environment),
+    ),
+    width=1280.0,
+    height~,
+  )
 }
 
 ///|
@@ -397,6 +411,12 @@ test "the Decision detail scene opens over Today with loaded decisions" {
   assert_false(scene_fixture_has_loading_placeholder(harness))
   assert_true(harness.has_text("Decision details"))
   assert_true(harness.has_text("Open three paid pricing pages"))
+  assert_true(harness.has_text("Project · MoNexus · Bot · Research"))
+  assert_true(
+    harness.has_text(
+      "AgentSession · asn_cht_scene_waiting · Waiting · Risk · Medium",
+    ),
+  )
   assert_true(
     harness.has_text(
       "Chat · Pricing pages behind a login · agent Research · reviewer",
@@ -406,10 +426,107 @@ test "the Decision detail scene opens over Today with loaded decisions" {
   let zh = update(model, SetLanguage(Chinese))
   let zh_harness = work_test_harness(zh)
   assert_true(zh_harness.has_text("决策详情"))
+  assert_true(zh_harness.has_text("项目 · MoNexus · Bot · Research"))
+  assert_true(
+    zh_harness.has_text(
+      "智能体会话 · asn_cht_scene_waiting · 等待中 · 风险 · 中",
+    ),
+  )
   assert_true(
     zh_harness.has_text(
       "对话 · Pricing pages behind a login · 智能体 Research · reviewer",
     ),
   )
   assert_true(zh_harness.has_text("用文本回答"))
+}
+
+///|
+test "the Run scene maps the runtime handle to the canonical AgentSession and Chat" {
+  scene_fixture_env_off()
+  @env.set_env_var("MONEXUS_LANG", "en")
+  @env.set_env_var("MONEXUS_SCENE_RUN", "demo")
+  defer @env.unset_env_var("MONEXUS_LANG")
+  defer @env.unset_env_var("MONEXUS_SCENE_RUN")
+  let model = scene_work_model(Model::new())
+  assert_true(model.page == Tasks)
+  assert_eq(model.task.selected_task, "tsk_scene_handoff")
+  assert_eq(model.task.selected_run, "run_scene_compare")
+  let detail = match model.task.detail {
+    Some(value) => value
+    None => fail("Run scene lost its Run detail")
+  }
+  let run = detail.run
+  assert_eq(run.session_id, "rt_scene_compare")
+  assert_eq(run.agent_session_id, "asn_cht_scene_compare")
+  assert_eq(run_chat_id(model, run), "cht_scene_compare")
+  assert_eq(run_canonical_session(model, run), "asn_cht_scene_compare")
+  assert_eq(detail.artifacts.length(), 1)
+  let artifact = detail.artifacts[0]
+  assert_eq(artifact_link_session(model, artifact), "asn_cht_scene_compare")
+  assert_eq(artifact_link_chat(model, artifact), "cht_scene_compare")
+  match run_chat_link_target(model, run) {
+    OpenChatBoundary(chat_id, session_id) => {
+      assert_eq(chat_id, "cht_scene_compare")
+      assert_eq(session_id, "asn_cht_scene_compare")
+    }
+    _ => fail("Run scene link lost its Chat boundary")
+  }
+  match artifact_link_msg(model, artifact) {
+    OpenChatBoundary(chat_id, session_id) => {
+      assert_eq(chat_id, "cht_scene_compare")
+      assert_eq(session_id, "asn_cht_scene_compare")
+    }
+    _ => fail("Run artifact link lost its Chat boundary")
+  }
+  let run_lines = run_chat_link_lines(model, run)
+  assert_true(
+    run_lines.any(fn(line) {
+      line ==
+      "Runtime handle rt_scene_compare → AgentSession asn_cht_scene_compare"
+    }),
+  )
+  let artifact_lines = artifact_link_lines(model, artifact)
+  assert_true(
+    artifact_lines.any(fn(line) {
+      line == "Run · run_scene_compare · AgentSession · asn_cht_scene_compare"
+    }),
+  )
+  assert_true(
+    artifact_lines.any(fn(line) {
+      line ==
+      "Runtime handle rt_scene_compare → AgentSession asn_cht_scene_compare"
+    }),
+  )
+  assert_true(
+    artifact_lines.any(fn(line) {
+      line == "Chat · Competitor price comparison"
+    }),
+  )
+  let harness = scene_tall_harness(model, 2600.0)
+  assert_false(scene_fixture_has_loading_placeholder(harness))
+  assert_true(harness.has_text("Chat link"))
+  assert_true(harness.has_text("Chat · Competitor price comparison"))
+  assert_true(
+    harness.has_text(
+      "Runtime handle rt_scene_compare → AgentSession asn_cht_scene_compare",
+    ),
+  )
+  assert_true(
+    harness.has_text(
+      "Run · run_scene_compare · AgentSession · asn_cht_scene_compare",
+    ),
+  )
+  let zh = update(model, SetLanguage(Chinese))
+  let zh_harness = scene_tall_harness(zh, 2600.0)
+  assert_true(zh_harness.has_text("对话关联"))
+  assert_true(
+    zh_harness.has_text(
+      "运行时句柄 rt_scene_compare → 智能体会话 asn_cht_scene_compare",
+    ),
+  )
+  assert_true(
+    zh_harness.has_text(
+      "运行 · run_scene_compare · 智能体会话 · asn_cht_scene_compare",
+    ),
+  )
 }

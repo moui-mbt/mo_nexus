@@ -189,7 +189,7 @@ fn open_output_update(
     Some(task) if task.chat_id != "" => {
       let (selected, select_commands) = update_full(
         model,
-        SelectChat(task.chat_id),
+        OpenChatBoundary(task.chat_id, task_session_id(model, task)),
       )
       let (opened, desk_commands) = update_full(selected, DeskOpen(task_id))
       let commands = select_commands.copy()
