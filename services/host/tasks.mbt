@@ -3825,6 +3825,17 @@ async fn handle_run_get(
 /// Working-tree diff of the Run's worktree since its creation, including
 /// commits made during the Run. Empty for non-git workspaces.
 async fn run_diff_text(state : HostState, run : @contracts.RunRecord) -> String {
+  // Non-worktree command Runs in a non-git workspace have no diff to show.
+  // Skip spawning `git diff` for every run.get read; worktree Runs keep the
+  // review diff path because a worktree always lives in a git repository.
+  if run.worktree_id == "" {
+    match state.store.get_workspace(run.workspace_id) {
+      Ok(Some(workspace)) => if !workspace.is_git {
+        return ""
+      }
+      _ => ()
+    }
+  }
   let cwd = match run_worktree_path(state, run) {
     Ok(value) => value
     Err(_) => return ""

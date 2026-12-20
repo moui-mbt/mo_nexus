@@ -1597,6 +1597,39 @@ async test "failed verify evidence never releases the downstream Task" {
 }
 
 ///|
+async test "non-worktree Run diff stays empty for a non-git workspace" {
+  let dir = @fs.tmpdir(prefix="monexus-nongit-run-diff-")
+  defer @fs.rmdir(dir, recursive=true)
+  let state = host_test_state(
+    "/tmp/monexus-host-nongit-run-diff-test",
+    false,
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let now = "2026-12-01T00:00:00Z"
+  let workspace = wt_workspace("wsp_01TEST00000000000000000098", "", dir, now)
+  wt_seed_workspace(state, workspace) catch {
+    error => fail("cannot seed workspace: " + error.to_string())
+  }
+  let run = @contracts.RunRecord::new(
+    id="run_01TEST00000000000000000098",
+    task_id="",
+    agent_id="",
+    machine_id="",
+    workspace_id=workspace.id,
+    worktree_id="",
+    mode="command",
+    command="",
+    prompt="",
+    idempotency_key="nongit-run-diff-test",
+    created_at=now,
+  )
+  let diff = run_diff_text(state, run)
+  assert_eq(diff, "")
+  state.store.close()
+}
+
+///|
 /// Review diffs are shell commands, so a worktree base read from an old or
 /// corrupted record must never become another shell token.
 test "worktree diff base accepts only safe revisions" {
