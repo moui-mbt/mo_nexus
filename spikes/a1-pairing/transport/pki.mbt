@@ -117,6 +117,11 @@ pub async fn generate_test_pki() -> TestPki raise {
     dir + "/ca.pem",
     "-CAkey",
     dir + "/ca.key",
+    // Keep the serial beside this run's CA. Without an explicit path openssl
+    // truncates at the first dot of the temp-directory suffix and concurrent
+    // tests race on a shared /tmp serial file.
+    "-CAserial",
+    dir + "/ca.srl",
     "-CAcreateserial",
     "-days",
     "1",
