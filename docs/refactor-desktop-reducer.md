@@ -3,7 +3,7 @@
 - 状态：提案（Proposed），第一阶段已起步（`update_search.mbt`、`update_inbox.mbt` 已拆出并接线，其余 9 组未实施）
 - 日期：2026-12-16（2026-12-18 复核：指标按当前 `main` 重测，结论与阶段划分不变；同日拆出两组 reducer，见 §1.1）
 - 范围：`apps/desktop/app` 的 TEA 状态与 reducer
-- 非目标：不改视觉、不改 RPC 契约、不改页面路由；MoUI 已升级到 0.11.2（见 ADR-0007 修订）
+- 非目标：不改视觉、不改 RPC 契约、不改页面路由；MoUI 已升级到 0.11.3（见 ADR-0007 修订）
 - 依据：[`model.mbt`](../apps/desktop/app/model.mbt)、[`view.mbt`](../apps/desktop/app/view.mbt)、[`program.mbt`](../apps/desktop/app/program.mbt)、[`design-ui.md`](design-ui.md)
 
 ## 0. 结论
