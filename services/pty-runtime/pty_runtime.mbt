@@ -8,14 +8,14 @@
 /// long-lived group that should own the session. The host's runtime group is
 /// the intended owner; closing the session (or cancelling that group) closes
 /// the terminal and terminates the child's process group.
-pub struct PtyRuntime {
-  priv root : String
-  priv instance_id : String
-  priv sessions_root : String
-  priv limits : PtyLimits
-  priv mutex : @async.Mutex
-  priv sessions : Map[String, PtySession]
-  priv request_index : Map[String, String]
+struct PtyRuntime {
+  root : String
+  instance_id : String
+  sessions_root : String
+  limits : PtyLimits
+  mutex : @async.Mutex
+  sessions : Map[String, PtySession]
+  request_index : Map[String, String]
 }
 
 ///|
