@@ -124,10 +124,10 @@ M1–M6 已经提供 host、桌面、机器/Workspace、Agent 与 Task/Run/恢�
   仍是单实例权威，`host.pid`/日志布局与 launcher 一致。这是对决策 1
   “host-first 启动器”的补充路径，不是把 host 生命周期改回桌面托管：桌面
   退出后 host 仍继续运行，headless 入口仍由 launcher 提供。
-- **CI 验证**：`test-macos` 安装 moui CLI 0.11.2，运行上述脚本并校验
+- **CI 验证**：`test-macos` 安装 moui CLI 0.11.3，运行上述脚本并校验
   `Info.plist`、两个 Mach-O 的 codesign 覆盖与 ad-hoc 签名、zip 内容，上传
   `monexus-macos-app` artifact；不使用签名/公证密钥，也不启动 GUI。
-  moui 0.11.2 按 module 路径解析桌面构建产物，与 workspace 的
+  moui 0.11.3 按 module 路径解析桌面构建产物，与 workspace 的
   `_build` 布局一致，脚本直接断言真实产物；0.11.1 时代的临时 symlink
   兼容已随升级移除。
 - **边界不变**：没有 Developer ID 签名、公证、Release、图标、Intel 或

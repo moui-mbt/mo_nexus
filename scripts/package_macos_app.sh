@@ -61,7 +61,7 @@ esac
 MOUI="${MOUI_BIN:-$(command -v moui 2>/dev/null || true)}"
 if [[ -z "$MOUI" || ! -x "$MOUI" ]]; then
   echo "package_macos_app.sh: moui CLI not found (set MOUI_BIN or install it)" >&2
-  echo "  moon install 'wzzc-dev/moui_cli/cmd/moui@0.11.2' --bin <dir>" >&2
+  echo "  moon install 'wzzc-dev/moui_cli/cmd/moui@0.11.3' --bin <dir>" >&2
   exit 1
 fi
 MOUI_VERSION="$("$MOUI" --version 2>/dev/null | head -n 1)"
