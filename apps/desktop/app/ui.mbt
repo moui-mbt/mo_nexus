@@ -686,7 +686,9 @@ fn ui_select_field(
       host_close=true,
       message=Some(on_expanded_change(false)),
     ),
-    transition=@presentation.PresentationTransition::Fade,
+    // A menu-like selector has no enter/exit motion: the popup appears at
+    // full opacity on open and leaves immediately on dismiss.
+    transition=@presentation.PresentationTransition::None,
     presented=expanded && !disabled,
     match_anchor_width=false,
   )
