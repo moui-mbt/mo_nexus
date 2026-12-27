@@ -32,6 +32,11 @@ async fn main {
     }
     _ => ()
   }
+  // AppKit's loop becomes the async runtime's external loop, so the window
+  // and the host-link workers share one wait: input, timers, display ticks
+  // and host I/O all wake it, and no source waits for a polling quantum.
+  // Must run before the first await.
+  let _ = @platform_host.entry().install_external_event_loop()
   // Finder double-click has no launcher and no shell profile. Resolve the
   // state directory once, bring up the host bundled in Contents/MacOS when no
   // host is online, and keep the outcome quiet: any failure leaves the window
@@ -63,10 +68,9 @@ async fn main {
       @render_skia.from_env(platform=@render_skia.NativeGpuPlatform::MacOS),
     )
     .backend(@platform_host.entry())
-    // Idle pump polling is ~31 Hz (32ms) instead of MoUI's 120 Hz (8ms)
-    // default. Frames that are owed still pace on the display vsync, so
-    // animations keep full refresh cadence while a quiescent window wakes a
-    // quarter as often.
+    // Unused on macOS once the external event loop is installed (top of
+    // main): the runtime drives AppKit directly and an idle window sleeps
+    // inside it. The interval only paces the cooperative-pump fallback.
     .run_async_pump(frame_interval_ms=32)
   }
   let worker_task : async () -> Unit = async fn() {
