@@ -58,17 +58,27 @@ async fn main {
   @app.configure_terminal_text_system(@render_skia.skia_text_system())
   // 1280x800 keeps the Tasks/Inbox/Agents bodies and buttons on screen; long
   // pages scroll inside the shell viewport (see app/view.mbt).
+  let quit_intent = @services.QuitIntentSource::new()
   let runtime = @runtime.new_program_with_dimensions(
-    program=@app.program_with_preferences(startup_theme, startup_language),
+    program=@app.program_with_preferences(
+      startup_theme,
+      startup_language,
+      quit_intent=Some(quit_intent),
+    ),
     width=1280.0,
     height=800.0,
+  )
+  let platform_entry = @platform_host.entry(
+    options=@platform_host.LinuxHostAppOptions::new(
+      quit_intent=Some(quit_intent),
+    ),
   )
   let window_task : async () -> Unit = async fn() {
     @apphost.run_app("MoNexus", runtime)
     .render_all(
       @render_skia.from_env(platform=@render_skia.NativeGpuPlatform::Linux),
     )
-    .backend(@platform_host.entry())
+    .backend(platform_entry)
     .run_async_pump()
   }
   let worker_task : async () -> Unit = async fn() {

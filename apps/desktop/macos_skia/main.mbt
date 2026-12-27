@@ -56,18 +56,37 @@ async fn main {
   // agree instead of inheriting core's narrower fallback metrics.
   @app.configure_terminal_text_system(@render_skia.skia_text_system())
   // Match the Linux entry's 1280x800 viewport so both desktop builds share the
-  // same layout and screenshot baselines.
+  // same layout and screenshot baselines. The hosted quit source is shared by
+  // the app (Window > Close Window, Cmd+W) and the macOS host's lifecycle exit.
+  let quit_intent = @services.QuitIntentSource::new()
   let runtime = @runtime.new_program_with_dimensions(
-    program=@app.program_with_preferences(startup_theme, startup_language),
+    program=@app.program_with_preferences(
+      startup_theme,
+      startup_language,
+      quit_intent=Some(quit_intent),
+    ),
     width=1280.0,
     height=800.0,
+  )
+  // Install the Window menu after AppKit finishes launching; menu key
+  // equivalents and runtime shortcuts reach the same Program command.
+  let platform_entry = @platform_host.entry(
+    options=@platform_host.MacosHostAppOptions::new(
+      quit_intent=Some(quit_intent),
+      on_ready=Some(
+        @platform_host.application_menu_on_ready(
+          @app.application_menus(),
+          runtime,
+        ),
+      ),
+    ),
   )
   let window_task : async () -> Unit = async fn() {
     @apphost.run_app("MoNexus", runtime)
     .render_all(
       @render_skia.from_env(platform=@render_skia.NativeGpuPlatform::MacOS),
     )
-    .backend(@platform_host.entry())
+    .backend(platform_entry)
     // Unused on macOS once the external event loop is installed (top of
     // main): the runtime drives AppKit directly and an idle window sleeps
     // inside it. The interval only paces the cooperative-pump fallback.
