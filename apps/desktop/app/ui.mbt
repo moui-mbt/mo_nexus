@@ -621,6 +621,9 @@ fn ui_select_field(
       break
     }
   }
+  // With no options there is nothing to pick; keep the trigger inert so a tap
+  // cannot present a zero-row popup panel sized to a bare sliver.
+  let unavailable = disabled || items.is_empty()
   // The trigger ellipsizes a long selection; the popup sizes itself from the
   // options instead of the trigger, so opening the field shows whole names.
   let trigger = @views.button(
@@ -632,7 +635,7 @@ fn ui_select_field(
     height=32.0,
     label_align=@core.TextAlign::TextStart,
   )
-    .disabled(disabled=disabled)
+    .disabled(disabled=unavailable)
     .semantics_expanded(expanded~)
     .accessibility_label(label + ": " + selected_label)
   let rows : Array[@moui.View[Msg]] = []
@@ -689,7 +692,7 @@ fn ui_select_field(
     // A menu-like selector has no enter/exit motion: the popup appears at
     // full opacity on open and leaves immediately on dismiss.
     transition=@presentation.PresentationTransition::None,
-    presented=expanded && !disabled,
+    presented=expanded && !unavailable,
     match_anchor_width=false,
   )
   let picker = @presentation.popup_host(trigger, [popup])
