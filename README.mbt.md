@@ -85,6 +85,16 @@ launch Gatekeeper blocks it: right-click (Control-click) `MoNexus.app` and
 choose **Open**, then confirm **Open**; on macOS 15+ use System Settings →
 Privacy & Security → **Open Anyway**.
 
+GitHub Releases for `v*` tags attach two arm64 DMGs, one per MoUI renderer:
+`MoNexus-<version>-macos-arm64-skia.dmg` (Skia, the mainline default) and
+`MoNexus-<version>-macos-arm64-sun.dmg` (Sun: Metal on macOS, CPU raster
+fallback). Both are ad-hoc signed only, so the same Gatekeeper flow applies.
+To build a DMG locally on an Apple Silicon Mac:
+`bash scripts/package_macos_app.sh --renderer skia` (or `--renderer sun`).
+The `release-macos` workflow builds both on every pull request and tag push;
+only a `v*` tag (or a manual dispatch with `publish=true`) creates or
+updates the Release.
+
 `MoNexus.app/Contents/MacOS/` contains both `macos_skia` and
 `monexus-host`. A Finder double-click reuses an online host or starts the
 bundled host detached (the pid goes to `<state>/host.pid`, so `monexus stop`
@@ -268,6 +278,15 @@ Node 等仍需另行安装，只有 tarball 安装的 host 可能需要设置
 `MONEXUS_HOST_BIN`。若 host 由其他 launcher 管理，可设
 `MONEXUS_HOST_BOOTSTRAP=0` 跳过自动启动。本阶段仅 arm64，无 app 图标，
 不产出 Intel/universal 构建。
+
+`v*` tag 的 GitHub Release 会附带两个 arm64 DMG（每种 MoUI 渲染器一个）：
+`MoNexus-<version>-macos-arm64-skia.dmg`（Skia，mainline 默认）与
+`MoNexus-<version>-macos-arm64-sun.dmg`（Sun：macOS 上 Metal，CPU 光栅回退）。
+两者都只做 ad-hoc 签名，Gatekeeper 流程同上。在 Apple Silicon Mac 上本地
+构建：`bash scripts/package_macos_app.sh --renderer skia`（或
+`--renderer sun`）。`release-macos` workflow 在每个 PR 与 tag push 上都
+构建两者；只有 `v*` tag（或手动 dispatch 且 `publish=true`）会创建或更新
+Release。
 
 ### 快速开始
 

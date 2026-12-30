@@ -48,6 +48,14 @@ monexus --help
   Finder provides no shell profile: the child gets `/opt/homebrew/bin`,
   `/usr/local/bin` and `SHELL=/bin/zsh` defaults, but tmux, Node and ACP
   adapters must already be installed in a discoverable location.
+- GitHub Releases for `v*` tags attach two arm64 DMGs:
+  `MoNexus-<version>-macos-arm64-skia.dmg` (MoUI Skia renderer) and
+  `MoNexus-<version>-macos-arm64-sun.dmg` (MoUI-Sun renderer, Metal on
+  macOS with a CPU raster fallback). Both are ad-hoc signed only — not
+  Developer ID signed and not notarized — so the same Gatekeeper
+  right-click Open / Open Anyway flow applies. To build one locally on an
+  Apple Silicon Mac: `bash scripts/package_macos_app.sh --renderer skia`
+  (or `--renderer sun`); the DMG lands in `dist/` next to the `.app.zip`.
 
 `monexus status` prints the RPC status plus the discovery file:
 
