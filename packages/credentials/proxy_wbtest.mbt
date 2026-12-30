@@ -90,6 +90,12 @@ test "proxy host and path guards" {
   assert_true(!proxy_path_is_safe("/v1/%2e%2e/admin"))
   assert_true(!proxy_path_is_safe("/v1\\..\\admin"))
   assert_true(!proxy_path_is_safe("/v1/%2fadmin"))
+  // A path that merely shares a string prefix with the base ("/v1beta")
+  // is not already under the base; the base must still be prepended.
+  assert_eq(proxy_path_join("/v1", "/v1beta/x"), "/v1/v1beta/x")
+  assert_eq(proxy_path_join("/v1", "/v1/messages"), "/v1/messages")
+  assert_eq(proxy_path_join("/v1/", "messages"), "/v1/messages")
+  assert_eq(proxy_path_join("", "/v1/messages"), "/v1/messages")
 }
 
 ///|
