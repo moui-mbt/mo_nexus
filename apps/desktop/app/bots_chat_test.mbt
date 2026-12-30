@@ -2168,6 +2168,20 @@ test "Bot and Chat deep links round-trip through route metadata" {
     RouteProjects(id) => assert_eq(id, "prj_1")
     _ => fail("expected project route")
   }
+  // Route prefixes are case-insensitive; the id itself must keep its case
+  // (ULIDs contain uppercase letters).
+  match parse_route("Chat/Chat_01ARYZ6S41") {
+    RouteChat(id) => assert_eq(id, "Chat_01ARYZ6S41")
+    _ => fail("expected chat route for capitalized prefix")
+  }
+  match parse_route("BOT/bot_a") {
+    RouteBot(id) => assert_eq(id, "bot_a")
+    _ => fail("expected bot route for capitalized prefix")
+  }
+  match parse_route("CHATS") {
+    RouteWorkroom => ()
+    _ => fail("expected workroom for uppercase CHATS")
+  }
   let (chat_model, _) = update_full(chat_window_model(), RouteArrived(RouteChat("chat_a")))
   assert_eq(model_route(chat_model), "chat/chat_a")
   let bot = p1_bot("bot_a", "Ada", ["claude-code"])
