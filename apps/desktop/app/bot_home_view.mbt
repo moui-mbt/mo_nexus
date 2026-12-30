@@ -531,13 +531,13 @@ fn bot_output_row(
   if meta != "" {
     lines.push(
       @views.text(
-        ui_truncate(meta, text_width - 8.0, 11.0),
+        ui_truncate(meta, text_width - 8.0, 12.0),
         width=text_width,
         align=@core.TextAlign::TextStart,
         wrap=false,
       )
-      .font(ui_font(11.0, 400))
-      .foreground(ui_dim()),
+      .font(ui_font(12.0, 400))
+      .foreground(ui_muted()),
     )
   }
   @views.container(
@@ -684,7 +684,7 @@ fn bot_home_rail(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
         align=@core.TextAlign::TextStart,
       )
       .font(ui_font(12.0, 500))
-      .foreground(ui_dim()),
+      .foreground(ui_muted()),
     )
   }
   content.push(
@@ -699,12 +699,12 @@ fn bot_home_rail(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
   if outputs.error != "" {
     content.push(
       @views.text(
-        ui_truncate(outputs.error, inner, 11.0),
+        ui_truncate(outputs.error, inner, 12.0),
         width=inner,
         align=@core.TextAlign::TextStart,
         wrap=true,
       )
-      .font(ui_font(11.0, 400))
+      .font(ui_font(12.0, 400))
       .foreground(ui_danger()),
     )
   } else if !outputs.loaded {

@@ -2416,11 +2416,16 @@ test "interrupted Chat shows the system boundary and continuation entry" {
   let harness = test_harness_for_model(loaded)
   assert_true(harness.has_text(@contracts.CHAT_HOST_RESTART_BOUNDARY_BODY))
   assert_true(harness.has_text("Continue Agent session"))
+  // The footer wraps at 12pt and the first DrawText run carries more than
+  // the first sentence (plus a trailing space), so match a run containing
+  // the interrupted-runtime sentence rather than an exact line.
   assert_true(
-    harness.has_text(
-      "The previous runtime was interrupted; its records were kept. " +
-      "Start an Agent session to continue in this same Chat.",
-    ),
+    harness.commands().any(fn(command) {
+      command is @core.DrawCommand::DrawText({ text: value, .. }) &&
+        value.contains(
+          "The previous runtime was interrupted; its records were kept.",
+        )
+    }),
   )
   assert_false(harness.has_text("Start Agent session"))
 }

@@ -364,7 +364,7 @@ fn team_budget_bar(
           ui_mono(team_budget_numbers(view, lang), 10.0),
           spacer(weight=1.0),
           @views.text(label, align=@core.TextAlign::TextStart)
-          .font(ui_font(10.5, 500))
+          .font(ui_font(12.0, 500))
           .foreground(tone),
         ],
         spacing=8.0,
@@ -494,7 +494,7 @@ fn team_tab_row(model : Model) -> @moui.View[Msg] {
       match model.team.action_error {
         "" => ui_meta("")
         message => @views.text(message, align=@core.TextAlign::TextStart)
-        .font(ui_font(11.0, 400))
+        .font(ui_font(12.0, 400))
         .foreground(ui_danger())
       },
     ],
@@ -577,7 +577,7 @@ fn team_task_row(
           ui_task_status_tag(task.status, model.lang),
           spacer(weight=1.0),
           @views.text(status_label_in(evidence, model.lang), align=@core.TextAlign::TextStart)
-          .font(ui_font(10.5, 500))
+          .font(ui_font(12.0, 500))
           .foreground(team_task_evidence_tone(evidence)),
           ui_ghost_small(tr(model.lang, "Select", "选择"), TeamTaskSelect(task.id)),
         ],
@@ -588,7 +588,7 @@ fn team_task_row(
         [
           ui_mono(team_task_meta(model, task), 10.0),
           spacer(weight=1.0),
-          ui_mono(task.id, 10.0),
+          ui_mono(task.id, 12.0),
         ],
         spacing=8.0,
         align=@style.CrossAlign::Center,
@@ -603,7 +603,7 @@ fn team_task_row(
         tr(model.lang, "blocked · ", "已阻塞 · ") + blocker_label_in(blocker, model.lang),
         align=@core.TextAlign::TextStart,
       )
-      .font(ui_font(10.5, 500))
+      .font(ui_font(12.0, 500))
       .foreground(ui_warning()),
     )
   }
@@ -711,7 +711,7 @@ fn team_dag_plan(
         [
           row(
             [
-              ui_mono(node.node_id, 10.0),
+              ui_mono(node.node_id, 12.0),
               ui_row_title_wrapped(node.title, 380.0),
               ui_tag_toned(
                 risk_label_in(node.risk, lang),
@@ -832,7 +832,7 @@ fn team_plan_side(model : Model, plan : @contracts.PlanRecord) -> @moui.View[Msg
       match model.team.action_error {
         "" => ui_meta("")
         message => @views.text(message, align=@core.TextAlign::TextStart)
-        .font(ui_font(11.0, 400))
+        .font(ui_font(12.0, 400))
         .foreground(ui_danger())
       },
       column(actions, spacing=8.0),
@@ -883,7 +883,7 @@ fn team_plan_tab(model : Model) -> @moui.View[Msg] {
           team_plan_selector(model),
           spacer(weight=1.0),
           @views.text(plan.goal, align=@core.TextAlign::TextStart)
-          .font(ui_font(11.0, 400))
+          .font(ui_font(12.0, 400))
           .foreground(ui_muted()),
         ],
         spacing=10.0,
@@ -962,9 +962,9 @@ fn team_task_detail(model : Model) -> @moui.View[Msg] {
         column(
           [
             @views.text(label, width=280.0, wrap=true, align=@core.TextAlign::TextStart)
-            .font(ui_font(11.0, 500))
+            .font(ui_font(12.0, 500))
             .foreground(ui_text_color()),
-            ui_mono(handoff.id + " · " + handoff.hash, 9.5),
+            ui_mono(handoff.id + " · " + handoff.hash, 12.0),
             row(actions, spacing=6.0, align=@style.CrossAlign::Center).frame(
               width=280.0,
             ),
@@ -997,7 +997,7 @@ fn team_task_detail(model : Model) -> @moui.View[Msg] {
                   ),
                   10.0,
                 ),
-                ui_mono(item.command, 9.5),
+                ui_mono(item.command, 12.0),
                 row(
                   [
                     ui_ghost_small(
@@ -1264,7 +1264,7 @@ fn team_review_sheet(model : Model) -> @moui.View[Msg] {
               },
               align=@core.TextAlign::TextStart,
             )
-            .font(ui_font(11.0, 400))
+            .font(ui_font(12.0, 400))
             .foreground(
               if model.team.review_error == "" { ui_muted() } else { ui_danger() },
             )
@@ -1293,7 +1293,7 @@ fn team_review_sheet(model : Model) -> @moui.View[Msg] {
   let summary_row = row(
     summary.map(fn(item) {
       @views.text(item, align=@core.TextAlign::TextStart)
-      .font(ui_font(11.0, 500))
+      .font(ui_font(12.0, 500))
       .foreground(ui_text_color())
     }),
     spacing=14.0,
@@ -1309,7 +1309,7 @@ fn team_review_sheet(model : Model) -> @moui.View[Msg] {
       diff_rows.push(
         column(
           [
-            ui_mono(item.run_id + " · " + item.task_id, 9.5),
+            ui_mono(item.run_id + " · " + item.task_id, 12.0),
             ui_code_block(
               if item.diff == "" {
                 tr(model.lang, "(no changes)", "（无改动）")
@@ -1318,7 +1318,7 @@ fn team_review_sheet(model : Model) -> @moui.View[Msg] {
               },
               560.0,
               height=120.0,
-              size=10.0,
+              size=12.0,
             ),
           ],
           spacing=4.0,
@@ -1356,20 +1356,20 @@ fn team_review_sheet(model : Model) -> @moui.View[Msg] {
                   wrap=true,
                   align=@core.TextAlign::TextStart,
                 )
-                .font(ui_font(11.0, 550))
+                .font(ui_font(12.0, 550))
                 .foreground(ui_text_color()),
                 spacer(weight=1.0),
                 @views.text(
                   status_label_in(evidence_status, model.lang),
                   align=@core.TextAlign::TextStart,
                 )
-                .font(ui_font(10.5, 500))
+                .font(ui_font(12.0, 500))
                 .foreground(tone),
               ],
               spacing=6.0,
               align=@style.CrossAlign::Center,
             ).frame(width=300.0),
-            ui_mono(item.command, 9.5),
+            ui_mono(item.command, 12.0),
             ui_mono(
               tr(model.lang, "exit ", "退出码 ") + item.exit_code.to_string(),
               9.5,
@@ -1427,7 +1427,7 @@ fn team_review_sheet(model : Model) -> @moui.View[Msg] {
               wrap=true,
               align=@core.TextAlign::TextStart,
             )
-            .font(ui_font(10.5, 400))
+            .font(ui_font(12.0, 400))
             .foreground(ui_muted()),
             if ask_bot_id == "" {
               ui_meta("")
@@ -1494,7 +1494,7 @@ fn team_review_sheet(model : Model) -> @moui.View[Msg] {
       match model.team.action_error {
         "" => ui_meta("")
         message => @views.text(message, align=@core.TextAlign::TextStart)
-        .font(ui_font(11.0, 400))
+        .font(ui_font(12.0, 400))
         .foreground(ui_danger())
       },
     ],
@@ -1575,7 +1575,7 @@ fn team_cockpit(model : Model) -> @moui.View[Msg] {
               model.team.teams_error,
               align=@core.TextAlign::TextStart,
             )
-            .font(ui_font(11.0, 400))
+            .font(ui_font(12.0, 400))
             .foreground(ui_danger())
           },
         ],
@@ -1675,7 +1675,7 @@ fn teams_directory(model : Model) -> @moui.View[Msg] {
   if model.team.teams_error != "" {
     rows.push(
       @views.text(model.team.teams_error, align=@core.TextAlign::TextStart)
-      .font(ui_font(11.0, 400))
+      .font(ui_font(12.0, 400))
       .foreground(ui_danger()),
     )
   }

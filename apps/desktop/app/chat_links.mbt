@@ -288,7 +288,7 @@ fn chat_link_view(
     ).frame(width=inner),
   ]
   for line in lines {
-    children.push(ui_mono_wrapped(line, 10.5, inner, ui_dim()))
+    children.push(ui_mono_wrapped(line, 12.0, inner, ui_muted()))
   }
   if chat_link_session_history(model, resolved_chat, canonical) {
     children.push(
@@ -482,7 +482,7 @@ fn run_chat_link_view(
     ).frame(width=inner),
   ]
   for line in lines {
-    children.push(ui_mono_wrapped(line, 10.5, inner, ui_dim()))
+    children.push(ui_mono_wrapped(line, 12.0, inner, ui_muted()))
   }
   if chat_link_session_history(model, chat_id, canonical) {
     children.push(

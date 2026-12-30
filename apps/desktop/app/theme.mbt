@@ -9,6 +9,17 @@
 ///
 /// Nothing outside this file names a hex value; `docs/design-ui.md` records the
 /// same tables.
+///
+/// Contrast budget (WCAG relative luminance, measured against the worst-case
+/// surface each role paints on; text must stay at or above 4.5:1):
+///   light: text 15.9:1 on paper, muted 5.08:1 on paper / 4.57:1 on rail,
+///          accent 4.87:1, success 5.17:1, warning 4.50:1, danger 6.02:1.
+///   dark:  text 14.55:1 on paper, muted 6.65:1, accent 7.6:1, success 7.4:1.
+/// `dim` is deliberately below budget — light 2.71:1 on paper / 2.44:1 on
+/// rail, dark 3.63:1 — and is reserved for icons, separators, dots and
+/// non-text ornament only. Never paint text with `ui_dim()`; use `ui_muted()`.
+/// The same budget drives the 12pt type floor in `ui.mbt`: sub-12pt text is
+/// reserved for mono numerals (counts, ids) rendered at muted or above.
 
 ///|
 /// Appearance mode. Light is the product default; a saved Settings choice

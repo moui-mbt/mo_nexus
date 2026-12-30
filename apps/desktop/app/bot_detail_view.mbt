@@ -131,7 +131,7 @@ fn bot_tab(model : Model, tab : BotTab, count : String) -> @moui.View[Msg] {
       } else {
         @views.text(count, align=@core.TextAlign::TextStart)
         .font(ui_font(12.0, 400))
-        .foreground(ui_dim())
+        .foreground(ui_muted())
       },
     ],
     spacing=6.0,
@@ -246,15 +246,15 @@ fn bot_directory_row(
         activity
       }
   }
-  let shown_name = ui_truncate(name, 220.0, 11.0)
-  let shown_recent = ui_truncate(recent, 600.0, 9.0)
+  let shown_name = ui_truncate(name, 220.0, 12.0)
+  let shown_recent = ui_truncate(recent, 600.0, 12.0)
   @views.container(
     @views.padding_edges(
       @views.row(
         [
           @views.container(
             @views.text(bot_initial(name), align=@core.TextAlign::TextCenter)
-            .font(ui_font(9.0, 620))
+            .font(ui_font(12.0, 620))
             .foreground(ui_on_ink()),
             width=22.0,
             height=22.0,
@@ -272,7 +272,7 @@ fn bot_directory_row(
                     align=@core.TextAlign::TextStart,
                     wrap=false,
                   )
-                  .font(ui_font(11.0, if selected { 620 } else { 540 }))
+                  .font(ui_font(12.0, if selected { 620 } else { 540 }))
                   .foreground(ui_text_color()),
                   ui_tag_toned(
                     agent_lifecycle_label(model, record.state),
@@ -288,8 +288,8 @@ fn bot_directory_row(
                 align=@core.TextAlign::TextStart,
                 wrap=false,
               )
-              .font(ui_font(9.0, 400))
-              .foreground(ui_dim()),
+              .font(ui_font(12.0, 400))
+              .foreground(ui_muted()),
             ],
             spacing=2.0,
             align=@style.CrossAlign::Start,
@@ -303,8 +303,8 @@ fn bot_directory_row(
             },
             align=@core.TextAlign::TextEnd,
           )
-          .font(ui_font(9.0, 500))
-          .foreground(ui_dim()),
+          .font(ui_font(12.0, 500))
+          .foreground(ui_muted()),
         ],
         spacing=9.0,
         align=@style.CrossAlign::Center,
@@ -342,8 +342,8 @@ fn bot_directory_rows(
         align=@core.TextAlign::TextStart,
         wrap=true,
       )
-      .font(ui_font(10.0, 400))
-      .foreground(ui_dim()),
+      .font(ui_font(12.0, 400))
+      .foreground(ui_muted()),
     )
   } else if bots.is_empty() {
     rows.push(
@@ -357,8 +357,8 @@ fn bot_directory_rows(
         align=@core.TextAlign::TextStart,
         wrap=true,
       )
-      .font(ui_font(10.0, 400))
-      .foreground(ui_dim()),
+      .font(ui_font(12.0, 400))
+      .foreground(ui_muted()),
     )
   } else {
     for record in bots {
@@ -405,7 +405,7 @@ fn bot_detail_empty(model : Model) -> @moui.View[Msg] {
         align=@core.TextAlign::TextStart,
         wrap=true,
       )
-      .font(ui_font(10.5, 400))
+      .font(ui_font(12.0, 400))
       .foreground(ui_muted()),
     ],
     spacing=8.0,
@@ -445,8 +445,8 @@ fn bot_task_detail(
           tr(model.lang, "Home", "主页"),
           align=@core.TextAlign::TextStart,
         )
-        .font(ui_font(9.0, 400))
-        .foreground(ui_dim()),
+        .font(ui_font(12.0, 400))
+        .foreground(ui_muted()),
       ],
       spacing=6.0,
       align=@style.CrossAlign::Center,
@@ -477,10 +477,10 @@ fn bot_task_detail(
               tr(model.lang, "Item ", "事项 ") + short_metadata_id(task.id),
               align=@core.TextAlign::TextStart,
             )
-            .font(mono_font(8.5, 400))
-            .foreground(ui_dim()),
+            .font(mono_font(12.0, 400))
+            .foreground(ui_muted()),
             @views.text("·", align=@core.TextAlign::TextStart)
-            .font(ui_font(8.5, 400))
+            .font(ui_font(12.0, 400))
             .foreground(ui_border()),
             @views.text(
               if bot.name == "" {
@@ -490,17 +490,17 @@ fn bot_task_detail(
               },
               align=@core.TextAlign::TextStart,
             )
-            .font(ui_font(9.0, 400))
-            .foreground(ui_dim()),
+            .font(ui_font(12.0, 400))
+            .foreground(ui_muted()),
             @views.text("·", align=@core.TextAlign::TextStart)
-            .font(ui_font(8.5, 400))
+            .font(ui_font(12.0, 400))
             .foreground(ui_border()),
             @views.text(
               compact_time(task.updated_at),
               align=@core.TextAlign::TextStart,
             )
-            .font(mono_font(8.5, 400))
-            .foreground(ui_dim()),
+            .font(mono_font(12.0, 400))
+            .foreground(ui_muted()),
             @views.spacer(weight=1.0),
           ],
           spacing=7.0,
@@ -517,8 +517,8 @@ fn bot_task_detail(
       tr(model.lang, "Goal", "目标"),
       align=@core.TextAlign::TextStart,
     )
-    .font(ui_font(8.5, 650))
-    .foreground(ui_dim()),
+    .font(ui_font(12.0, 650))
+    .foreground(ui_muted()),
   )
   sections.push(
     @views.text(
@@ -531,7 +531,7 @@ fn bot_task_detail(
       align=@core.TextAlign::TextStart,
       wrap=true,
     )
-    .font(ui_font(10.5, 400))
+    .font(ui_font(12.0, 400))
     .foreground(ui_muted()),
   )
   sections.push(ui_divider_soft())
@@ -540,8 +540,8 @@ fn bot_task_detail(
       tr(model.lang, "Completion criteria", "完成标准"),
       align=@core.TextAlign::TextStart,
     )
-    .font(ui_font(8.5, 650))
-    .foreground(ui_dim()),
+    .font(ui_font(12.0, 650))
+    .foreground(ui_muted()),
   )
   if task.verify.is_empty() {
     sections.push(
@@ -551,8 +551,8 @@ fn bot_task_detail(
         align=@core.TextAlign::TextStart,
         wrap=true,
       )
-      .font(ui_font(10.0, 400))
-      .foreground(ui_dim()),
+      .font(ui_font(12.0, 400))
+      .foreground(ui_muted()),
     )
   } else {
     for criterion in task.verify {
@@ -573,7 +573,7 @@ fn bot_task_detail(
               align=@core.TextAlign::TextStart,
               wrap=true,
             )
-            .font(ui_font(9.5, 400))
+            .font(ui_font(12.0, 400))
             .foreground(ui_muted()),
           ],
           spacing=8.0,
@@ -588,8 +588,8 @@ fn bot_task_detail(
       tr(model.lang, "Chat", "聊天"),
       align=@core.TextAlign::TextStart,
     )
-    .font(ui_font(8.5, 650))
-    .foreground(ui_dim()),
+    .font(ui_font(12.0, 650))
+    .foreground(ui_muted()),
   )
   if chat_mapped {
     let launch = model.agent.launch_prompt.trim().to_owned()
@@ -601,7 +601,7 @@ fn bot_task_detail(
               tr(model.lang, "Owner", "所有者"),
               align=@core.TextAlign::TextStart,
             )
-            .font(ui_font(9.0, 600))
+            .font(ui_font(12.0, 600))
             .foreground(ui_text_color()),
             @views.spacer(weight=1.0),
             @views.text(
@@ -613,8 +613,8 @@ fn bot_task_detail(
               ),
               align=@core.TextAlign::TextEnd,
             )
-            .font(mono_font(8.0, 400))
-            .foreground(ui_dim()),
+            .font(mono_font(12.0, 400))
+            .foreground(ui_muted()),
           ],
           spacing=6.0,
           align=@style.CrossAlign::Center,
@@ -627,7 +627,7 @@ fn bot_task_detail(
           align=@core.TextAlign::TextStart,
           wrap=true,
         )
-        .font(ui_font(9.5, 400))
+        .font(ui_font(12.0, 400))
         .foreground(ui_muted()),
       )
     }
@@ -637,7 +637,7 @@ fn bot_task_detail(
         @views.row(
           [
             @views.text(bot.name, align=@core.TextAlign::TextStart)
-            .font(ui_font(9.0, 600))
+            .font(ui_font(12.0, 600))
             .foreground(ui_text_color()),
             @views.spacer(weight=1.0),
           ],
@@ -652,7 +652,7 @@ fn bot_task_detail(
           align=@core.TextAlign::TextStart,
           wrap=true,
         )
-        .font(ui_font(9.5, 400))
+        .font(ui_font(12.0, 400))
         .foreground(ui_muted()),
       )
     }
@@ -668,8 +668,8 @@ fn bot_task_detail(
         align=@core.TextAlign::TextStart,
         wrap=true,
       )
-      .font(ui_font(9.5, 400))
-      .foreground(ui_dim()),
+      .font(ui_font(12.0, 400))
+      .foreground(ui_muted()),
     )
   }
   sections.push(
@@ -679,7 +679,7 @@ fn bot_task_detail(
           tr(model.lang, "Open Chat", "打开对话") + " →",
           align=@core.TextAlign::TextStart,
         )
-        .font(ui_font(8.5, 500))
+        .font(ui_font(12.0, 500))
         .foreground(ui_muted()),
         @views.spacer(weight=1.0),
       ],
@@ -696,8 +696,8 @@ fn bot_task_detail(
       tr(model.lang, "Activity", "活动"),
       align=@core.TextAlign::TextStart,
     )
-    .font(ui_font(8.5, 650))
-    .foreground(ui_dim()),
+    .font(ui_font(12.0, 650))
+    .foreground(ui_muted()),
   )
   if events.is_empty() {
     sections.push(
@@ -707,8 +707,8 @@ fn bot_task_detail(
         align=@core.TextAlign::TextStart,
         wrap=true,
       )
-      .font(ui_font(9.5, 400))
-      .foreground(ui_dim()),
+      .font(ui_font(12.0, 400))
+      .foreground(ui_muted()),
     )
   } else {
     let mut shown = 0
@@ -734,15 +734,15 @@ fn bot_task_detail(
               align=@core.TextAlign::TextStart,
               wrap=false,
             )
-            .font(ui_font(9.0, 400))
+            .font(ui_font(12.0, 400))
             .foreground(ui_muted()),
             @views.spacer(weight=1.0),
             @views.text(
               workroom_clock(event.ts),
               align=@core.TextAlign::TextEnd,
             )
-            .font(mono_font(8.0, 400))
-            .foreground(ui_dim()),
+            .font(mono_font(12.0, 400))
+            .foreground(ui_muted()),
           ],
           spacing=7.0,
           align=@style.CrossAlign::Center,
@@ -757,8 +757,8 @@ fn bot_task_detail(
       tr(model.lang, "Comment", "评论"),
       align=@core.TextAlign::TextStart,
     )
-    .font(ui_font(8.5, 650))
-    .foreground(ui_dim()),
+    .font(ui_font(12.0, 650))
+    .foreground(ui_muted()),
   )
   sections.push(
     @views.text_area(
@@ -777,14 +777,14 @@ fn bot_task_detail(
     @views.row(
       [
         @views.text(count.to_string() + "/50", align=@core.TextAlign::TextStart)
-        .font(mono_font(8.0, 400))
-        .foreground(if count > 50 { ui_danger() } else { ui_dim() }),
+        .font(mono_font(12.0, 400))
+        .foreground(if count > 50 { ui_danger() } else { ui_muted() }),
         @views.text(
           tr(model.lang, "Enter to send", "Enter 发送"),
           align=@core.TextAlign::TextStart,
         )
-        .font(ui_font(8.0, 400))
-        .foreground(ui_dim()),
+        .font(ui_font(12.0, 400))
+        .foreground(ui_muted()),
         @views.spacer(weight=1.0),
         @views.container(
           @views.lucide_icon(
@@ -814,7 +814,7 @@ fn bot_task_detail(
         align=@core.TextAlign::TextStart,
         wrap=true,
       )
-      .font(ui_font(8.5, 400))
+      .font(ui_font(12.0, 400))
       .foreground(
         if model.bot_comment_note.contains("not available") ||
           model.bot_comment_note.contains("尚未提供") {
@@ -886,8 +886,8 @@ fn bot_chats_tab(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
         ui_tag(project_filter_label(model, model.bot_project_filter)),
         @views.spacer(weight=1.0),
         @views.text(chats.length().to_string(), align=@core.TextAlign::TextEnd)
-        .font(mono_font(9.0, 400))
-        .foreground(ui_dim()),
+        .font(mono_font(12.0, 400))
+        .foreground(ui_muted()),
       ],
       spacing=8.0,
       align=@style.CrossAlign::Center,
@@ -905,8 +905,8 @@ fn bot_chats_tab(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
         align=@core.TextAlign::TextStart,
         wrap=true,
       )
-      .font(ui_font(9.5, 400))
-      .foreground(ui_dim()),
+      .font(ui_font(12.0, 400))
+      .foreground(ui_muted()),
     )
   }
   if chats.is_empty() {
@@ -921,8 +921,8 @@ fn bot_chats_tab(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
         align=@core.TextAlign::TextStart,
         wrap=true,
       )
-      .font(ui_font(11.0, 400))
-      .foreground(ui_dim()),
+      .font(ui_font(12.0, 400))
+      .foreground(ui_muted()),
     )
     rows.push(
       @views.row(
@@ -960,27 +960,27 @@ fn bot_chats_tab(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
                   align=@core.TextAlign::TextStart,
                   wrap=false,
                 )
-                .font(ui_font(9.5, 400))
+                .font(ui_font(12.0, 400))
                 .foreground(ui_muted()),
                 if chat.agent_name == "" {
                   ui_meta("")
                 } else {
                   @views.text(
-                    ui_truncate(chat.agent_name, 120.0, 9.0),
+                    ui_truncate(chat.agent_name, 120.0, 12.0),
                     width=120.0,
                     align=@core.TextAlign::TextStart,
                     wrap=false,
                   )
-                  .font(ui_font(9.0, 400))
-                  .foreground(ui_dim())
+                  .font(ui_font(12.0, 400))
+                  .foreground(ui_muted())
                 },
                 @views.spacer(weight=1.0),
                 @views.text(
                   compact_time(chat.updated_at),
                   align=@core.TextAlign::TextEnd,
                 )
-                .font(mono_font(8.5, 400))
-                .foreground(ui_dim()),
+                .font(mono_font(12.0, 400))
+                .foreground(ui_muted()),
               ],
               spacing=10.0,
               align=@style.CrossAlign::Center,
@@ -1124,7 +1124,7 @@ fn bot_agent_row(
                     align=@core.TextAlign::TextStart,
                     wrap=false,
                   )
-                  .font(ui_font(11.0, 580))
+                  .font(ui_font(12.0, 580))
                   .foreground(ui_text_color()),
                   ui_tag_toned(
                     agent_lifecycle_label(model, state),
@@ -1134,7 +1134,7 @@ fn bot_agent_row(
                     ui_meta("")
                   } else {
                     @views.text(software, align=@core.TextAlign::TextStart)
-                    .font(mono_font(9.0, 400))
+                    .font(mono_font(12.0, 400))
                     .foreground(ui_muted())
                   },
                 ],
@@ -1155,8 +1155,8 @@ fn bot_agent_row(
                 align=@core.TextAlign::TextStart,
                 wrap=false,
               )
-              .font(ui_font(9.0, 400))
-              .foreground(ui_dim()),
+              .font(ui_font(12.0, 400))
+              .foreground(ui_muted()),
             ],
             spacing=3.0,
             align=@style.CrossAlign::Start,
@@ -1165,7 +1165,7 @@ fn bot_agent_row(
           if when == "" {
             ui_meta("")
           } else {
-            ui_mono(when, 8.5)
+            ui_mono(when, 12.0)
           },
           @views.row(actions, spacing=5.0, align=@style.CrossAlign::Center),
         ],
@@ -1275,7 +1275,7 @@ fn bot_policy_panel(
         align=@core.TextAlign::TextStart,
         wrap=true,
       )
-      .font(ui_font(10.0, 400))
+      .font(ui_font(12.0, 400))
       .foreground(ui_danger()),
     )
   }
@@ -1445,7 +1445,7 @@ fn bot_agent_create_form(
           align=@core.TextAlign::TextStart,
           wrap=true,
         )
-        .font(ui_font(10.0, 400))
+        .font(ui_font(12.0, 400))
         .foreground(ui_warning()),
       )
     @contracts.BOT_CREATE_POLICY_ASK =>
@@ -1460,7 +1460,7 @@ fn bot_agent_create_form(
           align=@core.TextAlign::TextStart,
           wrap=true,
         )
-        .font(ui_font(10.0, 400))
+        .font(ui_font(12.0, 400))
         .foreground(ui_warning()),
       )
     _ => ()
@@ -1482,7 +1482,7 @@ fn bot_agent_create_form(
           align=@core.TextAlign::TextStart,
           wrap=true,
         )
-        .font(ui_font(10.0, 500))
+        .font(ui_font(12.0, 500))
         .foreground(ui_warning()),
       )
     } else {
@@ -1496,7 +1496,7 @@ fn bot_agent_create_form(
         align=@core.TextAlign::TextStart,
         wrap=true,
       )
-      .font(ui_font(10.0, 400))
+      .font(ui_font(12.0, 400))
       .foreground(ui_danger()),
     )
   }
@@ -1524,7 +1524,7 @@ fn bot_agents_tab(model : Model) -> @moui.View[Msg] {
         .foreground(ui_text_color()),
         @views.spacer(weight=1.0),
         @views.text(bot_identity.name, align=@core.TextAlign::TextEnd)
-        .font(ui_font(9.5, 400))
+        .font(ui_font(12.0, 400))
         .foreground(ui_muted()),
         ui_ghost_small(
           tr(model.lang, "Refresh", "刷新"),
@@ -1547,8 +1547,8 @@ fn bot_agents_tab(model : Model) -> @moui.View[Msg] {
         align=@core.TextAlign::TextStart,
         wrap=true,
       )
-      .font(ui_font(10.0, 400))
-      .foreground(ui_dim()),
+      .font(ui_font(12.0, 400))
+      .foreground(ui_muted()),
     )
   } else if visible_agents.is_empty() {
     let message = tr(
@@ -1563,8 +1563,8 @@ fn bot_agents_tab(model : Model) -> @moui.View[Msg] {
         align=@core.TextAlign::TextStart,
         wrap=true,
       )
-      .font(ui_font(10.0, 400))
-      .foreground(ui_dim()),
+      .font(ui_font(12.0, 400))
+      .foreground(ui_muted()),
     )
   } else {
     for agent in visible_agents {
@@ -1594,7 +1594,7 @@ fn bot_agents_tab(model : Model) -> @moui.View[Msg] {
           align=@core.TextAlign::TextStart,
           wrap=true,
         )
-        .font(ui_font(10.0, 400))
+        .font(ui_font(12.0, 400))
         .foreground(ui_warning()),
       )
   }
@@ -1617,8 +1617,8 @@ fn bot_agents_tab(model : Model) -> @moui.View[Msg] {
       align=@core.TextAlign::TextStart,
       wrap=true,
     )
-    .font(ui_font(9.0, 400))
-    .foreground(ui_dim()),
+    .font(ui_font(12.0, 400))
+    .foreground(ui_muted()),
   )
   if model.bot_agent_manage {
     rows.push(agents_page(model))
@@ -1672,8 +1672,8 @@ fn bot_files_tab(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
         align=@core.TextAlign::TextStart,
         wrap=true,
       )
-      .font(ui_font(11.0, 400))
-      .foreground(ui_dim()),
+      .font(ui_font(12.0, 400))
+      .foreground(ui_muted()),
     )
   } else {
     for file in files {
@@ -1800,7 +1800,7 @@ fn bot_detail_page(model : Model) -> @moui.View[Msg] {
                 wrap=false,
               )
               .font(ui_font(13.0, 400))
-              .foreground(if purpose == "" { ui_dim() } else { ui_text_color() }),
+              .foreground(if purpose == "" { ui_muted() } else { ui_text_color() }),
               @views.text(meta, align=@core.TextAlign::TextStart, wrap=false)
               .font(ui_font(12.0, 400))
               .foreground(ui_muted()),

@@ -415,7 +415,7 @@ fn decision_sheet_header(
           decision_kind_label_in(record.kind, model.lang),
           align=@core.TextAlign::TextStart,
         )
-        .font(mono_font(10.0, 400))
+        .font(mono_font(12.0, 400))
         .foreground(ui_muted()),
       )
       labels.push(ui_status_tag(record.status, model.lang))
@@ -519,15 +519,15 @@ fn decision_sheet_body(
       align=@core.TextAlign::TextStart,
       wrap=true,
     )
-    .font(mono_font(11.0, 400))
-    .foreground(ui_dim()),
+    .font(mono_font(12.0, 400))
+    .foreground(ui_muted()),
   ]
   match decision_sheet_meta_links(model, decision, width) {
     Some(view) => lines.push(view)
     None => ()
   }
   for scope in decision_scope_lines(model, decision) {
-    lines.push(ui_mono_wrapped(scope, 11.0, width, ui_dim()))
+    lines.push(ui_mono_wrapped(scope, 12.0, width, ui_muted()))
   }
   lines.push(ui_section(tr(lang, "Detail", "详情")))
   if decision.detail == "" {
