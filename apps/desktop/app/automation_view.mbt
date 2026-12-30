@@ -13,7 +13,7 @@ fn automation_error_line(message : String, muted : Bool) -> @moui.View[Msg] {
     align=@core.TextAlign::TextStart,
     wrap=true,
   )
-  .font(ui_font(11.0, 400))
+  .font(ui_font(12.0, 400))
   .foreground(if muted { ui_muted() } else { ui_danger() })
 }
 
@@ -175,7 +175,7 @@ fn automation_row(
   }
   let context = automation_context_text(model, record)
   if context != "" {
-    lines.push(ui_mono(ui_truncate(context, 900.0, 10.0), 10.0))
+    lines.push(ui_mono(ui_truncate(context, 900.0, 12.0), 12.0))
   }
   let note = automation_state_note(
     model.lang,

@@ -437,7 +437,7 @@ fn bot_memory_rail_views(
         align=@core.TextAlign::TextStart,
       )
       .font(ui_font(12.0, 500))
-      .foreground(ui_dim()),
+      .foreground(ui_muted()),
     )
   }
   views.push(
@@ -533,7 +533,7 @@ fn bot_memory_tab(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
     ).font(ui_font(13.0, 620)).foreground(ui_text_color()),
     @views.spacer(weight=1.0),
     @views.text(bot.name, align=@core.TextAlign::TextEnd)
-    .font(ui_font(9.5, 400))
+    .font(ui_font(12.0, 400))
     .foreground(ui_muted()),
   ]
   if projected {
@@ -569,7 +569,7 @@ fn bot_memory_tab(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
         wrap=true,
       )
       .font(ui_font(12.0, 400))
-      .foreground(ui_dim()),
+      .foreground(ui_muted()),
     )
   } else if memory.error != "" && memory.digest == "" {
     rows.push(
@@ -595,7 +595,7 @@ fn bot_memory_tab(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
         wrap=true,
       )
       .font(ui_font(12.0, 400))
-      .foreground(ui_dim()),
+      .foreground(ui_muted()),
     )
   } else {
     rows.push(
@@ -610,7 +610,7 @@ fn bot_memory_tab(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
         wrap=true,
       )
       .font(ui_font(12.0, 400))
-      .foreground(ui_dim()),
+      .foreground(ui_muted()),
     )
     if memory.error != "" {
       rows.push(
@@ -662,7 +662,7 @@ fn bot_memory_tab(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
           wrap=true,
         )
         .font(ui_font(12.0, 400))
-        .foreground(if memory.notice_warning { ui_warning() } else { ui_dim() }),
+        .foreground(if memory.notice_warning { ui_warning() } else { ui_muted() }),
       )
     }
   }

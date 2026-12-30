@@ -426,7 +426,7 @@ fn desk_header(
   }
   let meta : Array[@moui.View[Msg]] = [
     @views.text(bot.name, align=@core.TextAlign::TextStart)
-    .font(ui_font(10.0, 500))
+    .font(ui_font(12.0, 500))
     .foreground(ui_muted()),
     ui_meta("·"),
     ui_meta(workroom_updated(model, chat)),
@@ -439,8 +439,8 @@ fn desk_header(
             tr(model.lang, "Work thread", "工作线程"),
             align=@core.TextAlign::TextStart,
           )
-          .font(ui_font(9.0, 650))
-          .foreground(ui_dim()),
+          .font(ui_font(12.0, 650))
+          .foreground(ui_muted()),
           @views.row(
             [
               @views.text(
@@ -533,12 +533,12 @@ fn desk_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
   if model.chat_error != "" {
     feedback.push(
       @views.text(
-        ui_truncate(model.chat_error, inner, 9.5),
+        ui_truncate(model.chat_error, inner, 12.0),
         width=inner,
         align=@core.TextAlign::TextStart,
         wrap=false,
       )
-      .font(ui_font(9.5, 400))
+      .font(ui_font(12.0, 400))
       .foreground(ui_danger()),
     )
   } else if switching {
@@ -553,12 +553,12 @@ fn desk_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
     }
     feedback.push(
       @views.text(
-        ui_truncate(switching_text, inner, 9.5),
+        ui_truncate(switching_text, inner, 12.0),
         width=inner,
         align=@core.TextAlign::TextStart,
         wrap=false,
       )
-      .font(ui_font(9.5, 500))
+      .font(ui_font(12.0, 500))
       .foreground(ui_accent()),
     )
   } else if blocked {
@@ -585,18 +585,18 @@ fn desk_composer(model : Model, bot : BotIdentity) -> @moui.View[Msg] {
         align=@core.TextAlign::TextStart,
         wrap=false,
       )
-      .font(ui_font(9.5, 500))
+      .font(ui_font(12.0, 500))
       .foreground(ui_warning()),
     )
   } else if needs_start {
     feedback.push(
       @views.text(
-        ui_truncate(recipient_start_session_hint(model.lang), inner, 9.5),
+        ui_truncate(recipient_start_session_hint(model.lang), inner, 12.0),
         width=inner,
         align=@core.TextAlign::TextStart,
         wrap=false,
       )
-      .font(ui_font(9.5, 500))
+      .font(ui_font(12.0, 500))
       .foreground(ui_warning()),
     )
   } else if model.chat_notice != "" {
@@ -762,7 +762,7 @@ fn desk_output_body(
         align=@core.TextAlign::TextStart,
       )
       .font(ui_font(12.0, 400))
-      .foreground(ui_dim()),
+      .foreground(ui_muted()),
       width~,
       height=body_height,
       background=clear_color(),
@@ -845,7 +845,7 @@ fn desk_output_footer(
           tr(model.lang, "Owner acceptance", "人工验收"),
           align=@core.TextAlign::TextStart,
         )
-        .font(ui_font(11.5, 650))
+        .font(ui_font(12.0, 650))
         .foreground(ui_text_color()),
         ui_tag_toned(
           task_review_text(model.lang, task),
@@ -863,7 +863,7 @@ fn desk_output_footer(
   }
   if reviewable {
     if model.desk.notice != "" {
-      rows.push(ui_meta(ui_truncate(model.desk.notice, inner, 9.5)))
+      rows.push(ui_meta(ui_truncate(model.desk.notice, inner, 12.0)))
     }
     rows.push(
       @views.row(
@@ -894,13 +894,13 @@ fn desk_output_footer(
             align=@core.TextAlign::TextStart,
             wrap=false,
           )
-          .font(ui_font(10.0, 400))
-          .foreground(ui_dim()),
+          .font(ui_font(12.0, 400))
+          .foreground(ui_muted()),
         )
       None => ()
     }
     if model.desk.notice != "" {
-      rows.push(ui_meta(ui_truncate(model.desk.notice, inner, 9.5)))
+      rows.push(ui_meta(ui_truncate(model.desk.notice, inner, 12.0)))
     }
   }
   @views.container(
@@ -938,7 +938,7 @@ fn desk_output_pane(
           align=@core.TextAlign::TextStart,
         )
         .font(ui_font(12.0, 400))
-        .foreground(ui_dim()),
+        .foreground(ui_muted()),
         width~,
         height=ui_scroll_height.val,
         background=ui_paper(),

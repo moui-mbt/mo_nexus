@@ -294,10 +294,10 @@ fn bot_initial(name : String) -> String {
 }
 
 ///|
-/// Left navigation row: 29pt tall, Lucide glyph + label, accent tint when the
-/// page is open and a hover wash otherwise. 今日 carries the needs-you count
-/// across every Bot (Inbox is folded into it); 团队 carries the loaded Team
-/// count.
+/// Left navigation row: 32pt tall, Lucide glyph + 12pt label, accent tint
+/// when the page is open and a hover wash otherwise. 今日 carries the
+/// needs-you count across every Bot (Inbox is folded into it); 团队 carries
+/// the loaded Team count.
 fn nav_item(model : Model, page : Page) -> @moui.View[Msg] {
   let label = page.label_in(model.lang)
   let active = model.page == page
@@ -328,7 +328,7 @@ fn nav_item(model : Model, page : Page) -> @moui.View[Msg] {
     ),
     lucide_icon(page_icon(page), size=14.0, color=tone),
     text(label, align=@core.TextAlign::TextStart)
-    .font(ui_font(11.0, if active { 620 } else { 500 }))
+    .font(ui_font(12.0, if active { 620 } else { 500 }))
     .foreground(tone),
     spacer(weight=1.0),
   ]
@@ -352,7 +352,7 @@ fn nav_item(model : Model, page : Page) -> @moui.View[Msg] {
       ),
       horizontal=8.0,
     ),
-    height=29.0,
+    height=32.0,
     background~,
     corner_radius=4.0,
     padding=0.0,
@@ -379,14 +379,14 @@ fn sidebar_group_label(label : String) -> @moui.View[Msg] {
   container(
     padding_edges(
       text(label, align=@core.TextAlign::TextStart)
-      .font(ui_font(9.0, 600))
-      .foreground(ui_dim()),
+      .font(ui_font(12.0, 600))
+      .foreground(ui_muted()),
       top=0.0,
       right=8.0,
-      bottom=5.0,
+      bottom=4.0,
       left=8.0,
     ),
-    height=19.0,
+    height=24.0,
     background=clear_color(),
     padding=0.0,
   )
@@ -408,20 +408,20 @@ fn sidebar_group_label_action(
       row(
         [
           text(label, align=@core.TextAlign::TextStart)
-          .font(ui_font(9.0, 600))
-          .foreground(ui_dim()),
+          .font(ui_font(12.0, 600))
+          .foreground(ui_muted()),
           spacer(weight=1.0),
-          lucide_icon("plus", size=12.0, color=ui_dim()),
+          lucide_icon("plus", size=14.0, color=ui_muted()),
         ],
         spacing=4.0,
         align=@style.CrossAlign::Center,
       ).frame(width=168.0),
       top=0.0,
       right=8.0,
-      bottom=5.0,
+      bottom=4.0,
       left=8.0,
     ),
-    height=19.0,
+    height=24.0,
     background=if hovered { ui_hover() } else { clear_color() },
     corner_radius=3.0,
     padding=0.0,
@@ -443,8 +443,8 @@ fn sidebar_chat_row(
   let bot = bot_name_for_chat(model, chat)
   let when = compact_time(chat.updated_at)
   let base_meta = if when == "" { bot } else { bot + " · " + when }
-  let title = ui_truncate(chat.title, 182.0, 11.0)
-  let meta = ui_truncate(base_meta, 182.0, 9.0)
+  let title = ui_truncate(chat.title, 182.0, 12.0)
+  let meta = ui_truncate(base_meta, 182.0, 12.0)
   let msg = if chat.is_fallback {
     SelectPage(Workroom)
   } else {
@@ -456,7 +456,7 @@ fn sidebar_chat_row(
         container(
           @views.empty(),
           width=2.0,
-          height=26.0,
+          height=30.0,
           background=if active { ui_ink() } else { clear_color() },
           corner_radius=1.0,
           padding=0.0,
@@ -470,7 +470,7 @@ fn sidebar_chat_row(
                 align=@core.TextAlign::TextStart,
                 wrap=false,
               )
-              .font(ui_font(11.0, if active { 620 } else { 500 }))
+              .font(ui_font(12.0, if active { 620 } else { 500 }))
               .foreground(tone),
               text(
                 meta,
@@ -478,22 +478,22 @@ fn sidebar_chat_row(
                 align=@core.TextAlign::TextStart,
                 wrap=false,
               )
-              .font(ui_font(9.0, 400))
-              .foreground(ui_dim()),
+              .font(ui_font(12.0, 400))
+              .foreground(ui_muted()),
             ],
             spacing=2.0,
             align=@style.CrossAlign::Start,
           ).frame(width=182.0),
-          top=6.0,
+          top=5.0,
           right=8.0,
-          bottom=6.0,
+          bottom=5.0,
           left=8.0,
         ),
       ],
       spacing=0.0,
       align=@style.CrossAlign::Center,
     ).frame(width=200.0),
-    height=38.0,
+    height=36.0,
     background=if active {
       ui_selected()
     } else if hovered {
@@ -531,15 +531,15 @@ fn sidebar_bot_row(
   } else {
     SelectBot(identity.id)
   }
-  let name = ui_truncate(identity.name, 132.0, 11.0)
-  let shown_status = ui_truncate(status, 132.0, 9.0)
+  let name = ui_truncate(identity.name, 132.0, 12.0)
+  let shown_status = ui_truncate(status, 132.0, 12.0)
   container(
     row(
       [
         container(
           @views.empty(),
           width=2.0,
-          height=26.0,
+          height=30.0,
           background=if active { ui_ink() } else { clear_color() },
           corner_radius=1.0,
           padding=0.0,
@@ -552,7 +552,7 @@ fn sidebar_bot_row(
                   bot_initial(identity.name),
                   align=@core.TextAlign::TextCenter,
                 )
-                .font(ui_font(10.0, 600))
+                .font(ui_font(12.0, 600))
                 .foreground(if active { ui_on_ink() } else { ui_muted() }),
                 width=25.0,
                 height=25.0,
@@ -571,7 +571,7 @@ fn sidebar_bot_row(
                     align=@core.TextAlign::TextStart,
                     wrap=false,
                   )
-                  .font(ui_font(11.0, if active { 620 } else { 500 }))
+                  .font(ui_font(12.0, if active { 620 } else { 500 }))
                   .foreground(if active { ui_text_color() } else { ui_muted() }),
                   text(
                     shown_status,
@@ -579,8 +579,8 @@ fn sidebar_bot_row(
                     align=@core.TextAlign::TextStart,
                     wrap=false,
                   )
-                  .font(ui_font(9.0, 400))
-                  .foreground(ui_dim()),
+                  .font(ui_font(12.0, 400))
+                  .foreground(ui_muted()),
                 ],
                 spacing=1.0,
                 align=@style.CrossAlign::Start,
@@ -600,7 +600,7 @@ fn sidebar_bot_row(
       spacing=0.0,
       align=@style.CrossAlign::Center,
     ).frame(width=200.0),
-    height=34.0,
+    height=36.0,
     background=if active {
       ui_selected()
     } else if hovered {
@@ -629,7 +629,7 @@ fn new_chat_action(model : Model) -> @moui.View[Msg] {
                 tr(model.lang, "New Chat", "新对话"),
                 align=@core.TextAlign::TextStart,
               )
-              .font(ui_font(11.0, 500))
+              .font(ui_font(12.0, 500))
               .foreground(ui_text_color()),
               spacer(weight=1.0),
               ui_meta("⌘N"),
@@ -642,7 +642,7 @@ fn new_chat_action(model : Model) -> @moui.View[Msg] {
           bottom=0.0,
           left=8.0,
         ),
-        height=30.0,
+        height=32.0,
         background=ui_surface(),
         corner_radius=4.0,
         border=Some(ui_edge(ui_border())),
@@ -787,20 +787,20 @@ fn sidebar_chat_list(model : Model) -> Array[@moui.View[Msg]] {
                 tr(model.lang, "All chats", "全部对话"),
                 align=@core.TextAlign::TextStart,
               )
-              .font(ui_font(9.0, 500))
-              .foreground(ui_dim()),
+              .font(ui_font(12.0, 500))
+              .foreground(ui_muted()),
               spacer(weight=1.0),
-              lucide_icon("arrow-right", size=14.0, color=ui_dim()),
+              lucide_icon("arrow-right", size=14.0, color=ui_muted()),
             ],
             spacing=6.0,
             align=@style.CrossAlign::Center,
           ).frame(width=168.0),
-          top=6.0,
+          top=3.0,
           right=8.0,
-          bottom=2.0,
+          bottom=3.0,
           left=8.0,
         ),
-        height=22.0,
+        height=26.0,
         background=clear_color(),
         padding=0.0,
       )
@@ -824,8 +824,8 @@ fn sidebar_chat_list(model : Model) -> Array[@moui.View[Msg]] {
                 align=@core.TextAlign::TextStart,
                 wrap=true,
               )
-              .font(ui_font(9.0, 400))
-              .foreground(ui_dim()),
+              .font(ui_font(12.0, 400))
+              .foreground(ui_muted()),
               top=6.0,
               right=8.0,
               bottom=6.0,
@@ -867,8 +867,8 @@ fn sidebar_bot_list(model : Model) -> Array[@moui.View[Msg]] {
             align=@core.TextAlign::TextStart,
             wrap=true,
           )
-          .font(ui_font(9.0, 400))
-          .foreground(ui_dim()),
+          .font(ui_font(12.0, 400))
+          .foreground(ui_muted()),
           top=5.0,
           right=8.0,
           bottom=6.0,
@@ -910,12 +910,12 @@ fn sidebar(model : Model) -> @moui.View[Msg] {
                     " · " +
                     active_bot_name,
                     160.0,
-                    9.0,
+                    12.0,
                   ),
                   align=@core.TextAlign::TextStart,
                 )
-                .font(ui_font(9.0, 400))
-                .foreground(ui_dim()),
+                .font(ui_font(12.0, 400))
+                .foreground(ui_muted()),
               ],
               spacing=2.0,
               align=@style.CrossAlign::Start,
@@ -1014,13 +1014,13 @@ fn sidebar(model : Model) -> @moui.View[Msg] {
           [
             ui_dot(link_tone(model.host.link)),
             text(
-              ui_truncate(host_name, 118.0, 9.0),
+              ui_truncate(host_name, 118.0, 12.0),
               align=@core.TextAlign::TextStart,
             )
-            .font(ui_font(9.0, 400))
+            .font(ui_font(12.0, 400))
             .foreground(ui_muted()),
             spacer(weight=1.0),
-            ui_mono(model.host.link.label_in(model.lang), 8.5),
+            ui_mono(model.host.link.label_in(model.lang), 12.0),
           ],
           spacing=7.0,
           align=@style.CrossAlign::Center,
@@ -1035,7 +1035,7 @@ fn sidebar(model : Model) -> @moui.View[Msg] {
           [
             nav_item(model, Settings),
             padding_edges(
-              ui_mono(@contracts.PRODUCT_VERSION, 9.0).frame(width=168.0),
+              ui_mono(@contracts.PRODUCT_VERSION, 12.0).frame(width=168.0),
               top=2.0,
               right=8.0,
               bottom=2.0,
@@ -1084,12 +1084,12 @@ fn topbar_crumb(label : String, msg : Msg, active : Bool) -> @moui.View[Msg] {
   container(
     padding_xy(
       text(
-        ui_truncate(label, label_width, 10.0),
+        ui_truncate(label, label_width, 12.0),
         align=@core.TextAlign::TextStart,
         wrap=false,
       )
-      .font(ui_font(10.0, if active { 600 } else { 400 }))
-      .foreground(if active { ui_text_color() } else { ui_dim() }),
+      .font(ui_font(12.0, if active { 600 } else { 400 }))
+      .foreground(if active { ui_text_color() } else { ui_muted() }),
       horizontal=2.0,
     ),
     height=24.0,
@@ -1103,7 +1103,7 @@ fn topbar_crumb(label : String, msg : Msg, active : Bool) -> @moui.View[Msg] {
 ///|
 fn topbar_sep() -> @moui.View[Msg] {
   text("/", align=@core.TextAlign::TextStart)
-  .font(ui_font(10.0, 400))
+  .font(ui_font(12.0, 400))
   .foreground(ui_border())
 }
 
@@ -1128,8 +1128,8 @@ fn topbar_icon_action(
 ///|
 fn topbar_kbd(label : String) -> @moui.View[Msg] {
   container(
-    padding_xy(ui_mono(label, 8.5), horizontal=4.0),
-    height=16.0,
+    padding_xy(ui_mono(label, 11.0), horizontal=4.0),
+    height=20.0,
     background=ui_surface_alt(),
     corner_radius=3.0,
     border=Some(ui_edge(ui_border_soft())),
@@ -1149,8 +1149,8 @@ fn topbar_search(model : Model) -> @moui.View[Msg] {
             align=@core.TextAlign::TextStart,
             wrap=false,
           )
-          .font(ui_font(10.0, 400))
-          .foreground(ui_dim()),
+          .font(ui_font(12.0, 400))
+          .foreground(ui_muted()),
           spacer(weight=1.0),
           topbar_kbd("⌘K"),
         ],
@@ -1187,25 +1187,25 @@ fn topbar_float_trigger(model : Model) -> @moui.View[Msg] {
             color=if active { ui_ink() } else { ui_dim() },
           ),
           text(
-            ui_truncate(tr(model.lang, "Float", "浮岛"), 42.0, 9.5),
+            ui_truncate(tr(model.lang, "Float", "浮岛"), 42.0, 12.0),
             align=@core.TextAlign::TextStart,
           )
-          .font(ui_font(9.5, 500))
+          .font(ui_font(12.0, 500))
           .foreground(tone),
           container(
             text(
               model.float.tabs.length().to_string(),
               align=@core.TextAlign::TextCenter,
             )
-            .font(mono_font(8.5, 500))
+            .font(mono_font(11.0, 500))
             .foreground(ui_muted()),
-            width=15.0,
-            height=15.0,
+            width=20.0,
+            height=20.0,
             background=ui_selected(),
             corner_radius=2.0,
             padding=0.0,
           ),
-          ui_mono("⌥Space", 8.0),
+          ui_mono("⌥Space", 11.0),
         ],
         spacing=6.0,
         align=@style.CrossAlign::Center,
@@ -1417,9 +1417,9 @@ fn status_bar(model : Model) -> @moui.View[Msg] {
     padding_xy(
       row(
         [
-          ui_mono(ui_truncate(left, 420.0, 9.5), 9.5),
+          ui_mono(ui_truncate(left, 420.0, 11.0), 11.0),
           spacer(weight=1.0),
-          ui_mono(ui_truncate(right, 520.0, 9.5), 9.5),
+          ui_mono(ui_truncate(right, 520.0, 11.0), 11.0),
         ],
         spacing=10.0,
         align=@style.CrossAlign::Center,
@@ -1453,7 +1453,7 @@ fn machine_card(
     row(
       [
         column(
-          [ui_row_title(record.name), ui_mono(record.id, 10.5)],
+          [ui_row_title(record.name), ui_mono(record.id, 12.0)],
           spacing=3.0,
           align=@style.CrossAlign::Start,
         ),
@@ -1465,7 +1465,7 @@ fn machine_card(
     ).frame(width=960.0),
     row(
       [
-        ui_mono(record.target_label() + ":" + record.port.to_string(), 11.0),
+        ui_mono(record.target_label() + ":" + record.port.to_string(), 12.0),
         ui_meta(tr(model.lang, "identity ", "身份 ") + identity),
         ui_meta(
           tr(model.lang, "config ", "配置 ") +
@@ -1520,7 +1520,7 @@ fn machine_card(
         align=@core.TextAlign::TextStart,
         wrap=true,
       )
-      .font(ui_font(10.5, 400))
+      .font(ui_font(12.0, 400))
       .foreground(ui_warning()),
     )
   }
@@ -1532,7 +1532,7 @@ fn machine_card(
         align=@core.TextAlign::TextStart,
         wrap=true,
       )
-      .font(ui_font(11.0, 400))
+      .font(ui_font(12.0, 400))
       .foreground(ui_danger()),
     )
   }
@@ -1690,11 +1690,11 @@ fn project_tree_row(
       width=12.0,
       align=@core.TextAlign::TextStart,
     )
-    .font(mono_font(9.0, 500))
-    .foreground(ui_dim())
+    .font(mono_font(12.0, 500))
+    .foreground(ui_muted())
   } else {
     @views.text(" ", width=12.0, align=@core.TextAlign::TextStart)
-    .font(mono_font(9.0, 400))
+    .font(mono_font(12.0, 400))
   }
   let label_width = (244.0 - depth.to_double() * 14.0).max(90.0)
   let content = @views.row(
@@ -1710,12 +1710,12 @@ fn project_tree_row(
         color=if selected { ui_accent() } else { ui_dim() },
       ),
       @views.text(
-        ui_truncate(entry.name, label_width - 22.0, 10.0),
+        ui_truncate(entry.name, label_width - 22.0, 12.0),
         width=(label_width - 22.0).max(50.0),
         align=@core.TextAlign::TextStart,
         wrap=false,
       )
-      .font(mono_font(10.0, if selected { 500 } else { 400 }))
+      .font(mono_font(12.0, if selected { 500 } else { 400 }))
       .foreground(if selected { ui_accent() } else { ui_text_color() }),
       @views.spacer(weight=1.0),
       if selected && model.project.dirty {
@@ -1766,8 +1766,8 @@ fn project_tree_note(depth : Int, text : String) -> @moui.View[Msg] {
       align=@core.TextAlign::TextStart,
       wrap=false,
     )
-    .font(mono_font(9.0, 400))
-    .foreground(ui_dim()),
+    .font(mono_font(12.0, 400))
+    .foreground(ui_muted()),
     top=0.0,
     right=0.0,
     bottom=0.0,
@@ -2010,13 +2010,13 @@ fn workspace_row(
         .font(ui_font(14.0, 600))
         .foreground(ui_text_color()),
         @views.text(
-          ui_truncate(record.root, 560.0, 11.0),
+          ui_truncate(record.root, 560.0, 12.0),
           width=560.0,
           align=@core.TextAlign::TextStart,
           wrap=false,
         )
-        .font(mono_font(11.0, 400))
-        .foreground(ui_dim()),
+        .font(mono_font(12.0, 400))
+        .foreground(ui_muted()),
       ],
       spacing=3.0,
       align=@style.CrossAlign::Start,
@@ -2084,9 +2084,9 @@ fn project_detail(model : Model) -> Array[@moui.View[Msg]] {
         ui_section(tr(model.lang, "Terminal", "终端")),
         ui_mono_wrapped(
           record.name + " · " + record.root,
-          10.5,
+          12.0,
           960.0,
-          ui_dim(),
+          ui_muted(),
         ),
         row(
           [
@@ -2130,9 +2130,9 @@ fn project_detail(model : Model) -> Array[@moui.View[Msg]] {
               "非 git（独占租约）",
             )
           }),
-          10.5,
+          12.0,
           960.0,
-          ui_dim(),
+          ui_muted(),
         ),
         project_explorer(model),
       ]
@@ -2235,32 +2235,32 @@ fn project_chat_row(model : Model, record : ChatProjection) -> @moui.View[Msg] {
           @views.column(
             [
               @views.text(
-                ui_truncate(chat.title, 360.0, 11.5),
+                ui_truncate(chat.title, 360.0, 12.0),
                 width=360.0,
                 align=@core.TextAlign::TextStart,
                 wrap=false,
               )
-              .font(ui_font(11.5, 560))
+              .font(ui_font(12.0, 560))
               .foreground(ui_text_color()),
               @views.text(
-                ui_truncate(bot_name_label, 360.0, 9.0),
+                ui_truncate(bot_name_label, 360.0, 12.0),
                 width=360.0,
                 align=@core.TextAlign::TextStart,
                 wrap=false,
               )
-              .font(ui_font(9.0, 400))
-              .foreground(ui_dim()),
+              .font(ui_font(12.0, 400))
+              .foreground(ui_muted()),
             ],
             spacing=2.0,
             align=@style.CrossAlign::Start,
           ).frame(width=360.0),
           @views.text(
-            ui_truncate(agent_label, 250.0, 9.0),
+            ui_truncate(agent_label, 250.0, 12.0),
             width=250.0,
             align=@core.TextAlign::TextStart,
             wrap=false,
           )
-          .font(ui_font(9.0, 400))
+          .font(ui_font(12.0, 400))
           .foreground(ui_muted()),
           ui_status_tag(
             if chat.status == "" { "idle" } else { chat.status },
@@ -2271,8 +2271,8 @@ fn project_chat_row(model : Model, record : ChatProjection) -> @moui.View[Msg] {
             compact_time(chat.updated_at),
             align=@core.TextAlign::TextEnd,
           )
-          .font(mono_font(8.5, 400))
-          .foreground(ui_dim()),
+          .font(mono_font(12.0, 400))
+          .foreground(ui_muted()),
           ui_ghost_small(tr(model.lang, "Open", "打开"), SelectChat(chat.id)),
         ],
         spacing=10.0,
@@ -2351,13 +2351,13 @@ fn project_membership_section(
                 ui_truncate(
                   membership_bot_label(model, membership.bot_id),
                   620.0,
-                  11.0,
+                  12.0,
                 ),
                 width=620.0,
                 align=@core.TextAlign::TextStart,
                 wrap=false,
               )
-              .font(ui_font(11.0, 560))
+              .font(ui_font(12.0, 560))
               .foreground(ui_text_color()),
               @views.spacer(weight=1.0),
               ui_meta(
@@ -2391,7 +2391,7 @@ fn project_membership_section(
           tr(model.lang, "Add a Bot by name", "按名称添加 Bot"),
           align=@core.TextAlign::TextStart,
         )
-        .font(ui_font(10.5, 600))
+        .font(ui_font(12.0, 600))
         .foreground(ui_muted()),
       )
       for bot in available {
@@ -2399,12 +2399,12 @@ fn project_membership_section(
           @views.row(
             [
               @views.text(
-                ui_truncate(bot_name(bot), 620.0, 11.0),
+                ui_truncate(bot_name(bot), 620.0, 12.0),
                 width=620.0,
                 align=@core.TextAlign::TextStart,
                 wrap=false,
               )
-              .font(ui_font(11.0, 400))
+              .font(ui_font(12.0, 400))
               .foreground(ui_text_color()),
               @views.spacer(weight=1.0),
               ui_ghost_small(
@@ -3055,7 +3055,7 @@ fn agents_page(model : Model) -> @moui.View[Msg] {
         align=@core.TextAlign::TextStart,
         wrap=true,
       )
-      .font(mono_font(11.0, 400))
+      .font(mono_font(12.0, 400))
       .foreground(ui_warning()),
     )
   }
@@ -3151,7 +3151,7 @@ fn agents_page(model : Model) -> @moui.View[Msg] {
               " · " +
               record.cwd,
             ),
-            ui_mono(record.id, 10.5),
+            ui_mono(record.id, 12.0),
           ],
           spacing=4.0,
           align=@style.CrossAlign::Start,
@@ -3222,11 +3222,11 @@ fn inbox_decision_card(
     row(
       [
         ui_dot(status_tone(bucket)),
-        ui_mono(decision_kind_label_in(decision.kind, model.lang), 10.0),
+        ui_mono(decision_kind_label_in(decision.kind, model.lang), 12.0),
         ui_status_tag(decision.status, model.lang),
         ui_status_tag(bucket, model.lang),
         spacer(weight=1.0),
-        ui_mono(if decision.run_id == "" { "" } else { decision.run_id }, 10.5),
+        ui_mono(if decision.run_id == "" { "" } else { decision.run_id }, 12.0),
       ],
       spacing=8.0,
       align=@style.CrossAlign::Center,
@@ -3240,11 +3240,11 @@ fn inbox_decision_card(
     .font(ui_font(15.0, 600))
     .foreground(ui_text_color()),
     text(meta, width=964.0, align=@core.TextAlign::TextStart, wrap=true)
-    .font(mono_font(11.0, 400))
-    .foreground(ui_dim()),
+    .font(mono_font(12.0, 400))
+    .foreground(ui_muted()),
   ]
   for scope in decision_scope_lines(model, decision) {
-    body.push(ui_mono_wrapped(scope, 11.0, 964.0, ui_dim()))
+    body.push(ui_mono_wrapped(scope, 12.0, 964.0, ui_muted()))
   }
   match decision_history_note(model, decision) {
     Some(note) => body.push(ui_muted_wrapped(note, 964.0))
@@ -3557,9 +3557,9 @@ fn task_card(model : Model, record : @contracts.TaskRecord) -> @moui.View[Msg] {
     ).frame(width=964.0),
     row(
       [
-        ui_mono_wrapped(meta, 10.5, 720.0, ui_dim()),
+        ui_mono_wrapped(meta, 12.0, 720.0, ui_muted()),
         spacer(weight=1.0),
-        ui_mono(record.id, 10.5),
+        ui_mono(record.id, 12.0),
         ui_ghost_small(
           tr(model.lang, "Copy ID", "复制 ID"),
           CopyId(tr(model.lang, "Task ID", "任务 ID"), record.id),
@@ -3573,7 +3573,7 @@ fn task_card(model : Model, record : @contracts.TaskRecord) -> @moui.View[Msg] {
     for line in chat_link_lines(model, link_chat, link_session) {
       child_rows.push(
         row(
-          [ui_mono_wrapped(line, 10.5, 900.0, ui_dim())],
+          [ui_mono_wrapped(line, 12.0, 900.0, ui_muted())],
           spacing=0.0,
         ).frame(width=964.0),
       )
@@ -3618,7 +3618,7 @@ fn run_row(model : Model, record : @contracts.RunRecord) -> @moui.View[Msg] {
           align=@core.TextAlign::TextStart,
           wrap=true,
         )
-        .font(mono_font(11.0, 400))
+        .font(mono_font(12.0, 400))
         .foreground(ui_text_color()),
         ui_run_status_tag(record.status, model.lang),
         spacer(weight=1.0),
@@ -3633,9 +3633,9 @@ fn run_row(model : Model, record : @contracts.RunRecord) -> @moui.View[Msg] {
     ).frame(width=960.0),
     row(
       [
-        ui_mono_wrapped(origin, 10.5, 700.0, ui_dim()),
+        ui_mono_wrapped(origin, 12.0, 700.0, ui_muted()),
         spacer(weight=1.0),
-        ui_mono(record.id, 10.5),
+        ui_mono(record.id, 12.0),
         ui_ghost_small(
           tr(model.lang, "Copy ID", "复制 ID"),
           CopyId(tr(model.lang, "Run ID", "运行 ID"), record.id),
@@ -3648,7 +3648,7 @@ fn run_row(model : Model, record : @contracts.RunRecord) -> @moui.View[Msg] {
   if !link_lines.is_empty() {
     let link_views : Array[@moui.View[Msg]] = []
     for line in link_lines {
-      link_views.push(ui_mono_wrapped(line, 10.5, 760.0, ui_dim()))
+      link_views.push(ui_mono_wrapped(line, 12.0, 760.0, ui_muted()))
     }
     rows.push(
       row(
@@ -3883,8 +3883,8 @@ fn run_detail_view(model : Model) -> @moui.View[Msg] {
                   align=@core.TextAlign::TextStart,
                   wrap=true,
                 )
-                .font(mono_font(10.5, 400))
-                .foreground(ui_dim()),
+                .font(mono_font(12.0, 400))
+                .foreground(ui_muted()),
                 spacer(weight=1.0),
                 ui_ghost_small(
                   tr(model.lang, "Read", "读取"),
@@ -3900,7 +3900,7 @@ fn run_detail_view(model : Model) -> @moui.View[Msg] {
           if !link_lines.is_empty() || link_chat != "" {
             let link_views : Array[@moui.View[Msg]] = []
             for line in link_lines {
-              link_views.push(ui_mono_wrapped(line, 10.0, 760.0, ui_dim()))
+              link_views.push(ui_mono_wrapped(line, 12.0, 760.0, ui_muted()))
             }
             children.push(
               row(
@@ -4010,8 +4010,8 @@ fn activity_view(model : Model) -> @moui.View[Msg] {
               align=@core.TextAlign::TextStart,
               wrap=false,
             )
-            .font(mono_font(10.5, 400))
-            .foreground(ui_dim()),
+            .font(mono_font(12.0, 400))
+            .foreground(ui_muted()),
             horizontal=0.0,
           ),
           height=26.0,
@@ -4571,7 +4571,7 @@ fn settings_page(model : Model) -> @moui.View[Msg] {
         align=@core.TextAlign::TextStart,
         wrap=true,
       )
-      .font(ui_font(11.0, 400))
+      .font(ui_font(12.0, 400))
       .foreground(ui_danger()),
     )
   }
@@ -4604,7 +4604,7 @@ fn settings_page(model : Model) -> @moui.View[Msg] {
         align=@core.TextAlign::TextStart,
         wrap=true,
       )
-      .font(ui_font(11.0, 400))
+      .font(ui_font(12.0, 400))
       .foreground(ui_danger()),
     )
   }
@@ -4635,7 +4635,7 @@ fn settings_page(model : Model) -> @moui.View[Msg] {
         align=@core.TextAlign::TextStart,
         wrap=true,
       )
-      .font(ui_font(11.0, 400))
+      .font(ui_font(12.0, 400))
       .foreground(ui_danger()),
     )
   }

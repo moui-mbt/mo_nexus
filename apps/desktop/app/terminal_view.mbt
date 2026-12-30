@@ -117,7 +117,7 @@ fn terminal_header(
         [
           ui_section(tr(model.lang, "Terminal", "终端")),
           ui_row_title(record.name),
-          ui_mono(record.root, 10.5),
+          ui_mono(record.root, 12.0),
         ],
         spacing=2.0,
         align=@style.CrossAlign::Start,
@@ -184,7 +184,7 @@ fn terminal_toolbar(model : Model) -> @moui.View[Msg] {
           tr(model.lang, "Opening…", "正在打开…"),
           align=@core.TextAlign::TextStart,
         )
-        .font(ui_font(10.0, 500))
+        .font(ui_font(12.0, 500))
         .foreground(ui_warning()),
       )
     TerminalRunning =>
@@ -230,7 +230,7 @@ fn terminal_error_view(model : Model) -> @moui.View[Msg]? {
         align=@core.TextAlign::TextStart,
         wrap=true,
       )
-      .font(ui_font(11.0, 400))
+      .font(ui_font(12.0, 400))
       .foreground(ui_danger())
       .frame(width=content_width, height=terminal_error_height),
     )

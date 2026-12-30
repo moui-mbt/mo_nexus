@@ -1694,7 +1694,7 @@ fn float_agent_pane(
                 .font(ui_font(12.0, 570))
                 .foreground(ui_muted()),
                 @views.text(
-                  ui_truncate(model.chat_live_thinking, width, 10.0),
+                  ui_truncate(model.chat_live_thinking, width, 12.0),
                   width~,
                   align=@core.TextAlign::TextStart,
                   wrap=false,

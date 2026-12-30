@@ -157,18 +157,20 @@ fn ui_card(
 }
 
 ///|
-/// Section label: 11pt semibold muted. Sits above a list or inside a card head.
+/// Section label: 12pt semibold muted. Sits above a list or inside a card head.
+/// The 12pt floor is a design rule (docs/design-ui.md): no text renders below
+/// 12pt, and muted — never dim — carries every body-level caption.
 fn ui_section(value : String) -> @moui.View[Msg] {
   @views.text(value, align=@core.TextAlign::TextStart)
-  .font(ui_font(11.0, 600))
+  .font(ui_font(12.0, 600))
   .foreground(ui_muted())
 }
 
 ///|
-/// Small field label, 11pt muted.
+/// Small field label, 12pt muted.
 fn ui_field_label(value : String) -> @moui.View[Msg] {
   @views.text(value, align=@core.TextAlign::TextStart)
-  .font(ui_font(11.0, 400))
+  .font(ui_font(12.0, 400))
   .foreground(ui_muted())
 }
 
@@ -176,7 +178,7 @@ fn ui_field_label(value : String) -> @moui.View[Msg] {
 /// Muted supporting copy.
 fn ui_meta(value : String) -> @moui.View[Msg] {
   @views.text(value, align=@core.TextAlign::TextStart)
-  .font(ui_font(11.0, 400))
+  .font(ui_font(12.0, 400))
   .foreground(ui_muted())
 }
 
@@ -216,11 +218,15 @@ fn ui_page_title(value : String) -> @moui.View[Msg] {
 /// Home hero.
 
 ///|
-/// Monospace id/meta text. Ids never compete with the row title.
+/// Monospace id/meta text. Ids never compete with the row title. The default
+/// colour is muted, not dim: dim fails 4.5:1 on every paper/rail surface (see
+/// the contrast budget in theme.mbt), so mono text renders at muted or above.
+/// Callers that need a quieter non-text role (a dot, a hairline) use
+/// `ui_dim()` directly instead of this helper.
 fn ui_mono(value : String, size : Double) -> @moui.View[Msg] {
   @views.text(value, align=@core.TextAlign::TextStart)
   .font(mono_font(size, 400))
-  .foreground(ui_dim())
+  .foreground(ui_muted())
 }
 
 ///|
@@ -241,6 +247,119 @@ fn ui_char_em(ch : Char) -> Double {
   } else {
     0.72
   }
+}
+
+///|
+/// Advance estimate for pre-wrapping mono code. `ui_char_em`'s ASCII 0.58em
+/// understates DejaVu Sans Mono (≈0.602em), so a hard wrap budgeted on it
+/// would still overflow the well by a glyph; mono lines are budgeted at
+/// 0.62em ASCII and 0.75em for other scripts, CJK stays a full em.
+fn ui_code_em(ch : Char) -> Double {
+  let code = ch.to_int()
+  if code == 32 {
+    0.34
+  } else if code < 128 {
+    0.62
+  } else if code >= 0x2E80 {
+    1.0
+  } else {
+    0.75
+  }
+}
+
+///|
+fn ui_code_advance(value : String, font_size : Double) -> Double {
+  let mut total = 0.0
+  for ch in value.to_array() {
+    total = total + ui_code_em(ch)
+  }
+  total * font_size
+}
+
+///|
+/// Split one mono source line into explicit `\n` fragments that each fit
+/// `width` at `font_size`. Soft breaks prefer the last space, then `/`
+/// (and `-` only when no space or slash is in the prefix); `_` is never a
+/// break point, so `desk_view.mbt` stays intact. A token with no break
+/// opportunity is hard-cut. No character is ever dropped or replaced with
+/// an ellipsis — the paragraph engine's own soft-wrap handling is not
+/// trusted here: SkParagraph can swallow the leading space of a wrapped
+/// continuation and leave a long path token on a single line that the
+/// well's clip then cuts.
+fn ui_code_wrap_line(
+  value : String,
+  width : Double,
+  font_size : Double,
+) -> Array[String] {
+  if ui_code_advance(value, font_size) <= width {
+    return [value]
+  }
+  let chars = value.to_array()
+  let pieces : Array[String] = []
+  let mut start = 0
+  while start < chars.length() {
+    // Longest prefix starting at `start` that fits the budget.
+    let mut used = 0.0
+    let mut end = start
+    while end < chars.length() {
+      let em = ui_code_em(chars[end])
+      if used + em * font_size > width && end > start {
+        break
+      }
+      used = used + em * font_size
+      end = end + 1
+    }
+    if end >= chars.length() {
+      pieces.push(String::from_array(chars[start:end]))
+      break
+    }
+    // Prefer breaking after the last space, then the last `/`, in the
+    // prefix so `M apps/...` keeps its status prefix and paths split at
+    // a directory boundary; `_` is never a break point.
+    let mut cut = -1
+    let mut scan = end - 1
+    while scan > start {
+      match chars[scan] {
+        ' ' | '/' => {
+          cut = scan + 1
+          break
+        }
+        _ => ()
+      }
+      scan = scan - 1
+    }
+    if cut <= start {
+      cut = end
+    }
+    let piece = String::from_array(chars[start:cut])
+    // A break after a space swallows that space: a leading space on the
+    // next line is what the paragraph engine tends to eat.
+    let next_start = if cut < chars.length() && chars[cut - 1] == ' ' {
+      cut
+    } else {
+      cut
+    }
+    pieces.push(piece.trim_end().to_owned())
+    start = next_start
+    while start < chars.length() && chars[start] == ' ' {
+      start = start + 1
+    }
+  }
+  pieces
+}
+
+///|
+/// Hard-wrap every source line of a mono code block to `width` at
+/// `font_size`, preserving the source line breaks. Lines that already fit
+/// pass through untouched.
+fn ui_code_wrap(value : String, width : Double, font_size : Double) -> String {
+  let pieces : Array[String] = []
+  for source_line in value.split("\n") {
+    for piece in ui_code_wrap_line(source_line.to_owned(), width, font_size) {
+      pieces.push(piece)
+    }
+  }
+  pieces.join("\n")
 }
 
 ///|
@@ -313,8 +432,16 @@ fn ui_code_block(
   size? : Double,
 ) -> @moui.View[Msg] {
   let inner_width = (width - 24.0).max(0.0)
+  // Break long mono lines explicitly before the paragraph engine sees
+  // them: a 33-char path at 12pt is wider than the well and the engine's
+  // soft wrap can drop the status prefix or clip the final glyph.
+  let wrapped = ui_code_wrap(
+    value.trim_end().to_owned(),
+    inner_width,
+    size.unwrap_or(12.0),
+  )
   let line = @views.text(
-      value.trim_end().to_owned(),
+      wrapped,
       width=inner_width,
       align=@core.TextAlign::TextStart,
       wrap=true,
@@ -322,24 +449,30 @@ fn ui_code_block(
     .font(mono_font_lh(size.unwrap_or(12.0), 400, size.unwrap_or(12.0) * 1.5))
     .foreground(ui_muted())
   // A fixed-height well must top-align its content; ContainerBox would
-  // otherwise centre a single line in the middle of the empty box.
+  // otherwise centre a single line in the middle of the empty box. The
+  // frame is a minimum extent, not a clip: the column keeps the wrapped
+  // line's measured height and grows the well when the 12pt mono body
+  // wraps past the nominal height.
   let body = match height {
     Some(h) =>
       @views.column([line], spacing=0.0).frame(
         width=inner_width,
-        height=(h - 24.0).max(0.0),
+        min_height=(h - 24.0).max(0.0),
       )
     None => line
   }
-  @views.container(
+  let well = @views.container(
     @views.padding(body, 12.0),
     width~,
-    height?,
     background=ui_code_bg(),
     corner_radius=8.0,
     border=Some(ui_edge(ui_border_soft())),
     padding=0.0,
   )
+  match height {
+    Some(h) => well.frame(min_height=h)
+    None => well
+  }
 }
 
 ///|
@@ -384,11 +517,11 @@ fn ui_tag_toned(label : String, tone : @core.Color) -> @moui.View[Msg] {
   @views.container(
     @views.padding_xy(
       @views.text(label, align=@core.TextAlign::TextStart)
-      .font(ui_font(11.0, 500))
+      .font(ui_font(12.0, 500))
       .foreground(tone),
       horizontal=6.0,
     ),
-    height=18.0,
+    height=22.0,
     background=clear_color(),
     corner_radius=3.0,
     border=Some(ui_edge(tone.multiply_alpha(0.5))),
@@ -422,15 +555,17 @@ fn ui_run_status_tag(status : String, lang : Lang) -> @moui.View[Msg] {
 
 ///|
 /// Neutral pill for counts and metadata that should not read as a status.
+/// 11pt mono at muted or above: counts are text, and the 12pt floor bends
+/// only for this dense mono numeral (see the floor note in theme.mbt).
 fn ui_pill(label : String, active : Bool) -> @moui.View[Msg] {
   @views.container(
     @views.padding_xy(
       @views.text(label, align=@core.TextAlign::TextStart)
-      .font(mono_font(10.0, 400))
-      .foreground(if active { ui_accent() } else { ui_dim() }),
+      .font(mono_font(11.0, 400))
+      .foreground(if active { ui_accent() } else { ui_muted() }),
       horizontal=6.0,
     ),
-    height=16.0,
+    height=20.0,
     background=if active { ui_accent_soft() } else { ui_surface_alt() },
     corner_radius=3.0,
     padding=0.0,
@@ -446,7 +581,7 @@ fn ui_state_pill(label : String, tone : @core.Color) -> @moui.View[Msg] {
         [
           ui_dot(tone),
           @views.text(label, align=@core.TextAlign::TextStart)
-          .font(ui_font(11.0, 500))
+          .font(ui_font(12.0, 500))
           .foreground(ui_muted()),
         ],
         spacing=6.0,
@@ -455,7 +590,7 @@ fn ui_state_pill(label : String, tone : @core.Color) -> @moui.View[Msg] {
       horizontal=7.0,
       vertical=0.0,
     ),
-    height=20.0,
+    height=22.0,
     background=clear_color(),
     corner_radius=3.0,
     border=Some(ui_edge(ui_border())),
@@ -477,14 +612,14 @@ fn ui_stat_card(
   ui_card(
     [
       @views.text(label, align=@core.TextAlign::TextStart)
-      .font(ui_font(11.0, 600))
+      .font(ui_font(12.0, 600))
       .foreground(ui_muted()),
       @views.text(value, align=@core.TextAlign::TextStart)
       .font(ui_font(24.0, 600))
       .foreground(ui_text_color()),
       @views.text(note, align=@core.TextAlign::TextStart)
-      .font(ui_font(11.0, 400))
-      .foreground(ui_dim()),
+      .font(ui_font(12.0, 400))
+      .foreground(ui_muted()),
     ],
     padding=16.0,
     width~,
@@ -788,7 +923,7 @@ fn ui_id_meta(lang : Lang, label : String, id : String) -> @moui.View[Msg] {
   }
   let children : Array[@moui.View[Msg]] = [
     ui_field_label(label),
-    ui_mono_wrapped(shown, 11.0, 520.0, ui_dim()),
+    ui_mono_wrapped(shown, 12.0, 520.0, ui_muted()),
   ]
   if id != "" {
     children.push(ui_ghost_small(tr(lang, "Copy", "复制"), CopyId(label, id)))
@@ -807,11 +942,11 @@ fn ui_choice_segment(
   let view = @views.container(
     @views.padding_xy(
       @views.text(label, align=@core.TextAlign::TextStart)
-      .font(ui_font(11.0, 500))
+      .font(ui_font(12.0, 500))
       .foreground(if active { ui_ink() } else { ui_muted() }),
       horizontal=14.0,
     ),
-    height=27.0,
+    height=30.0,
     background=if active { ui_selected() } else { ui_surface() },
     corner_radius=4.0,
     border=Some(ui_edge(if active { ui_border() } else { ui_border() })),

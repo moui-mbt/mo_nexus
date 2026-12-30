@@ -79,12 +79,12 @@ fn bots_page(model : Model) -> @moui.View[Msg] {
     let error_row = @views.row(
       [
         @views.text(
-          ui_truncate(model.bots_error, 760.0, 11.5),
+          ui_truncate(model.bots_error, 760.0, 12.0),
           width=760.0,
           align=@core.TextAlign::TextStart,
           wrap=false,
         )
-        .font(ui_font(11.5, 400))
+        .font(ui_font(12.0, 400))
         .foreground(ui_warning()),
         ui_ghost_small(tr(model.lang, "Retry", "重试"), BotRefresh),
       ],
@@ -186,12 +186,12 @@ fn bot_manage_row(
             align=@style.CrossAlign::Center,
           ),
           @views.text(
-            ui_truncate(meta, 700.0, 10.0),
+            ui_truncate(meta, 700.0, 12.0),
             width=700.0,
             align=@core.TextAlign::TextStart,
             wrap=false,
           )
-          .font(ui_font(10.0, 400))
+          .font(ui_font(12.0, 400))
           .foreground(ui_muted()),
         ],
         spacing=3.0,

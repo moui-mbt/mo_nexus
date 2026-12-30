@@ -243,8 +243,8 @@ fn chat_task_bar_view(
       tr(model.lang, "Tracked", "已记录的活"),
       align=@core.TextAlign::TextStart,
     )
-    .font(ui_font(11.0, 500))
-    .foreground(ui_dim()),
+    .font(ui_font(12.0, 500))
+    .foreground(ui_muted()),
     @views.text(
       ui_truncate(task.title, title_width, 12.0),
       width=title_width,
@@ -464,7 +464,7 @@ fn task_review_detail(
           align=@core.TextAlign::TextStart,
           wrap=true,
         )
-        .font(ui_font(11.5, 400))
+        .font(ui_font(12.0, 400))
         .foreground(ui_muted()),
       )
     None => ()

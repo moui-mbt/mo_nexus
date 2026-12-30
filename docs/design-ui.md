@@ -143,19 +143,20 @@ Single skin:
 | Workroom title | Inter | 18 / 650 |
 | Bot identity name | Inter | 21 / 660 |
 | Body / transcript | Inter | 13 / 400 |
-| Row title | Inter | 11 / 500–620 |
-| Control | Inter | 11–12 / 500 |
-| Caption / meta | Inter | 9–10 / 400 |
-| Section label | Inter | 8.5–9 / 600–650 muted |
-| Mono id / metadata | DejaVu Sans Mono → Monospace | 8–10.5 |
+| Row title | Inter | 12 / 500–620 |
+| Control | Inter | 12 / 500 |
+| Caption / meta | Inter | 12 / 400 muted |
+| Section label | Inter | 12 / 600 muted |
+| Mono id / metadata | DejaVu Sans Mono → Monospace | 12 |
 | Brand “M” | Serif | 15 / 600 |
 
-The table records what the shell draws today. For the single skin the minimum
-sizes go up, because the product addresses general users rather than only
-developers: body and row title 13, secondary copy 12, labels 12 with `0.04em`
-tracking (Latin caps keep `0.08em`), and nothing below 12. The 8.5–10pt
-captions are legacy and are raised as each screen is redone; `--dim` is not
-used for text (2.7:1 on paper).
+The 12pt floor is enforced for hand-painted text: body and row title 13,
+secondary copy 12, labels 12 with `0.04em` tracking (Latin caps keep
+`0.08em`), and nothing below 12. The only sub-12 exceptions are dense mono
+chrome — `ui_pill` counts, the topbar kbd, the float-trigger shortcut and
+the status bar — held at 11pt. `muted` is the text floor (≥4.5:1 on paper
+and rail in both skins, measured in `theme.mbt`); `dim` is reserved for
+icons, separators and dots only, never text (2.7:1 on paper in light).
 
 The family stacks add PingFang SC, Hiragino Sans GB and Noto Sans CJK SC after
 Inter (and after DejaVu Sans Mono) so Chinese text has a native fallback on
@@ -250,7 +251,10 @@ type sizes. A draft counts as checked only after its render has been viewed.
 
 ### Left island order
 
-The order below is the sidebar as implemented. It is replaced by
+Sidebar hierarchy is uniform: Chat and Bot rows are 36pt tall (12pt title
+over 12pt muted meta), nav and tool rows are 32pt, group labels are 12/600
+muted in a 24pt band, and the brand subtitle and host row are 12pt. The
+order below is the sidebar as implemented. It is replaced by
 Navigation (target) as the slices land.
 
 1. Brand row (`MoNexus`, active Bot context).
@@ -576,10 +580,10 @@ the Decision detail sheet.
 | Primary action | Ink fill, `on_ink` label, 30 tall, radius 4, 11–13/500; hover lightens 8%, press darkens 8%. Never moss. |
 | Destructive action | Oxide ghost: transparent, oxide label, 45%-alpha oxide edge, 30 tall. |
 | Ghost action | Transparent, `line` edge, `muted` label, hover `hover` fill + `text`; 30 tall (28 in dense bars). |
-| Input | 11pt muted label above a 32-tall field, 5 gap; `surface_alt` fill, 1px hairline, radius 4, 13pt text, blue edge on focus. Multi-line area keeps 3 lines and 20 line-height. |
+| Input | 12pt muted label above a 32-tall field, 5 gap; `surface_alt` fill, 1px hairline, radius 4, 13pt text, blue edge on focus. Multi-line area keeps 3 lines and 20 line-height. |
 | Card | `surface`, `line-soft` edge, radius 6, padding 16. No shadow. |
-| Section label | 8.5–11/600 muted; list headers pair it with a right-aligned count. |
-| Status tag | Content-width outlined capsule, 22 tall, radius 11, 10–11/500; tone used on text and a 50%-alpha edge, not a filled badge. |
+| Section label | 12/600 muted; list headers pair it with a right-aligned count. |
+| Status tag | Content-width outlined capsule, 22 tall, radius 11, 12/500; tone used on text and a 50%-alpha edge, not a filled badge. |
 | Host/status dot | 6px dot, radius 3; moss online, amber connecting, oxide offline. |
 | Divider | 1px `line`; in-card separators use `line-soft`. |
 | Icon | Vendored Lucide 14–16px, tone from its row/tag. |

@@ -242,7 +242,7 @@ fn work_section_header(
             .foreground(ui_text_color()),
             @views.text(count.to_string(), align=@core.TextAlign::TextStart)
             .font(ui_font(12.0, 500))
-            .foreground(ui_dim()),
+            .foreground(ui_muted()),
           ],
           spacing=8.0,
           align=@style.CrossAlign::Center,
@@ -284,7 +284,7 @@ fn work_section(
           align=@core.TextAlign::TextStart,
         )
         .font(ui_font(12.0, 400))
-        .foreground(ui_dim()),
+        .foreground(ui_muted()),
         top=10.0,
         right=16.0,
         bottom=10.0,
