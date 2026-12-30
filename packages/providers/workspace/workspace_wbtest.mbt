@@ -27,6 +27,32 @@ test "durable poll: dead pane, exit marker and exact log text" {
 }
 
 ///|
+/// `git status --porcelain=v1 --branch` headers for an unborn branch and a
+/// detached HEAD must yield the real branch name (or an empty branch for
+/// detached), not the whole header sentence.
+test "parse_git_status: unborn branch and detached HEAD headers" {
+  let unborn = parse_git_status("## No commits yet on main\n?? new.txt\n", true)
+  assert_true(unborn.is_git)
+  assert_eq(unborn.branch, "main")
+  assert_eq(unborn.upstream, "")
+  assert_eq(unborn.changes.length(), 1)
+  assert_eq(unborn.changes[0].path, "new.txt")
+
+  let detached = parse_git_status("## HEAD (no branch)\n M tracked.txt\n", true)
+  assert_eq(detached.branch, "")
+  assert_eq(detached.changes.length(), 1)
+  assert_eq(detached.changes[0].path, "tracked.txt")
+
+  let normal = parse_git_status(
+    "## main...origin/main [ahead 2, behind 1]\nM  staged.txt\n", true,
+  )
+  assert_eq(normal.branch, "main")
+  assert_eq(normal.upstream, "origin/main")
+  assert_eq(normal.ahead, 2)
+  assert_eq(normal.behind, 1)
+}
+
+///|
 /// A log line that looks like a marker must not change poll state once the
 /// log section has started.
 test "durable poll: log content cannot spoof markers" {

@@ -860,15 +860,24 @@ pub fn parse_git_status(raw : String, is_git : Bool) -> GitStatusInfo {
     }
     if line.has_prefix("## ") {
       let header = line[3:].to_owned()
-      let tracked = match header.split_once("...") {
-        Some((local_branch, rest)) => {
-          upstream = match rest.split_once(" ") {
-            Some((name, _)) => name.to_owned()
-            None => rest.to_owned()
+      // Special headers git prints instead of `<branch>...<upstream>`:
+      // `No commits yet on <branch>` for an unborn branch and
+      // `HEAD (no branch)` for a detached HEAD (no branch to show).
+      let tracked = if header.has_prefix("No commits yet on ") {
+        header["No commits yet on ".length():].to_owned()
+      } else if header == "HEAD (no branch)" {
+        ""
+      } else {
+        match header.split_once("...") {
+          Some((local_branch, rest)) => {
+            upstream = match rest.split_once(" ") {
+              Some((name, _)) => name.to_owned()
+              None => rest.to_owned()
+            }
+            local_branch.to_owned()
           }
-          local_branch.to_owned()
+          None => header
         }
-        None => header
       }
       branch = tracked
       let open = line.find("[")
