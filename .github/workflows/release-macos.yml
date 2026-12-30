@@ -1,0 +1,204 @@
+name: Release macOS
+
+# Builds both macOS ARM64 renderers (Skia and Sun) as DMGs on macOS runners
+# and, on a v* tag push (or a manual dispatch with publish=true), attaches
+# both DMGs to a GitHub Release. Pushes to main never publish a release;
+# pull requests and dispatches only build and upload workflow artifacts.
+# The existing `build-macos-arm64-app` job in ci.yml is unchanged and still
+# produces the .app.zip artifact.
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Create or update the GitHub Release for the current VERSION"
+        type: boolean
+        default: false
+      prerelease:
+        description: "Mark the release as a prerelease"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-macos-${{ github.ref }}
+  # Never cancel a tag build mid-upload; PR/dispatch runs may be superseded.
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  build:
+    name: build-macos-arm64-dmg (${{ matrix.renderer }})
+    runs-on: macos-15
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        renderer: [skia, sun]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          # The MoUI skia package runs a node prebuild step.
+          node-version: "26"
+
+      - name: Setup MoonBit
+        uses: hustcer/setup-moonbit@v1
+
+      - name: Record toolchain versions
+        run: |
+          moon version --all
+          node --version
+          uname -sm
+          test "$(uname -m)" = "arm64"
+
+      - name: Update MoonBit registry
+        run: moon update
+
+      # Tag builds must match the version the bundle reports; a mismatch
+      # would ship a release whose tag disagrees with the app.
+      - name: Check tag matches VERSION
+        if: github.ref_type == 'tag'
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="$(head -n 1 VERSION | tr -d '[:space:]')"
+          tag_version="${REF_NAME#v}"
+          if [[ "$tag_version" != "$version" ]]; then
+            echo "tag $REF_NAME does not match VERSION $version" >&2
+            exit 1
+          fi
+
+      # Stage-1 .app packaging needs the moui CLI. 0.11.3 is the current
+      # registry release; it resolves desktop artifacts by module path and
+      # selects the entrypoint by --renderer.
+      - name: Cache moui CLI
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/moui-bin
+          key: moui-cli-${{ runner.os }}-${{ runner.arch }}-0.11.3
+
+      - name: Install moui CLI
+        # Cold `moon install` compiles the CLI and can take several minutes.
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          if [[ ! -x "$RUNNER_TEMP/moui-bin/moui" ]]; then
+            moon install 'wzzc-dev/moui_cli/cmd/moui@0.11.3' --bin "$RUNNER_TEMP/moui-bin"
+          fi
+          "$RUNNER_TEMP/moui-bin/moui" --version
+          echo "$RUNNER_TEMP/moui-bin" >> "$GITHUB_PATH"
+
+      - name: Package macOS ARM64 .app and DMG (${{ matrix.renderer }})
+        run: bash scripts/package_macos_app.sh --renderer "${{ matrix.renderer }}"
+
+      - name: Verify DMG and zip (${{ matrix.renderer }})
+        env:
+          RENDERER: ${{ matrix.renderer }}
+        run: |
+          set -euo pipefail
+          version="$(head -n 1 VERSION | tr -d '[:space:]')"
+          dmg="dist/MoNexus-$version-macos-arm64-$RENDERER.dmg"
+          zip="dist/monexus-$version-macos-arm64.app.zip"
+          [[ -s "$dmg" ]] || { echo "missing or empty DMG: $dmg" >&2; exit 1; }
+          [[ -s "$zip" ]] || { echo "missing or empty zip: $zip" >&2; exit 1; }
+          hdiutil verify "$dmg"
+          listing="$(unzip -l "$zip")"
+          grep -q "MoNexus.app/Contents/MacOS/macos_$RENDERER" <<<"$listing"
+          grep -q 'MoNexus.app/Contents/MacOS/monexus-host' <<<"$listing"
+          echo "dmg: $dmg ($(du -h "$dmg" | cut -f1))"
+          echo "zip: $zip ($(du -h "$zip" | cut -f1))"
+
+      - name: Upload macOS DMG (${{ matrix.renderer }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: monexus-macos-${{ matrix.renderer }}-dmg
+          path: dist/MoNexus-*-macos-arm64-${{ matrix.renderer }}.dmg
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: publish-github-release
+    needs: [build]
+    # Tag pushes publish. A manual dispatch publishes only when asked;
+    # pull requests never publish.
+    if: ${{ github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download DMG artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: monexus-macos-*-dmg
+          path: release-assets
+          merge-multiple: true
+
+      - name: Write release notes
+        run: |
+          set -euo pipefail
+          version="$(head -n 1 VERSION | tr -d '[:space:]')"
+          cat > release-notes.md <<EOF
+          MoNexus $version for macOS (Apple Silicon, arm64).
+
+          Two unsigned, ad-hoc-signed DMGs, one per MoUI renderer:
+
+          - MoNexus-$version-macos-arm64-skia.dmg — MoUI Skia renderer (mainline default).
+          - MoNexus-$version-macos-arm64-sun.dmg — MoUI-Sun renderer (Metal on macOS, CPU raster fallback).
+
+          Each DMG contains MoNexus.app with the bundled monexus-host. The
+          builds are not Developer ID signed and not notarized: on first
+          launch Gatekeeper blocks them — right-click (Control-click)
+          MoNexus.app and choose Open, then confirm Open; on macOS 15+ use
+          System Settings → Privacy & Security → Open Anyway. Drag
+          MoNexus.app into /Applications to install. A Finder double-click
+          reuses an online host or starts the bundled host detached.
+          EOF
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version="$(head -n 1 VERSION | tr -d '[:space:]')"
+          if [[ "$REF_TYPE" == "tag" ]]; then
+            tag="$REF_NAME"
+          else
+            # Manual dispatch: publish the version recorded in the tree.
+            tag="v$version"
+          fi
+          skia="release-assets/MoNexus-$version-macos-arm64-skia.dmg"
+          sun="release-assets/MoNexus-$version-macos-arm64-sun.dmg"
+          [[ -s "$skia" ]] || { echo "missing Skia DMG: $skia" >&2; exit 1; }
+          [[ -s "$sun" ]] || { echo "missing Sun DMG: $sun" >&2; exit 1; }
+          prerelease_flag=""
+          if [[ "$PRERELEASE" == "true" ]]; then
+            prerelease_flag="--prerelease"
+          fi
+          if gh release view "$tag" --repo "$REPO" >/dev/null 2>&1; then
+            echo "release $tag exists; replacing same-named assets"
+            gh release upload "$tag" --repo "$REPO" --clobber "$skia" "$sun"
+            gh release edit "$tag" --repo "$REPO" --title "MoNexus $version" --notes-file release-notes.md $prerelease_flag
+          else
+            gh release create "$tag" --repo "$REPO" \
+              --title "MoNexus $version" \
+              --notes-file release-notes.md $prerelease_flag \
+              "$skia" "$sun"
+          fi
+          gh release view "$tag" --repo "$REPO" --json tagName,name,assets --jq '.assets[].name'

@@ -10,14 +10,17 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+# The macOS entries are macos_skia (Skia renderer) and macos_sun (Sun
+# renderer); both are excluded on Linux and both are included on macOS so
+# the release build produces both entrypoint binaries.
 case "$(uname -s)" in
   Linux)
     DESKTOP_DIR=linux_skia
-    OTHER_DESKTOP_DIR=macos_skia
+    OTHER_DESKTOP_DIRS="macos_skia macos_sun"
     ;;
   Darwin)
     DESKTOP_DIR=macos_skia
-    OTHER_DESKTOP_DIR=linux_skia
+    OTHER_DESKTOP_DIRS="linux_skia"
     ;;
   *)
     echo "native_packages.sh: unsupported OS: $(uname -s)" >&2
@@ -31,9 +34,12 @@ if [[ ! -f "apps/desktop/$DESKTOP_DIR/moon.pkg" ]]; then
   exit 1
 fi
 
+# grep -Ev with an alternation of the excluded entrypoint dirs.
+excluded="$(printf '%s' "$OTHER_DESKTOP_DIRS" | tr ' ' '|')"
+
 find apps packages services spikes \
   \( -type d \( -name _build -o -name .repos -o -name node_modules -o -name target \) -prune \) -o \
   \( -type f -name moon.pkg -print \) |
   sed 's#/moon.pkg$##' |
-  grep -Ev "^apps/desktop/$OTHER_DESKTOP_DIR(/|$)" |
+  grep -Ev "^apps/desktop/($excluded)(/|$)" |
   LC_ALL=C sort
