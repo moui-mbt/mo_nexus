@@ -1398,19 +1398,41 @@ async test "Project membership removal converges session, denies turns/Runs, and
     Ok(value) => value
     Err(message) => fail("last_seq before duplicate failed: " + message)
   }
-  state.mutex.acquire()
-  state.cache.clear()
-  state.mutex.release()
-  let duplicate_text = bots_host_call(
+  // The retry with the same client_request_id must hit the response cache
+  // and append nothing, exactly as chat_task_smoke.sh drives it.
+  let retry_text = bots_host_call(
     state,
     @contracts.RpcRequest::new(
-      "req_membership_revoke_duplicate",
+      "req_membership_revoke_retry",
       @contracts.METHOD_PROJECT_MEMBERSHIP_REMOVE,
       @contracts.project_membership_remove_params(
         "cid_membership_revoke_converge",
         project_id,
         bot.id,
         reason="owner revoke",
+      ),
+    ),
+  ) catch {
+    error => fail(error.to_string())
+  }
+  let retry_membership = match
+    @contracts.project_membership_from_result(bots_host_result(retry_text)) {
+    Ok(value) => value
+    Err(message) => fail("retry membership remove: " + message)
+  }
+  assert_eq(retry_membership.state, @contracts.MEMBERSHIP_STATE_REMOVED)
+  // A distinct request for an already-removed membership is refused and
+  // must also append no events.
+  let duplicate_text = bots_host_call(
+    state,
+    @contracts.RpcRequest::new(
+      "req_membership_revoke_duplicate",
+      @contracts.METHOD_PROJECT_MEMBERSHIP_REMOVE,
+      @contracts.project_membership_remove_params(
+        "cid_membership_revoke_duplicate",
+        project_id,
+        bot.id,
+        reason="owner revoke duplicate",
       ),
     ),
   ) catch {
