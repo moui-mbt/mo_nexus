@@ -246,7 +246,9 @@ fn proxy_path_join(base_path : String, path : String) -> String {
   if base != "" && base.has_suffix("/") {
     base = base[0:base.length() - 1].to_owned()
   }
-  if base != "" && path.has_prefix(base) {
+  // Already under the base only at a segment boundary: "/v1beta" shares a
+  // string prefix with "/v1" but is a different path segment.
+  if base != "" && (path == base || path.has_prefix(base + "/")) {
     return path
   }
   let rest = if path.has_prefix("/") { path } else { "/" + path }

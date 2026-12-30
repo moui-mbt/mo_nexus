@@ -382,30 +382,18 @@ pub(all) enum RouteTarget {
 ///|
 pub fn parse_route(value : String) -> RouteTarget {
   let path = value.trim().to_owned()
-  if path == "" || path == "chat" || path == "chats" || path == "workroom" {
-    return RouteWorkroom
+  // Segment names are case-insensitive (like the bare-name match below), but
+  // the id after the first `/` keeps its case: ULIDs contain uppercase.
+  let (head, rest) = match path.split_once("/") {
+    Some((head, rest)) => (head.to_lower(), Some(rest.to_owned()))
+    None => (path.to_lower(), None)
   }
-  if path.has_prefix("chat/") {
-    let id = path[5:].to_owned()
-    if id != "" {
-      return RouteChat(id)
-    }
-  }
-  if path.has_prefix("bot/") {
-    let id = path[4:].to_owned()
-    if id != "" {
-      return RouteBot(id)
-    }
-  }
-  if path.has_prefix("project/") {
-    let id = path[8:].to_owned()
-    if id != "" {
-      return RouteProjects(id)
-    }
-  }
-  match path.to_lower() {
-    "project" | "projects" => RouteProjects("")
-    "bot" | "bots" | "agents" => RouteBot("")
+  match (head, rest) {
+    ("chat", Some(id)) if id != "" => RouteChat(id)
+    ("bot", Some(id)) if id != "" => RouteBot(id)
+    ("project", Some(id)) if id != "" => RouteProjects(id)
+    ("project", _) | ("projects", None) => RouteProjects("")
+    ("bot", _) | ("bots", None) | ("agents", None) => RouteBot("")
     _ => RouteWorkroom
   }
 }

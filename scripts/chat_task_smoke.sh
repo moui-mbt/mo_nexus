@@ -606,20 +606,17 @@ else
   fail "a retried chat.agent.switch returns the cached result" "$SWITCH_RETRY"
 fi
 EVENTS_RETRY="$(rpc events.list '{"since":0,"limit":3000}')"
+# The host heartbeat appends host.heartbeat events every second by design,
+# so compare only non-heartbeat events; a retry must append none of those.
 EVENTS_SWITCH_COUNT="$(printf '%s' "$EVENTS_SWITCH" | jq -r \
-  '(.result // .).events | length')"
+  '(.result // .).events | map(select(.type != "host.heartbeat")) | length')"
 EVENTS_RETRY_COUNT="$(printf '%s' "$EVENTS_RETRY" | jq -r \
-  '(.result // .).events | length')"
-EVENTS_SWITCH_NEXT="$(printf '%s' "$EVENTS_SWITCH" | jq -r \
-  '(.result // .).next_seq')"
-EVENTS_RETRY_NEXT="$(printf '%s' "$EVENTS_RETRY" | jq -r \
-  '(.result // .).next_seq')"
-if [ "$EVENTS_SWITCH_COUNT" = "$EVENTS_RETRY_COUNT" ] &&
-   [ "$EVENTS_SWITCH_NEXT" = "$EVENTS_RETRY_NEXT" ]; then
+  '(.result // .).events | map(select(.type != "host.heartbeat")) | length')"
+if [ "$EVENTS_SWITCH_COUNT" = "$EVENTS_RETRY_COUNT" ]; then
   pass "a retried switch appends no events"
 else
   fail "a retried switch appends no events" \
-    "before=$EVENTS_SWITCH_COUNT/$EVENTS_SWITCH_NEXT after=$EVENTS_RETRY_COUNT/$EVENTS_RETRY_NEXT"
+    "before=$EVENTS_SWITCH_COUNT after=$EVENTS_RETRY_COUNT"
 fi
 MSGS_RETRY="$(rpc chat.messages "$(jq -cn --arg chat "$CHAT_ID" \
   '{chat_id:$chat,after:"",limit:50}')")"
@@ -1325,8 +1322,7 @@ check_args "no policy.approve audit is recorded for the revoked approval" \
   '([ .audit[] | select(.action == "policy.approve" and .run_id == $run) ] | length) == 0' \
   "$R_APP_AUDIT" --arg run "$R_APP_RUN_ID"
 
-EVENTS_REV_COUNT="$(printf '%s' "$EVENTS_REVOKE" | jq -r '(.result // .).events | length')"
-EVENTS_REV_NEXT="$(printf '%s' "$EVENTS_REVOKE" | jq -r '(.result // .).next_seq')"
+EVENTS_REV_COUNT="$(printf '%s' "$EVENTS_REVOKE" | jq -r '(.result // .).events | map(select(.type != "host.heartbeat")) | length')"
 DUP_RETRY="$(rpc project.membership.remove "$REMOVE1_PARAMS")"
 if [ "$(printf '%s' "$REMOVE1" | jq -S -c '(.result // .)')" = \
      "$(printf '%s' "$DUP_RETRY" | jq -S -c '(.result // .)')" ]; then
@@ -1342,14 +1338,12 @@ contains "a distinct removal of an already removed membership is refused" \
   'is not active' "$DUP_REMOVE"
 contains "refused duplicate membership removal reports Conflict" 'Conflict' "$DUP_REMOVE"
 EVENTS_AFTER_DUP="$(rpc events.list '{"since":0,"limit":3000}')"
-EVENTS_DUP_COUNT="$(printf '%s' "$EVENTS_AFTER_DUP" | jq -r '(.result // .).events | length')"
-EVENTS_DUP_NEXT="$(printf '%s' "$EVENTS_AFTER_DUP" | jq -r '(.result // .).next_seq')"
-if [ "$EVENTS_REV_COUNT" = "$EVENTS_DUP_COUNT" ] &&
-   [ "$EVENTS_REV_NEXT" = "$EVENTS_DUP_NEXT" ]; then
+EVENTS_DUP_COUNT="$(printf '%s' "$EVENTS_AFTER_DUP" | jq -r '(.result // .).events | map(select(.type != "host.heartbeat")) | length')"
+if [ "$EVENTS_REV_COUNT" = "$EVENTS_DUP_COUNT" ]; then
   pass "a refused duplicate removal appends no events"
 else
   fail "a refused duplicate removal appends no events" \
-    "before=$EVENTS_REV_COUNT/$EVENTS_REV_NEXT after=$EVENTS_DUP_COUNT/$EVENTS_DUP_NEXT"
+    "before=$EVENTS_REV_COUNT after=$EVENTS_DUP_COUNT"
 fi
 RDEC_AFTER_DUP="$(rpc decision.list '{}')"
 check_args "a refused duplicate removal files no second Decision" \
