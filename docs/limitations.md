@@ -4,9 +4,11 @@
   POSIX shell script; there is no Windows build, installer or auto-update.
   There is no Developer ID signing or notarization; the stage-1 macOS `.app`
   and the `v*`-tag DMGs are arm64-only, ad-hoc signed, and have no icon. The
-  Sun-renderer DMG has been built in CI but its rendering on a real GPU is
-  not yet verified on a physical Mac (CI has no GUI session). macOS x86_64 is
-  buildable by the same scripts but was not separately exercised.
+  Sun-renderer DMG builds in CI, but CI has no GUI session; its real-GPU
+  rendering was verified on a physical Retina Mac on 2026-12-31 with the Metal
+  text-transform fix (`moui_sun` PR #147), carried by a temporary local vendor
+  override until upstream release. macOS x86_64 is buildable by the same
+  scripts but was not separately exercised.
 - Remote machine verification covers a real **Debian 13 x86_64** machine
   (machine add/probe online, remote workspace read/write/git/terminal,
   parallel local + remote Runs `2/2` with evidence verified). Ubuntu 24.04
