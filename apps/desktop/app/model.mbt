@@ -2795,6 +2795,8 @@ pub(all) enum Msg {
   FloatOpenTerminal
   FloatTerminalReconnect
   FloatNoop
+  /// Close the single window and exit through the host quit intent.
+  CloseWindow
   /// Keyboard event with no app action. Used by focusable quiet controls.
   UiNoop
 }
@@ -15233,6 +15235,7 @@ pub fn update_full(model : Model, msg : Msg) -> (Model, Array[MachineCommand]) {
       }
     }
     FloatNoop => (model, none)
+    CloseWindow => (model, none)
     UiNoop => (model, none)
     SearchQuery(_) | SearchSubmit | SearchLoaded(_, _) =>
       update_search(model, msg)

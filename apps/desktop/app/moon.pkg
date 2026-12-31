@@ -1,5 +1,6 @@
 import {
   "wzzc-dev/moui/views",
+  "wzzc-dev/moui/services",
   "wzzc-dev/moui/views/style",
   "wzzc-dev/moui/views/presentation",
   "wzzc-dev/moui/core",

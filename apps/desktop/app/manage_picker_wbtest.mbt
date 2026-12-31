@@ -361,6 +361,15 @@ test "Manage Projects labels its Project picker once" {
 ///|
 test "Manage page pickers open in the full shell layout" {
   let (manage, _) = update_full(Model::new(), SelectPage(Manage))
+  let project = @contracts.ProjectRecord::new(
+    id="prj_1",
+    name="Release",
+    repo_url="",
+    default_branch="main",
+    verify=[],
+    created_at="2026-01-01T00:00:00Z",
+  )
+  let manage = update(manage, ProjectCatalogLoaded([project]))
   let cell : Ref[Model] = Ref(manage)
   let harness = @test_support.WidgetHarness::from_program(
     program=@moui.Program::new_with_environment(
@@ -377,7 +386,7 @@ test "Manage page pickers open in the full shell layout" {
   )
   ignore(harness.runtime().draw_frame())
 
-  harness.tap_text("Loading projects...")
+  harness.tap_text("Release")
   assert_true(cell.val.project.project_picker_open)
   ignore(harness.runtime().draw_frame())
   harness.tap_at(x=1240.0, y=780.0)
@@ -403,4 +412,115 @@ test "Manage page pickers open in the full shell layout" {
   harness.tap_at(x=machine_x, y=machine_y)
   assert_false(cell.val.project.machine_picker_open)
   manage_picker_test_settle(harness, time_ms=1200.0)
+}
+
+///|
+fn manage_picker_test_count_shadows(
+  commands : Array[@core.DrawCommand],
+) -> Int32 {
+  let mut count = 0
+  for command in commands {
+    match command {
+      DrawShadow(_) => count = count + 1
+      _ => ()
+    }
+  }
+  count
+}
+
+///|
+fn manage_picker_test_empty_selector_view(
+  expanded : Bool,
+  items : Array[@views.MenuItem[Msg]],
+) -> @core.View[Msg] {
+  @views.column(
+    [
+      ui_select_field(
+        "Workspace",
+        items,
+        "",
+        expanded,
+        fn(open) { AgentWorkspacePicker(open) },
+        "Select a workspace",
+        330.0,
+      ),
+    ],
+    spacing=8.0,
+  ).padding(20.0)
+}
+
+///|
+test "Empty selector stays disabled and never presents a blank popup" {
+  let items : Array[@views.MenuItem[Msg]] = []
+  let triggered : Ref[Bool] = Ref(false)
+  let closed = @test_support.WidgetHarness::from_program(
+    program=@moui.Program::new_with_environment(
+      init=() => (false, @moui.Effect::none()),
+      update=(expanded, msg) => {
+        triggered.val = true
+        match msg {
+          AgentWorkspacePicker(open) => (open, @moui.Effect::none())
+          _ => (expanded, @moui.Effect::none())
+        }
+      },
+      view=(expanded, environment) => {
+        let _ = environment
+        manage_picker_test_empty_selector_view(expanded, items)
+      },
+    ),
+    width=640.0,
+    height=320.0,
+  )
+  assert_true(closed.has_text("Select a workspace"))
+  assert_eq(manage_picker_test_count_shadows(closed.commands()), 0)
+  closed.tap_text("Select a workspace")
+  assert_false(triggered.val)
+  assert_eq(manage_picker_test_count_shadows(closed.commands()), 0)
+
+  // A stale open flag with no options cannot leave a bare panel sliver behind.
+  let stale_triggered : Ref[Bool] = Ref(false)
+  let stale = @test_support.WidgetHarness::from_program(
+    program=@moui.Program::new_with_environment(
+      init=() => (true, @moui.Effect::none()),
+      update=(expanded, msg) => {
+        stale_triggered.val = true
+        match msg {
+          AgentWorkspacePicker(open) => (open, @moui.Effect::none())
+          _ => (expanded, @moui.Effect::none())
+        }
+      },
+      view=(expanded, environment) => {
+        let _ = environment
+        manage_picker_test_empty_selector_view(expanded, items)
+      },
+    ),
+    width=640.0,
+    height=320.0,
+  )
+  assert_eq(manage_picker_test_count_shadows(stale.commands()), 0)
+  stale.tap_text("Select a workspace")
+  assert_false(stale_triggered.val)
+
+  // The same field still presents its popup once it has options.
+  let options : Array[@views.MenuItem[Msg]] = [
+    @views.MenuItem::new(
+      id="wsp_1",
+      label="Alpha",
+      message=AgentWorkspaceSelect("wsp_1"),
+    ),
+  ]
+  let opened = @test_support.WidgetHarness::from_program(
+    program=@moui.Program::new_with_environment(
+      init=() => (true, @moui.Effect::none()),
+      update=(expanded, _) => (expanded, @moui.Effect::none()),
+      view=(expanded, environment) => {
+        let _ = environment
+        manage_picker_test_empty_selector_view(expanded, options)
+      },
+    ),
+    width=640.0,
+    height=320.0,
+  )
+  assert_true(opened.has_text("Alpha"))
+  assert_eq(manage_picker_test_count_shadows(opened.commands()), 1)
 }

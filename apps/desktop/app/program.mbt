@@ -32,6 +32,7 @@ pub fn program_with_startup(startup : StartupTheme) -> @moui.Program[Model, Msg]
 pub fn program_with_preferences(
   startup : StartupTheme,
   language : StartupLanguage,
+  quit_intent~ : @services.QuitIntentSource? = None,
 ) -> @moui.Program[Model, Msg] {
   @moui.Program::new_with_environment(
     init=() => {
@@ -54,6 +55,15 @@ pub fn program_with_preferences(
       )
     },
     update=(model, msg) => {
+      // Close Window is an app-owned lifecycle command: record quit intent for
+      // the host tick instead of mutating page state, and fail closed when the
+      // host has not supplied a quit source.
+      if msg is CloseWindow {
+        match quit_intent {
+          Some(source) => ignore(source.request())
+          None => ()
+        }
+      }
       let (updated, commands) = update_full(model, msg)
       // The island floats in window coordinates: keep the stored geometry in
       // the live viewport on every message, so a window resize is folded back
@@ -201,8 +211,9 @@ pub fn shell_shortcut_commands(
     @core.KeyModifiers::new(meta=true),
   ]
   if !terminal_surface_focused(model) {
-    // Ctrl+N and Ctrl+K are terminal control bytes. Keep the Windows/Linux
-    // chords for the shell, but let a focused PTY receive them unchanged.
+    // Ctrl+N, Ctrl+K and Ctrl+W are terminal control bytes. Keep the
+    // Windows/Linux chords for the shell, but let a focused PTY receive them
+    // unchanged.
     shortcuts.push(@core.KeyModifiers::new(control=true))
   }
   for modifiers in shortcuts {
@@ -238,6 +249,12 @@ pub fn shell_shortcut_commands(
         message=SelectPage(Search),
       ),
     )
+    commands.push(
+      @core.ProgramCommand::new(
+        command=close_window_action_command(modifiers~),
+        message=CloseWindow,
+      ),
+    )
   }
   commands.push(
     @core.ProgramCommand::new(
@@ -261,6 +278,39 @@ pub fn shell_shortcut_commands(
     ),
   )
   commands
+}
+
+///|
+/// The static Window > Close Window command. The label stays untranslated so
+/// the native menu descriptor and the Program command map compare equal after
+/// a language switch; macOS's built-in app menu uses English labels as well.
+pub fn close_window_action_command(
+  modifiers~ : @core.KeyModifiers = @core.KeyModifiers::new(meta=true),
+) -> @core.ActionCommand {
+  @core.ActionCommand::new(
+    intent=@core.Activate,
+    label="Close Window",
+    shortcut=Some(
+      @core.KeyboardShortcut::new(key="w", modifiers~),
+    ),
+    group="Window",
+    description="Close the MoNexus window and exit the app.",
+  )
+}
+
+///|
+/// Application menus installed by the macOS host through its `on_ready` hook.
+pub fn application_menus() -> Array[@services.ApplicationMenu] {
+  [
+    @services.ApplicationMenu::new(
+      title="Window",
+      items=[
+        @services.ApplicationMenuItem::MenuCommand(
+          close_window_action_command(),
+        ),
+      ],
+    ),
+  ]
 }
 
 ///|
