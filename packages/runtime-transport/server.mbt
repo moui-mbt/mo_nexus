@@ -351,8 +351,12 @@ async fn PrimaryServer::handle_connection(
   let channel_ref : Ref[SessionChannel?] = Ref(None)
   // The connection owns a task group so registered handlers can run while the
   // read loop keeps reading: a handler that asks the node to run something
-  // awaits a response frame that only this loop can deliver.
+  // awaits a response frame that only this loop can deliver. The frame reader
+  // is a dedicated task: cancelling `stream.read()` on a poll timeout would
+  // abandon a half-read frame in the TLS buffer and corrupt the stream.
   @async.with_task_group(async fn(group : @async.TaskGroup[Unit]) -> Unit {
+    let reader = FrameReader::start(group, stream)
+    defer reader.stop()
     let mut session_id = ""
     let mut authenticated = false
     let mut drain_sent = false
@@ -387,29 +391,19 @@ async fn PrimaryServer::handle_connection(
         }
         break
       }
-      let wait_ms = timeout_ms_of(
+      let wait_ms =
         if remaining > CONNECTION_POLL_MS {
           CONNECTION_POLL_MS
         } else {
           remaining
-        },
-      )
-      let attempt : Result[@json.Json, String]? = @async.with_timeout_opt(
-        wait_ms,
-        () => {
-          let frame = stream.read() catch {
-            error => return Err(safe_error(error))
-          }
-          Ok(frame)
-        },
-      )
-      match attempt {
+        }
+      match reader.next(wait_ms) {
         None => continue
-        Some(Err(message)) => {
+        Some(Failed(message)) => {
           self.state.log_line("connection read failed: " + message)
           break
         }
-        Some(Ok(frame)) => {
+        Some(Frame(frame)) => {
           last_activity = @async.now()
           let outcome = self.handle_frame(
             group,

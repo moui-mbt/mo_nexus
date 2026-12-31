@@ -37,6 +37,12 @@ pub suberror ChannelClosed {
 }
 
 ///|
+/// Sentinel for the `Err` arm of a pending-queue wait: the queue was closed
+/// by `seal()` while the request was in flight. `channel_closed_error()` is
+/// the only error a sealed in-flight request may surface.
+const CHANNEL_CLOSED : String = "__channel_closed__"
+
+///|
 pub struct SessionChannel {
   runtime_id : String
   session_id : String
@@ -91,6 +97,13 @@ pub fn SessionChannel::is_sealed(self : SessionChannel) -> Bool {
 }
 
 ///|
+/// Number of requests currently awaiting a response. Test-only observation
+/// point for asserting that a request is in flight before sealing.
+pub fn SessionChannel::pending_count(self : SessionChannel) -> Int {
+  self.pending.length()
+}
+
+///|
 fn channel_closed_error() -> @contracts.RpcError {
   @contracts.RpcError::new(ERR_REVOKED, "runtime session is not connected")
 }
@@ -125,7 +138,7 @@ pub async fn SessionChannel::notify(
 }
 
 ///|
-async fn SessionChannel::request_with_timeout(
+pub async fn SessionChannel::request_with_timeout(
   self : SessionChannel,
   rpc_method : String,
   params : Map[String, @json.Json],
@@ -153,10 +166,15 @@ async fn SessionChannel::request_with_timeout(
       return Err(channel_closed_error())
     }
   }
+  // A sealed channel closes every pending queue with `ChannelClosed`; that
+  // is a distinct, actionable outcome from a wedged node, so it maps to the
+  // same `channel_closed_error()` a pre-check would return instead of the
+  // raw suberror text wrapped as `ERR_BUSY`.
   let attempt : Result[@contracts.RpcResponse, String]? = @async.with_timeout_opt(
     timeout_ms_of(timeout_ms),
     () => {
       let response = queue.get() catch {
+        ChannelClosed => return Err(CHANNEL_CLOSED)
         error => return Err(safe_error(error))
       }
       Ok(response)
@@ -172,6 +190,7 @@ async fn SessionChannel::request_with_timeout(
         ),
       )
     }
+    Some(Err(CHANNEL_CLOSED)) => Err(channel_closed_error())
     Some(Err(message)) => Err(
       @contracts.RpcError::new(ERR_BUSY, safe_detail(message)),
     )

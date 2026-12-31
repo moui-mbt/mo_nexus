@@ -679,6 +679,13 @@ async fn[X] NodeSession::serve(
   // The first thing every exit does is reject late handler responses. The
   // stream itself is freed by node_serve under the writer mutex.
   defer writer.seal()
+  // One dedicated reader owns the stream for reading: cancelling
+  // `stream.read()` on a poll timeout would abandon a half-read frame in
+  // the TLS buffer and corrupt the stream, so the loop waits on the
+  // reader's queue instead. The reader is stopped before the stream is
+  // closed, so it is never left parked on a freed TLS object.
+  let reader = FrameReader::start(group, self.stream)
+  defer reader.stop()
   let dispatch_mutex = @async.Mutex::Mutex()
   // Install the policy carried by hello before serving any application
   // request, and acknowledge it so the primary can audit delivery.
@@ -733,19 +740,10 @@ async fn[X] NodeSession::serve(
       config.poll_timeout_ms,
       @async.now(),
     )
-    let attempt : Result[@json.Json, String]? = @async.with_timeout_opt(
-      timeout_ms_of(wait_ms),
-      () => {
-        let frame = self.stream.read() catch {
-          error => return Err(safe_error(error))
-        }
-        Ok(frame)
-      },
-    )
-    match attempt {
+    match reader.next(wait_ms) {
       None => continue
-      Some(Err(_)) => return SessionEnd::SessionLost
-      Some(Ok(frame)) => {
+      Some(Failed(_)) => return SessionEnd::SessionLost
+      Some(Frame(frame)) => {
         // Requests are parsed first: a request frame also carries an id, so
         // `parse_response` would accept it with an empty result.
         match @contracts.parse_request(frame) {
