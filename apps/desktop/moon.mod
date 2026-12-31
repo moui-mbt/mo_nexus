@@ -13,7 +13,7 @@ import {
   "monexus/host-client@0.1.0",
   "wzzc-dev/moui@0.11.3",
   "wzzc-dev/moui_skia_renderer@0.11.3",
-  "wzzc-dev/moui_sun_renderer@0.12.1",
+  "wzzc-dev/moui_sun_renderer@0.12.2",
   "wzzc-dev/moui_terminal@0.11.3",
   "moonbitlang/async@0.22.5",
   "wzzc-dev/moui_richtext@0.11.3",
