@@ -515,16 +515,19 @@ async test "node host pairs, serves, probes, runs fs and fails closed" {
 
 ///|
 async test "exec runs, refuses duplicates and replays across reconnect" {
-  // The server times out a silent connection after one missed 500 ms
-  // heartbeat while the node only heartbeats every 5 s, so the link drops
-  // mid-exec and the node reconnects with backoff. The window must still be
-  // wide enough for one `exec.cancel` round trip: the macOS process-tree
-  // walk and signal path is slower than the Linux `setsid` group signal.
+  // The link drops mid-exec, so the pump loop must mark the run interrupted
+  // instead of settling it from silence, and the node reconnects with
+  // backoff. The drop is explicit (`drop_channel` below) rather than a
+  // heartbeat timeout: the node adopts the primary's heartbeat interval from
+  // hello, so its heartbeats and the server budget would land on the same
+  // deadline and any timing-based drop is a coin toss. The wide window still
+  // covers one `exec.cancel` round trip: the macOS process-tree walk and
+  // signal path is slower than the Linux `setsid` group signal.
   host_run_scenario(
     "mn-node-exec",
     "rt-node-exec",
-    500L,
-    1,
+    5_000L,
+    3,
     5_000L,
     300L,
     0,
@@ -569,6 +572,15 @@ async test "exec runs, refuses duplicates and replays across reconnect" {
       // prove no second execution happened.
       let _ = duplicate_existing
       assert_eq(duplicate.run_id, run_id)
+      // Wait for the live channel to attach before dropping it: a drop
+      // issued before the attach is a no-op and the run would never be
+      // interrupted. Sealing the channel fails the outstanding requests and
+      // the server connection loop closes the stream, so the node reconnects
+      // and replays the recorded run.
+      host_wait_for("channel attach", 10_000L, () => {
+        h.state.channel_for(h.runtime_id) is Some(_)
+      })
+      h.state.drop_channel(h.runtime_id)
       // Pump events until the run settles, marking the interruption when the
       // channel drops. The run must never settle from silence alone.
       let mut saw_interrupted = false

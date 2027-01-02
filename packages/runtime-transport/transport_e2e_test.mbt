@@ -1278,3 +1278,104 @@ async test "node stops on revocation and bounds reconnect attempts" {
   }
 }
 
+///|
+async test "session replacement fails an in-flight channel request with the closed error" {
+  let pki = e2e_make_pki()
+  defer @fs.rmdir(pki.dir, recursive=true)
+  let handlers = HandlerRegistry::new()
+  e2e_with_primary(
+    pki,
+    StateStore::memory(),
+    CredentialPolicy::until_revoked(),
+    5_000L,
+    3,
+    handlers,
+    async fn(server) {
+      let port = server.port()
+      let state = server.primary_state()
+      let client = e2e_client_config(pki, port, pki.leaf_sha)
+      let secret = match state.create_pairing_code() {
+        Ok(value) => value
+        Err(message) => fail("cannot create pairing code: " + safe_detail(message))
+      }
+      let credential = e2e_pair_raw(client, secret.code, "rt-replace")
+      let first_stream = e2e_send_hello(
+        client,
+        "rt-replace",
+        credential,
+        PROTOCOL_VERSION,
+        0L,
+      )
+      let attached = e2e_wait_for(
+        () => state.channel_for("rt-replace") is Some(_),
+        5_000,
+      )
+      assert_true(attached)
+      // Issue a request on the live channel and wait until it is actually
+      // pending. Nothing answers it: the first stream is a bare hello, not
+      // a node, so the request stays in flight until the channel seals.
+      let request_result : Ref[Result[@json.Json, @contracts.RpcError]] =
+        Ref(
+          Err(
+            @contracts.RpcError::new(@contracts.ERR_INTERNAL, "request not finished"),
+          ),
+        )
+      let request_done : Ref[Bool] = Ref(false)
+      @async.with_task_group(group => {
+        group.spawn_bg(() => {
+          match state.channel_for("rt-replace") {
+            Some(channel) => {
+              request_result.val = channel.request_with_timeout(
+                "slow.ping",
+                Map([]),
+                10_000L,
+              )
+              request_done.val = true
+            }
+            None => {
+              request_result.val = Err(
+                @contracts.RpcError::new(ERR_REVOKED, "channel missing"),
+              )
+              request_done.val = true
+            }
+          }
+        })
+        let dispatched = e2e_wait_for(
+          () => {
+            match state.channel_for("rt-replace") {
+              Some(channel) => channel.pending_count() > 0
+              None => false
+            }
+          },
+          5_000,
+        )
+        assert_true(dispatched)
+        // A second hello for the same runtime replaces the session: the
+        // primary closes the old channel, which must fail the in-flight
+        // request with the closed-channel error, not a raw ChannelClosed.
+        let second_stream = e2e_send_hello(
+          client,
+          "rt-replace",
+          credential,
+          PROTOCOL_VERSION,
+          0L,
+        )
+        let replaced = e2e_wait_for(() => request_done.val, 5_000)
+        assert_true(replaced)
+        match request_result.val {
+          Err(error) => {
+            assert_eq(error.code, ERR_REVOKED)
+            assert_eq(error.message, "runtime session is not connected")
+          }
+          Ok(_) => {
+            assert_true(false)
+            fail("in-flight request did not fail with the closed error")
+          }
+        }
+        first_stream.close()
+        second_stream.close()
+      })
+    },
+  )
+}
+
